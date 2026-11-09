@@ -14,7 +14,7 @@ Indicadores de hardware e limites de uso em uma barra compacta, com interface em
 
 ## O que você acompanha
 
-- **CPU, GPU, SSD, RAM e temperaturas**, quando a plataforma e os sensores fornecem a leitura. O SSD mostra tempo ativo, leitura/escrita opcional e espaço livre.
+- **CPU, GPU, SSD, RAM e temperaturas**, quando a plataforma e os sensores fornecem a leitura. O SSD mostra tempo ativo e, opcionalmente, leitura/escrita e espaço livre.
 - **Cotas de IA e horários de renovação** informados pelos clientes compatíveis. Uma janela semanal aparece sozinha quando não existe uma janela de sessão.
 - **Detalhes por indicador**, com gráficos de hardware dos últimos cinco minutos mantidos somente em memória.
 - **Workers Ubuntu na mesa do Mac** (macOS): widget com CPU, GPU, SSD, RAM, temperaturas, ventoinha e processos lidos da telemetria publicada pelo coletor `telemetria-workers`. Veja o [widget dos workers](docs/WORKERS-WIDGET.md).
