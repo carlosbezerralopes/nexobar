@@ -75,7 +75,7 @@ struct IndicatorReading: Equatable, Codable {
     var totalBytes: Double? = nil
     var activity: AIActivitySummary? = nil
     var numericValue: Double? = nil
-    /// Plano informado pelo próprio cliente na consulta existente (ex.: `planName` do Kiro); nunca de credencial.
+    /// Plano informado pelo próprio cliente na mesma leitura ("Max", "Team", `planName` do Kiro); nunca de credencial.
     var plan: String? = nil
     /// Detalhe antes da primeira consulta: não é falha.
     static let awaitingFirstReading = "Aguardando primeira leitura"
@@ -155,6 +155,18 @@ extension IndicatorConfiguration {
 enum BarText {
     /// Thin spaces (U+2009) keep CPU · GPU · SSD · RAM narrow.
     static let separator = "\u{2009}·\u{2009}"
+
+    /// Bar temperatures drop the unit letter ("67°"); details keep "67 °C".
+    static func temperature(_ value: String) -> String {
+        value.replacingOccurrences(of: " °C", with: "°").replacingOccurrences(of: "°C", with: "°")
+    }
+
+    /// Client plan as shown beside the agent: title case, short, no control characters.
+    static func plan(_ raw: String?) -> String? {
+        let text = (raw ?? "").trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty, text.count <= 40, !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+        return text.lowercased().capitalized
+    }
 
     /// One decimal, dropped when zero: 12,3 · 12 (locale decimal mark).
     static func decimal(_ value: Double, locale: Locale = .current) -> String {
