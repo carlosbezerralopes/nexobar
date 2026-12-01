@@ -68,6 +68,10 @@ struct IndicatorReading: Equatable, Codable {
     var totalBytes: Double? = nil
     var activity: AIActivitySummary? = nil
     var numericValue: Double? = nil
+    /// Plano informado pelo próprio cliente na consulta existente (ex.: `planName` do Kiro); nunca de credencial.
+    var plan: String? = nil
+    /// Detalhe antes da primeira consulta: não é falha.
+    static let awaitingFirstReading = "Aguardando primeira leitura"
     static func unavailable(_ id: IndicatorID, _ detail: String) -> Self {
         Self(id: id, value: "—", detail: detail, sampledAt: nil)
     }

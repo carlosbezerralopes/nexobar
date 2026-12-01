@@ -38,6 +38,29 @@ public struct WorkerReading: Codable, Equatable, Sendable {
     public var uptime_s: Double?
     /// Fila de trabalho e desligamento por ociosidade; ausente ou `null` em worker com coletor antigo.
     public var fila: Fila?
+    /// Contas de IA configuradas na máquina; ausente ou `null` em coletor antigo.
+    public var ia: IA?
+
+    /// Bloco `ia` (esquema v1). Decodificação tolerante: tipo trocado vira ausente; só clientes conhecidos, um por cliente, na ordem fixa.
+    public struct IA: Codable, Equatable, Sendable {
+        public static let clients = ["claude", "codex", "kiro", "antigravity"]
+        public var v: Int?
+        public var contas: [Account]
+        public init(v: Int? = 1, contas: [Account] = []) { self.v = v; self.contas = contas }
+    }
+    public struct Account: Codable, Equatable, Sendable {
+        public var cliente: String?; public var conta: String?; public var plano: String?
+        public var lido: Double?; public var erro: String?; public var janelas: [QuotaWindow]
+        public init(cliente: String? = nil, conta: String? = nil, plano: String? = nil, lido: Double? = nil, erro: String? = nil, janelas: [QuotaWindow] = []) {
+            self.cliente = cliente; self.conta = conta; self.plano = plano; self.lido = lido; self.erro = erro; self.janelas = janelas
+        }
+    }
+    public struct QuotaWindow: Codable, Equatable, Sendable {
+        public var id: String?; public var nome: String?; public var uso: Double?; public var reset: Double?
+        public init(id: String? = nil, nome: String? = nil, uso: Double? = nil, reset: Double? = nil) {
+            self.id = id; self.nome = nome; self.uso = uso; self.reset = reset
+        }
+    }
 
     /// Bloco `fila` da leitura. A decodificação nunca falha: campo com tipo trocado vira nil e o resto da leitura sobrevive.
     public struct Fila: Codable, Equatable, Sendable {
@@ -94,6 +117,55 @@ extension WorkerReading.LastItem {
         fim_ts = (try? c.decodeIfPresent(Double.self, forKey: .fim_ts)) ?? nil
         fim = (try? c.decodeIfPresent(String.self, forKey: .fim)) ?? nil
     }
+}
+
+/// Decodifica um elemento de array sem falhar, para um item com tipo trocado não derrubar os vizinhos.
+private struct Lenient<T: Decodable>: Decodable {
+    var value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
+extension WorkerReading.IA {
+    private enum CodingKeys: String, CodingKey { case v, contas }
+    public init(from decoder: Decoder) throws {
+        self.init(v: nil)
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        v = (try? c.decodeIfPresent(Int.self, forKey: .v)) ?? nil
+        let all = ((try? c.decodeIfPresent([Lenient<WorkerReading.Account>].self, forKey: .contas)) ?? nil)?.compactMap(\.value) ?? []
+        contas = Self.clients.compactMap { client in all.first { $0.cliente == client } }
+    }
+}
+
+extension WorkerReading.Account {
+    private enum CodingKeys: String, CodingKey { case cliente, conta, plano, lido, erro, janelas }
+    public init(from decoder: Decoder) throws {
+        self.init()
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        cliente = ((try? c.decodeIfPresent(String.self, forKey: .cliente)) ?? nil)?.lowercased()
+        conta = ((try? c.decodeIfPresent(String.self, forKey: .conta)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        plano = ((try? c.decodeIfPresent(String.self, forKey: .plano)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        lido = (try? c.decodeIfPresent(Double.self, forKey: .lido)) ?? nil
+        erro = ((try? c.decodeIfPresent(String.self, forKey: .erro)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        let windows = ((try? c.decodeIfPresent([Lenient<WorkerReading.QuotaWindow>].self, forKey: .janelas)) ?? nil)?.compactMap(\.value) ?? []
+        // Janela sem id nem nome não é janela real.
+        janelas = windows.filter { $0.id != nil || $0.nome != nil }
+    }
+}
+
+extension WorkerReading.QuotaWindow {
+    private enum CodingKeys: String, CodingKey { case id, nome, uso, reset }
+    public init(from decoder: Decoder) throws {
+        self.init()
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        id = ((try? c.decodeIfPresent(String.self, forKey: .id)) ?? nil)?.nonEmpty
+        nome = ((try? c.decodeIfPresent(String.self, forKey: .nome)) ?? nil)?.nonEmpty
+        uso = ((try? c.decodeIfPresent(Double.self, forKey: .uso)) ?? nil).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        reset = ((try? c.decodeIfPresent(Double.self, forKey: .reset)) ?? nil).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    }
+}
+
+private extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
 }
 
 public struct WorkerConnection: Codable, Equatable, Sendable {
@@ -366,6 +438,62 @@ public enum WorkerFormat {
         if let keep = valid(fila.manter_ate), keep > now.timeIntervalSince1970 { return "\(short ? "" : "mantido ")até \(clock(keep))" }
         if let off = valid(fila.desliga_em) { return "\(short ? "" : "desliga ")\(sameDay(off) ? "às" : "em") \(clock(off))" }
         return nil
+    }
+
+    /// Leitura de cota com `lido` há mais de 30 min (ou nunca lida) aparece esmaecida.
+    public static let aiStaleAfter: TimeInterval = 1800
+    public static func aiStale(_ account: WorkerReading.Account, now: Date) -> Bool {
+        guard let lido = valid(account.lido) else { return true }
+        return now.timeIntervalSince1970 - lido > aiStaleAfter
+    }
+
+    /// Tempo até a renovação, como na barra do Mac (`QuotaBarPresentation.remainingTime`): "45m", "3h", "2d". Sem reset, nil.
+    public static func remaining(reset: Double?, now: Date) -> String? {
+        guard let reset = valid(reset) else { return nil }
+        let seconds = reset - now.timeIntervalSince1970
+        guard seconds.isFinite, seconds < Double(Int.max) else { return nil }
+        if seconds <= 0 { return "0m" }
+        if seconds < 60 { return "<1m" }
+        let minutes = Int(seconds / 60)
+        if minutes >= 1440 { return "\(minutes / 1440)d" }
+        if minutes >= 60 { return "\(minutes / 60)h" }
+        return "\(minutes)m"
+    }
+
+    /// Rótulo curto da janela pelo id canônico; id desconhecido usa o nome.
+    public static func windowLabel(_ w: WorkerReading.QuotaWindow) -> String {
+        switch w.id?.lowercased() {
+        case "session", "five_hour": return "5h"
+        case "weekly", "weekly_all", "seven_day": return "sem"
+        case "credits": return "créd"
+        case "bonus": return "bônus"
+        case "primary": return "princ"
+        case "secondary": return "sec"
+        default:
+            let name = (w.nome ?? w.id ?? missing).lowercased()
+            if name.hasPrefix("sess") { return "5h" }
+            if name.hasPrefix("seman") || name.hasPrefix("week") { return "sem" }
+            return String(name.prefix(6))
+        }
+    }
+
+    /// Janelas de uma conta: "5h 37%·3h  sem 12%·2d". Uso ausente vira "—"; sem janelas, "—".
+    public static func aiWindows(_ account: WorkerReading.Account, now: Date, limit: Int = 2) -> String {
+        let parts = account.janelas.prefix(limit).map { w in
+            "\(windowLabel(w)) \(percent(w.uso))" + (remaining(reset: w.reset, now: now).map { "·\($0)" } ?? "")
+        }
+        return parts.isEmpty ? missing : parts.joined(separator: "  ")
+    }
+
+    /// Nome do cliente para a linha da conta.
+    public static func aiClient(_ id: String?) -> String {
+        switch id {
+        case "claude": return "Claude"
+        case "codex": return "Codex"
+        case "kiro": return "Kiro"
+        case "antigravity": return "Antigravity"
+        default: return id ?? missing
+        }
     }
 
     /// Tempo desde a leitura, para o cartão desatualizado.

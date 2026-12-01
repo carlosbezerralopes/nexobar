@@ -83,7 +83,7 @@ struct WorkersWidgetView: View {
                     ForEach(Array(stride(from: 0, to: workers.count, by: columns)), id: \.self) { start in
                         GridRow {
                             ForEach(workers[start..<min(start + columns, workers.count)]) { worker in
-                                let card = WorkerCard(worker: worker, now: entry.date, compact: family == .systemMedium, tall: family == .systemExtraLarge, shutdownInHeader: portrait)
+                                let card = WorkerCard(worker: worker, now: entry.date, compact: family == .systemMedium, tall: family == .systemExtraLarge, shutdownInHeader: portrait, aiColumn: portrait)
                                 if let position = worker.position { Link(destination: WorkersLink.url(position: position)) { card } } else { card }
                             }
                         }
@@ -104,6 +104,8 @@ struct WorkerCard: View {
     var tall = false
     /// Extragrande vertical (cartão largo): o desligamento fica no cabeçalho, ao lado do apelido, e sai do rodapé.
     var shutdownInHeader = false
+    /// Extragrande vertical: coluna "Contas de IA" à direita das métricas, no espaço que sobra no cartão largo.
+    var aiColumn = false
 
     private var stale: Bool { worker.isStale(at: now) }
     private var reading: WorkerReading? { worker.reading }
@@ -143,18 +145,64 @@ struct WorkerCard: View {
             if let statusText {
                 Text(statusText).font(.system(size: 9, weight: .medium)).foregroundStyle(stateColor).lineLimit(1)
             }
-            if let reading {
-                metrics(reading).opacity(stale ? 0.45 : 1)
+            if aiColumn {
+                // Cabeçalho e status ficam na largura inteira; só o corpo se divide.
+                AIColumnLayout {
+                    VStack(alignment: .leading, spacing: 2) {
+                        content
+                        Spacer(minLength: 0)
+                        footer
+                    }
+                    accounts
+                }
             } else {
-                Text(detail ?? "sem leitura").font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(3)
+                content
+                Spacer(minLength: 0)
+                footer
             }
-            Spacer(minLength: 0)
-            footer
         }
         .padding(7)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.background.opacity(0.35)))
         .overlay { if let highlight { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(highlight, lineWidth: 1) } }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let reading {
+            metrics(reading).opacity(stale ? 0.45 : 1)
+        } else {
+            Text(detail ?? "sem leitura").font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(3)
+        }
+    }
+
+    /// Uma linha por cliente presente na máquina: o nome e a conta (ou o plano), e embaixo as janelas ("5h 37%·3h  sem 12%·2d").
+    /// Bloco ausente, como num coletor antigo, mostra "—". Conta lida há mais de 30 min esmaece.
+    private var accounts: some View {
+        let list = reading?.ia?.contas ?? []
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("Contas de IA").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1)
+            if list.isEmpty {
+                Text(WorkerFormat.missing).font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            ForEach(Array(list.enumerated()), id: \.offset) { _, account in
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 3) {
+                        Text(WorkerFormat.aiClient(account.cliente)).font(.system(size: 9, weight: .semibold)).lineLimit(1).fixedSize()
+                        Text(account.conta ?? account.plano ?? WorkerFormat.missing).font(.system(size: 9)).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    // Sem janelas, o motivo da última falha (se houver) ocupa a linha.
+                    Text(account.janelas.isEmpty ? (account.erro ?? WorkerFormat.missing) : WorkerFormat.aiWindows(account, now: now))
+                        .font(.system(size: 9).monospacedDigit()).foregroundStyle(account.janelas.isEmpty ? .secondary : .primary)
+                        .lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.85)
+                }
+                .opacity(stale || WorkerFormat.aiStale(account, now: now) ? 0.45 : 1)
+            }
+        }
+        .padding(.leading, 6)
+        .overlay(alignment: .leading) { Rectangle().fill(.separator).frame(width: 0.5) }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
     }
 
     // Roxo e azul: laranja, amarelo e vermelho já são do status. Cartão desatualizado não mostra atividade.
@@ -289,6 +337,28 @@ struct WorkerCard: View {
             if let value { Text(value).monospacedDigit().fixedSize() }
         }
         .font(.system(size: 9)).foregroundStyle(.secondary)
+    }
+}
+
+/// Duas colunas: a da esquerda (métricas e rodapé) fica com a largura ideal, até deixar `minRight` para a direita (contas de IA),
+/// que fica com o resto. Assim as métricas não caem no texto reduzido e a coluna de IA trunca primeiro.
+struct AIColumnLayout: Layout {
+    var spacing: CGFloat = 6
+    var minRight: CGFloat = 110
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let heights = subviews.map { $0.sizeThatFits(.unspecified).height }
+        let widths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        return CGSize(width: proposal.width ?? widths.reduce(spacing, +), height: proposal.height ?? (heights.max() ?? 0))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let ideal = subviews[0].sizeThatFits(ProposedViewSize(width: nil, height: bounds.height)).width
+        let left = max(0, min(ideal, bounds.width - spacing - minRight))
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: left, height: bounds.height))
+        subviews[1].place(at: CGPoint(x: bounds.minX + left + spacing, y: bounds.minY),
+                          proposal: ProposedViewSize(width: max(0, bounds.width - left - spacing), height: bounds.height))
     }
 }
 

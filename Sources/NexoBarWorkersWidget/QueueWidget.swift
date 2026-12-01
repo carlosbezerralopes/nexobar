@@ -58,7 +58,7 @@ struct QueueWidgetView: View {
     var body: some View {
         Group {
             if let snapshot = entry.snapshot, let panel = snapshot.painel {
-                content(snapshot, panel)
+                content(snapshot, panel.visible(at: entry.date))
             } else {
                 empty(entry.snapshot?.erro)
             }

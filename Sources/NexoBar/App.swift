@@ -91,7 +91,7 @@ final class Dashboard: ObservableObject {
         } else {
             items = IndicatorConfiguration.defaults
         }
-        for id in IndicatorID.allCases { readings[id] = .unavailable(id, "Aguardando primeira leitura") }
+        for id in IndicatorID.allCases { readings[id] = .unavailable(id, IndicatorReading.awaitingFirstReading) }
     }
 
     func start() {
@@ -287,7 +287,10 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             let readings = self?.dashboard.readings ?? [:]
             return MacTelemetry.Hardware(cpu: readings[.cpu]?.numericValue, cpuTemperature: readings[.cpuTemperature]?.numericValue,
                                          gpu: readings[.gpu]?.numericValue, gpuTemperature: readings[.gpuTemperature]?.numericValue,
-                                         memoryUsedBytes: readings[.memory]?.usedBytes)
+                                         memoryUsedBytes: readings[.memory]?.usedBytes,
+                                         // As mesmas leituras da barra, só dos clientes ligados: nenhuma consulta nova.
+                                         ai: (self?.dashboard.items ?? []).filter { $0.enabled && MacTelemetry.aiClients.contains($0.id) }
+                                             .compactMap { readings[$0.id] })
         }
         workersWidget.start()
         queueWidget.start()

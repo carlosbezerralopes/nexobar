@@ -108,6 +108,18 @@ final class ClaudeUsageParserTests: XCTestCase {
         }
     }
 
+    func testWeeklyResetAcceptsRealFormatWithoutAt() throws {
+        let start = date("2026-12-01T12:00:00Z")
+        for reset in ["Dec 5, 5:59am", "Dec 5 at 5:59am", "Dec 5 5:59am"] {
+            let reading = try ClaudeUsageParser.parse("Current week (all models)\n42% used\nResets \(reset) (America/Sao_Paulo)", now: start)
+            XCTAssertEqual(reading.windows[0].resetsAt, date("2026-12-05T08:59:00Z"), reset)
+        }
+        for reset in ["Dec 5, soon", "Dec 5, (America/Sao_Paulo)"] {
+            let reading = try ClaudeUsageParser.parse("Current week (all models)\n42% used\nResets \(reset)", now: start)
+            XCTAssertNil(reading.windows[0].resetsAt, reset)
+        }
+    }
+
     func testTimezonesUseTheRenderedZoneInsteadOfMachineZone() throws {
         let text = "Current session\n40% used\nResets 12:30pm (America/New_York)"
         let reading = try ClaudeUsageParser.parse(text, now: now)

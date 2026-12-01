@@ -172,9 +172,17 @@ enum AIUsageParser {
                                                resetsAt: date(row["resetsAt"]), id: "\(bucket).\(key)", durationMinutes: number(row["windowDurationMins"])))
                 }
             }
-            return try reading(.codex, windows: windows, headline: number((limits?["primary"] as? [String: Any])?["usedPercent"]), now: now, source: "Codex CLI · limite utilizado da conta")
+            var parsed = try reading(.codex, windows: windows, headline: number((limits?["primary"] as? [String: Any])?["usedPercent"]), now: now, source: "Codex CLI · limite utilizado da conta")
+            // `planType` vem na mesma resposta de limites, quando a versão do app-server o publica.
+            parsed.plan = (limits?["planType"] as? String).flatMap(codexPlan)
+            return parsed
         }
         throw AIReadError.malformed
+    }
+    static func codexPlan(_ raw: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.count <= 30, value.lowercased() != "unknown" else { return nil }
+        return value.prefix(1).uppercased() + value.dropFirst()
     }
     static func claude(_ data: Data, capturedAt: Date, now: Date) throws -> IndicatorReading {
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw AIReadError.malformed }
@@ -289,7 +297,9 @@ enum AIUsageParser {
                 break
             }
             let source = "Kiro CLI v3" + (planLabel.map { " · \($0)" } ?? "") + " · créditos utilizados"
-            return try reading(.kiro, windows: windows, headline: percent, now: now, source: source)
+            var parsed = try reading(.kiro, windows: windows, headline: percent, now: now, source: source)
+            parsed.plan = planLabel
+            return parsed
         }
         throw AIReadError.malformed
     }
