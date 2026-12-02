@@ -185,6 +185,65 @@ final class WorkersLayoutTests: XCTestCase {
         try Data(#"{"v":1,"host":"Mac","recebido":1}"#.utf8).write(to: app.appendingPathComponent("mac.json"))
         XCTAssertEqual(WorkersTelemetry.loadAll(workers: workers, app: app).map(\.id), ["worker-a", "mac"], "posicoes.json não vira cartão")
     }
+
+    func testOldConfigWithoutHiddenAccountsShowsAllAndKeepsChoices() throws {
+        let old = Data(#"{"apelidos":{"worker-a":"GPU"},"ordem":["worker-a",null,null,null]}"#.utf8)
+        let config = try JSONDecoder().decode(WidgetLayoutConfig.self, from: old)
+        XCTAssertEqual(config.ordem, ["worker-a", nil, nil, nil])
+        XCTAssertEqual(config.apelidos, ["worker-a": "GPU"])
+        XCTAssertEqual(config.contasOcultas, [:])
+        XCTAssertEqual(config.hiddenAccounts(of: "worker-a"), [])
+        let wrong = Data(#"{"apelidos":{"worker-a":"GPU"},"ordem":["worker-a"],"contasOcultas":"kiro"}"#.utf8)
+        let tolerant = try JSONDecoder().decode(WidgetLayoutConfig.self, from: wrong)
+        XCTAssertEqual(tolerant.ordem, ["worker-a", nil, nil, nil], "campo novo com tipo trocado não derruba posições nem apelidos")
+        XCTAssertEqual(tolerant.apelidos, ["worker-a": "GPU"])
+        XCTAssertEqual(tolerant.contasOcultas, [:])
+    }
+
+    func testHiddenAccountsRoundTripAndDropUnknownClients() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("NexoBar/layout-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        var config = WidgetLayoutConfig()
+        config.assign(position: 0, worker: "worker-a", nickname: nil, hiddenAccounts: ["kiro", "claude", "grok"])
+        XCTAssertEqual(config.contasOcultas, ["worker-a": ["claude", "kiro"]], "só clientes conhecidos, na ordem fixa")
+        try config.save(directory: root)
+        XCTAssertEqual(WidgetLayoutConfig.load(directory: root), config)
+        let decoded = try JSONDecoder().decode(WidgetLayoutConfig.self, from: Data(#"{"contasOcultas":{"mac":["Codex","codex","x"],"worker-b":["x"]}}"#.utf8))
+        XCTAssertEqual(decoded.contasOcultas, ["mac": ["codex"]], "lista sem cliente conhecido vira ausência")
+        config.assign(position: 0, worker: "worker-a", nickname: nil)
+        XCTAssertEqual(config.hiddenAccounts(of: "worker-a"), ["claude", "kiro"], "nil não mexe nas ocultas")
+        config.assign(position: 0, worker: "worker-a", nickname: nil, hiddenAccounts: [])
+        XCTAssertNil(config.contasOcultas["worker-a"], "nenhuma oculta remove a chave")
+    }
+
+    func testArrangeFiltersAccountsPerPCAndTheFilterFollowsThePC() {
+        func withAccounts(_ id: String) -> WorkerSnapshot {
+            var w = worker(id)
+            w.reading?.ia = WorkerReading.IA(contas: WorkerReading.IA.clients.map { WorkerReading.Account(cliente: $0) })
+            return w
+        }
+        var config = WidgetLayoutConfig()
+        config.assign(position: 0, worker: "worker-b", nickname: nil, hiddenAccounts: ["codex", "antigravity"])
+        var result = WorkersLayout.arrange(all.map(withAccounts), config: config)
+        XCTAssertEqual(result[0].visibleAccounts.compactMap(\.cliente), ["claude", "kiro"])
+        XCTAssertEqual(result[0].reading?.ia?.contas.count, 4, "o filtro não altera a leitura")
+        XCTAssertTrue(result[0].showsAccounts)
+        XCTAssertEqual(result[1].visibleAccounts.count, 4, "outro PC mostra todas")
+        config.assign(position: 3, worker: "worker-b", nickname: nil)
+        result = WorkersLayout.arrange(all.map(withAccounts), config: config)
+        XCTAssertEqual(result.first { $0.id == "worker-b" }?.position, 3)
+        XCTAssertEqual(result.first { $0.id == "worker-b" }?.visibleAccounts.compactMap(\.cliente), ["claude", "kiro"], "as ocultas acompanham o PC")
+        config.assign(position: 3, worker: "worker-b", nickname: nil, hiddenAccounts: Set(WorkerReading.IA.clients))
+        let none = WorkersLayout.arrange(all.map(withAccounts), config: config).first { $0.id == "worker-b" }
+        XCTAssertEqual(none?.showsAccounts, false, "todas desmarcadas: a seção some")
+        XCTAssertEqual(none?.visibleAccounts.count, 0)
+    }
+
+    func testVisibleAccountsWithoutIABlockKeepsTheSection() {
+        var w = worker("worker-a"); w.hiddenAccounts = ["claude"]
+        XCTAssertTrue(w.showsAccounts, "com algum cliente marcado, a seção fica e mostra \"—\"")
+        XCTAssertEqual(w.visibleAccounts.count, 0)
+    }
 }
 
 final class WakeMarksTests: XCTestCase {

@@ -1,20 +1,11 @@
 import AppKit
+import ProviderGlyphs
 import SwiftUI
 
 enum ProviderMarks {
     static func image(for id: IndicatorID) -> NSImage? {
-        let loops: [[CGPoint]]
-        switch id {
-        case .claude: loops = ProviderOutlines.claude
-        case .codex: loops = ProviderOutlines.openai
-        case .kiro: loops = ProviderOutlines.kiro
-        case .cursor: loops = ProviderOutlines.cursor
-        case .grok: loops = ProviderOutlines.grok
-        case .copilot: loops = ProviderOutlines.copilot
-        case .opencode: loops = ProviderOutlines.opencode
-        case .antigravity: loops = ProviderOutlines.antigravity
-        case .glm: loops = ProviderOutlines.glm
-        default: return NSImage(systemSymbolName: id.symbol, accessibilityDescription: id.name)
+        guard let loops = ProviderOutlines.loops(for: id.rawValue) else {
+            return NSImage(systemSymbolName: id.symbol, accessibilityDescription: id.name)
         }
         let image = NSImage(size: NSSize(width: 16, height: 16), flipped: true) { _ in
             let path = NSBezierPath()

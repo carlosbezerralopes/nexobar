@@ -8,7 +8,11 @@ import WorkersTelemetry
 /// CPU, memória, GPU e temperaturas vêm do coletor do NexoBar; o resto é lido aqui, sem root (watts da GPU pelo
 /// IOReport, ver `GPUEnergy`). Usada só pela fila serial do WorkersWidgetReloader.
 final class MacTelemetry: @unchecked Sendable {
-    struct Hardware { var cpu: Double?; var cpuTemperature: Double?; var gpu: Double?; var gpuTemperature: Double?; var memoryUsedBytes: Double? }
+    struct Hardware {
+        var cpu: Double?; var cpuTemperature: Double?; var gpu: Double?; var gpuTemperature: Double?; var memoryUsedBytes: Double?
+        /// Leituras de IA que o Dashboard já tem (clientes ligados na barra); o MacTelemetry nunca consulta provedor.
+        var ai: [IndicatorReading] = []
+    }
     struct DiskCounters: Equatable { var bytesRead: Double; var bytesWritten: Double; var busyNanoseconds: Double }
 
     private var previousDisk: (counters: DiskCounters, uptime: TimeInterval)?
@@ -16,6 +20,11 @@ final class MacTelemetry: @unchecked Sendable {
     private let energy = GPUEnergy()
     private lazy var gpuLimitMB = GPUEnergy.memory().limitMB
     private lazy var smcOpen = smc.open()
+    /// Última leitura com janelas de cada cliente: uma falha passageira mantém as janelas, com o `lido` antigo e o `erro`.
+    private var lastGood: [IndicatorID: IndicatorReading] = [:]
+    private let claudeAccount: ClaudeAccount
+
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) { claudeAccount = ClaudeAccount(home: home) }
 
     func json(hardware: Hardware, now: Date) -> [String: Any] {
         let uptime = ProcessInfo.processInfo.systemUptime
@@ -51,6 +60,7 @@ final class MacTelemetry: @unchecked Sendable {
             "ventoinhas_rpm": fans(), "top_cpu": processes.top,
         ]
         result["claude_sessoes"] = processes.claude
+        result["ia"] = ia(hardware.ai)
         return result
     }
 
@@ -58,6 +68,68 @@ final class MacTelemetry: @unchecked Sendable {
         let data = try JSONSerialization.data(withJSONObject: json(hardware: hardware, now: now), options: [.sortedKeys])
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: directory.appendingPathComponent("\(WorkersTelemetry.macID).json"), options: .atomic)
+    }
+
+    static let aiClients: [IndicatorID] = [.claude, .codex, .kiro, .antigravity]
+
+    /// Bloco `ia` (esquema v1) a partir das leituras da barra. Rótulos só de fontes não secretas: conta do Claude pelo
+    /// `~/.claude.json` (`oauthAccount`); plano do Kiro e do Codex pela própria consulta. Codex, Kiro e Antigravity ficam
+    /// sem conta: obtê-la exigiria consulta nova ou arquivo de token.
+    func ia(_ readings: [IndicatorReading]) -> [String: Any] {
+        var contas: [[String: Any]] = []
+        for id in Self.aiClients {
+            guard let current = readings.first(where: { $0.id == id }) else { lastGood[id] = nil; continue }
+            let failed = current.sampledAt == nil || current.windows.isEmpty
+            if !failed { lastGood[id] = current }
+            let shown = failed ? lastGood[id] : current
+            var conta: [String: Any] = ["cliente": id.rawValue]
+            var label: String?, plan = shown?.plan ?? current.plan
+            if id == .claude, let account = claudeAccount.read() { label = account.label; plan = plan ?? account.plan }
+            conta["conta"] = label ?? NSNull()
+            conta["plano"] = plan ?? NSNull()
+            conta["lido"] = shown?.sampledAt.map { Int($0.timeIntervalSince1970) } ?? NSNull()
+            let error = failed && current.detail != IndicatorReading.awaitingFirstReading ? current.detail : nil
+            conta["erro"] = error.map { String($0.prefix(120)) } ?? NSNull()
+            conta["janelas"] = Self.windows(id, shown?.windows ?? []).map { w -> [String: Any] in
+                ["id": w.id, "nome": w.name, "uso": w.used.map { ($0 * 10).rounded() / 10 } ?? NSNull(),
+                 "reset": w.reset.map { Int($0.timeIntervalSince1970) } ?? NSNull()]
+            }
+            contas.append(conta)
+        }
+        return ["v": 1, "contas": contas]
+    }
+
+    /// Janelas da conta com ids canônicos (`session`, `weekly`, `credits`, `bonus`), para o widget rotular sem conhecer o provedor.
+    /// Claude e Codex: as mesmas da barra (`QuotaBarPresentation`, sem janelas por modelo); Kiro: créditos e bônus;
+    /// Antigravity: a primeira janela de cada duração (300 min = `session`, 10080 = `weekly`; outra duração mantém o id).
+    static func windows(_ id: IndicatorID, _ windows: [QuotaWindow]) -> [(id: String, name: String, used: Double?, reset: Date?)] {
+        switch id {
+        case .claude:
+            // A sessão do Claude é de 5 h por definição.
+            let bar = QuotaBarPresentation(windows: windows)
+            return [bar.primary.map { ("session", "Sessão", $0.usedPercent, $0.resetsAt) },
+                    bar.secondary.map { ("weekly", "Semanal", $0.usedPercent, $0.resetsAt) }].compactMap { $0 }
+        case .codex:
+            // O id vem da duração informada; sem ela, a janela fica "primary"/"secondary", sem duração inventada.
+            let bar = QuotaBarPresentation(windows: windows)
+            return [(bar.primary, "primary", "Principal"), (bar.secondary, "secondary", "Secundária")].compactMap { w, id, name in
+                guard let w else { return nil }
+                switch w.durationMinutes {
+                case 300: return ("session", "Sessão", w.usedPercent, w.resetsAt)
+                case 10080: return ("weekly", "Semanal", w.usedPercent, w.resetsAt)
+                default: return (id, name, w.usedPercent, w.resetsAt)
+                }
+            }
+        case .kiro:
+            return windows.filter { ["credits", "bonus"].contains($0.id ?? "") }.map { ($0.id ?? "", $0.name, $0.usedPercent, $0.resetsAt) }
+        default:
+            var seen = Set<String>()
+            return windows.compactMap { w in
+                let canonical = w.durationMinutes == 300 ? "session" : w.durationMinutes == 10080 ? "weekly" : (w.id ?? w.name)
+                guard seen.insert(canonical).inserted else { return nil }
+                return (canonical, w.name, w.usedPercent, w.resetsAt)
+            }
+        }
     }
 
     /// % do tempo com E/S e taxas, como o "Tempo ativo" do Monitor de Recursos; nil se o intervalo ou os contadores não servem.
@@ -143,4 +215,38 @@ final class MacTelemetry: @unchecked Sendable {
         process.waitUntilExit()
         return process.terminationStatus == 0 ? String(data: data, encoding: .utf8) : nil
     }
+}
+
+/// Conta do Claude pelo `~/.claude.json` (`oauthAccount.emailAddress`, senão `displayName`) e plano pelo `organizationType`.
+/// O arquivo não guarda token; a leitura é limitada a 2 MB e só se repete quando a data de modificação muda.
+final class ClaudeAccount: @unchecked Sendable {
+    struct Value: Equatable { var label: String?; var plan: String? }
+    private let url: URL
+    private var cached: (date: Date, value: Value?)?
+
+    init(home: URL) { url = home.appendingPathComponent(".claude.json") }
+
+    func read() -> Value? {
+        guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { cached = nil; return nil }
+        if let cached, cached.date == date { return cached.value }
+        let value = (try? AIProviderIntegrations.bounded(url)).flatMap(Self.parse)
+        cached = (date, value)
+        return value
+    }
+
+    static func parse(_ data: Data) -> Value? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let account = object["oauthAccount"] as? [String: Any] else { return nil }
+        func text(_ key: String) -> String? {
+            (account[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyLabel
+        }
+        let plans = ["claude_max": "Max", "claude_pro": "Pro", "claude_team": "Team", "claude_enterprise": "Enterprise"]
+        let value = Value(label: (text("emailAddress") ?? text("displayName")).map { String($0.prefix(80)) },
+                          plan: text("organizationType").flatMap { plans[$0] })
+        return value.label == nil && value.plan == nil ? nil : value
+    }
+}
+
+private extension String {
+    var nonEmptyLabel: String? { isEmpty ? nil : self }
 }

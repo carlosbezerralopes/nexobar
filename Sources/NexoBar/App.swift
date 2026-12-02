@@ -91,7 +91,7 @@ final class Dashboard: ObservableObject {
         } else {
             items = IndicatorConfiguration.defaults
         }
-        for id in IndicatorID.allCases { readings[id] = .unavailable(id, "Aguardando primeira leitura") }
+        for id in IndicatorID.allCases { readings[id] = .unavailable(id, IndicatorReading.awaitingFirstReading) }
     }
 
     func start() {
@@ -287,7 +287,10 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             let readings = self?.dashboard.readings ?? [:]
             return MacTelemetry.Hardware(cpu: readings[.cpu]?.numericValue, cpuTemperature: readings[.cpuTemperature]?.numericValue,
                                          gpu: readings[.gpu]?.numericValue, gpuTemperature: readings[.gpuTemperature]?.numericValue,
-                                         memoryUsedBytes: readings[.memory]?.usedBytes)
+                                         memoryUsedBytes: readings[.memory]?.usedBytes,
+                                         // As mesmas leituras da barra, só dos clientes ligados: nenhuma consulta nova.
+                                         ai: (self?.dashboard.items ?? []).filter { $0.enabled && MacTelemetry.aiClients.contains($0.id) }
+                                             .compactMap { readings[$0.id] })
         }
         workersWidget.start()
         queueWidget.start()
@@ -551,12 +554,16 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         }
         let options = shown.sorted { $0.id < $1.id }.map { (id: $0.id, name: WorkerSnapshot.defaultName(id: $0.id, host: $0.reading?.host)) }
         let selected = config.ordem.indices.contains(position) ? config.ordem[position] ?? "" : ""
+        // No automático, a janela mostra (desabilitados) o apelido e as contas do PC que está no cartão.
+        let shownID = selected.isEmpty ? (current ?? "") : selected
+        let present = Dictionary(shown.map { w in (w.id, Set((w.reading?.ia?.contas ?? []).compactMap(\.cliente))) }, uniquingKeysWith: { a, _ in a })
         let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Posição \(position + 1) do widget"
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: WorkerPositionView(
             position: position, sleeping: sleeping, options: options, selected: selected,
-            nickname: config.apelidos[selected.isEmpty ? (current ?? "") : selected] ?? "", config: config,
+            nickname: config.apelidos[shownID] ?? "",
+            hidden: config.hiddenAccounts(of: shownID), shownID: shownID, presentAccounts: present, config: config,
             onSave: { [weak self, weak window] value in
                 try? value.save()
                 self?.workersWidget.reload()

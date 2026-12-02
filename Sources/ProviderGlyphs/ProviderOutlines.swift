@@ -1,8 +1,8 @@
 // Provider outlines from Codenotch (MIT, Copyright 2026 Vinz).
 // See THIRD_PARTY_NOTICES.md. Marks identify their respective providers.
-import AppKit
-enum ProviderOutlines {
-    static let claude: [[CGPoint]] = [
+import CoreGraphics
+public enum ProviderOutlines {
+    public static let claude: [[CGPoint]] = [
         [CGPoint(x: 0.2879, y: 0.0108), CGPoint(x: 0.2667, y: 0.0223), CGPoint(x: 0.2423, y: 0.0516), 
          CGPoint(x: 0.2427, y: 0.0873), CGPoint(x: 0.2611, y: 0.1275), CGPoint(x: 0.3425, y: 0.2606), 
          CGPoint(x: 0.3879, y: 0.3474), CGPoint(x: 0.3888, y: 0.3670), CGPoint(x: 0.3695, y: 0.3643), 
@@ -54,7 +54,7 @@ enum ProviderOutlines {
          CGPoint(x: 0.3439, y: 0.0282), CGPoint(x: 0.3305, y: 0.0183), CGPoint(x: 0.3013, y: 0.0095), 
          CGPoint(x: 0.2880, y: 0.0108)],
     ]
-    static let openai: [[CGPoint]] = [
+    public static let openai: [[CGPoint]] = [
         [CGPoint(x: 0.4234, y: -0.0272), CGPoint(x: 0.3541, y: -0.0187), CGPoint(x: 0.3013, y: 0.0040), 
          CGPoint(x: 0.2422, y: 0.0495), CGPoint(x: 0.2012, y: 0.1069), CGPoint(x: 0.1823, y: 0.1455), 
          CGPoint(x: 0.1435, y: 0.1661), CGPoint(x: 0.1104, y: 0.1756), CGPoint(x: 0.0468, y: 0.2232), 
@@ -131,7 +131,7 @@ enum ProviderOutlines {
          CGPoint(x: 0.3749, y: 0.5304), CGPoint(x: 0.3747, y: 0.4480), CGPoint(x: 0.3821, y: 0.4243), 
          CGPoint(x: 0.4778, y: 0.3668)],
     ]
-    static let kiro: [[CGPoint]] = [
+    public static let kiro: [[CGPoint]] = [
         [
          CGPoint(x: 0.2470, y: 0.7751), CGPoint(x: 0.2276, y: 0.8288),
          CGPoint(x: 0.2205, y: 0.8753), CGPoint(x: 0.2241, y: 0.9144),
@@ -238,7 +238,7 @@ enum ProviderOutlines {
          CGPoint(x: 0.7161, y: 0.4361)
         ],
     ]
-    static let cursor: [[CGPoint]] = [
+    public static let cursor: [[CGPoint]] = [
         [CGPoint(x: 0.9211, y: 0.2367), CGPoint(x: 0.5208, y: 0.0056), CGPoint(x: 0.5192, y: 0.0048), 
          CGPoint(x: 0.5176, y: 0.0039), CGPoint(x: 0.5160, y: 0.0032), CGPoint(x: 0.5143, y: 0.0026), 
          CGPoint(x: 0.5125, y: 0.0020), CGPoint(x: 0.5108, y: 0.0015), CGPoint(x: 0.5090, y: 0.0010), 
@@ -319,7 +319,7 @@ enum ProviderOutlines {
          CGPoint(x: 0.8978, y: 0.2798), CGPoint(x: 0.8976, y: 0.2813), CGPoint(x: 0.8972, y: 0.2828), 
          CGPoint(x: 0.8967, y: 0.2842), CGPoint(x: 0.8960, y: 0.2857)],
     ]
-    static let grok: [[CGPoint]] = [
+    public static let grok: [[CGPoint]] = [
         [
          CGPoint(x: 0.3862, y: 0.6419), CGPoint(x: 0.7187, y: 0.3860), CGPoint(x: 0.7212, y: 0.3842),
          CGPoint(x: 0.7237, y: 0.3827), CGPoint(x: 0.7264, y: 0.3815), CGPoint(x: 0.7291, y: 0.3805),
@@ -422,7 +422,7 @@ enum ProviderOutlines {
          CGPoint(x: 0.0000, y: 1.0000), CGPoint(x: 0.3175, y: 0.7042),
         ]
     ]
-    static let copilot: [[CGPoint]] = [
+    public static let copilot: [[CGPoint]] = [
         [
             CGPoint(x: 0.16000, y: 0.47000),
             CGPoint(x: 0.14031, y: 0.44187),
@@ -718,14 +718,14 @@ enum ProviderOutlines {
             CGPoint(x: 0.93000, y: 0.46000),
         ],
     ]
-    static let opencode: [[CGPoint]] = [
+    public static let opencode: [[CGPoint]] = [
         [CGPoint(x: 0.1500, y: 0.1000), CGPoint(x: 0.6200, y: 0.4400),
          CGPoint(x: 0.1500, y: 0.7800), CGPoint(x: 0.1500, y: 0.6000),
          CGPoint(x: 0.4400, y: 0.4400), CGPoint(x: 0.1500, y: 0.2800)],
         [CGPoint(x: 0.1500, y: 0.8400), CGPoint(x: 0.7500, y: 0.8400),
          CGPoint(x: 0.7500, y: 0.9600), CGPoint(x: 0.1500, y: 0.9600)]
     ]
-    static let antigravity: [[CGPoint]] = [
+    public static let antigravity: [[CGPoint]] = [
         [
          CGPoint(x: 0.9063, y: 0.9397), CGPoint(x: 0.9134, y: 0.9446), CGPoint(x: 0.9207, y: 0.9487),
          CGPoint(x: 0.9282, y: 0.9522), CGPoint(x: 0.9357, y: 0.9549), CGPoint(x: 0.9431, y: 0.9570),
@@ -778,7 +778,7 @@ enum ProviderOutlines {
          CGPoint(x: 0.9063, y: 0.9397), CGPoint(x: 0.9063, y: 0.9397)
         ]
     ]
-    static let glm: [[CGPoint]] = [
+    public static let glm: [[CGPoint]] = [
         [CGPoint(x: 0.0200, y: 0.0000), CGPoint(x: 0.9800, y: 0.0000),
          CGPoint(x: 0.9800, y: 0.1850), CGPoint(x: 0.3180, y: 0.8000),
          CGPoint(x: 0.9800, y: 0.8000), CGPoint(x: 0.9800, y: 1.0000),

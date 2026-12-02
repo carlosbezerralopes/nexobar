@@ -1,4 +1,5 @@
 import Foundation
+import WorkersTelemetry
 
 enum IndicatorID: String, Codable, CaseIterable, Identifiable {
     case cpu, memory, gpu, cpuTemperature, gpuTemperature, claude, codex, kiro
@@ -68,15 +69,14 @@ struct IndicatorReading: Equatable, Codable {
     var totalBytes: Double? = nil
     var activity: AIActivitySummary? = nil
     var numericValue: Double? = nil
+    /// Plano informado pelo próprio cliente na consulta existente (ex.: `planName` do Kiro); nunca de credencial.
+    var plan: String? = nil
+    /// Detalhe antes da primeira consulta: não é falha.
+    static let awaitingFirstReading = "Aguardando primeira leitura"
     static func unavailable(_ id: IndicatorID, _ detail: String) -> Self {
         Self(id: id, value: "—", detail: detail, sampledAt: nil)
     }
-    static func percent(_ value: Double) -> String {
-        guard value.isFinite, value >= 0, value < Double(Int.max) else { return "—" }
-        if value > 0 && value < 1 { return "<1%" }
-        if value > 99 && value < 100 { return "99%" }
-        return "\(Int(value.rounded()))%"
-    }
+    static func percent(_ value: Double) -> String { WorkerFormat.quotaPercent(value) }
     func aged(at now: Date) -> Self {
         guard let sampledAt else { return self }
         var result = self

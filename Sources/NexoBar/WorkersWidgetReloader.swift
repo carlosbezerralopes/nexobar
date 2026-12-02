@@ -98,8 +98,8 @@ final class WorkerWaker: ObservableObject {
     }
 }
 
-/// Janela aberta pelo clique num cartão do widget: qual PC fica na posição e com que apelido; se o PC mostrado ali
-/// estiver desconectado, oferece acordá-lo.
+/// Janela aberta pelo clique num cartão do widget: qual PC fica na posição, com que apelido e quais contas de IA o cartão
+/// mostra; se o PC mostrado ali estiver desconectado, oferece acordá-lo.
 struct WorkerPositionView: View {
     let position: Int
     /// Worker mostrado na posição, quando desconectado e acordável.
@@ -108,6 +108,12 @@ struct WorkerPositionView: View {
     let options: [(id: String, name: String)]
     @State var selected: String
     @State var nickname: String
+    /// Contas de IA desmarcadas do PC escolhido. Só filtra a exibição: a coleta não muda.
+    @State var hidden: Set<String>
+    /// PC que o cartão mostra ao abrir a janela; no automático, é dele o indicador de telemetria.
+    let shownID: String
+    /// Clientes que aparecem hoje na telemetria de cada PC, só para indicar na janela; todos podem ser marcados.
+    let presentAccounts: [String: Set<String>]
     let config: WidgetLayoutConfig
     let onSave: (WidgetLayoutConfig) -> Void
     let onCancel: () -> Void
@@ -133,17 +139,34 @@ struct WorkerPositionView: View {
                 Text("Automático").tag(Self.automatic)
                 ForEach(options, id: \.id) { Text($0.name).tag($0.id) }
             }
-            .onChange(of: selected) { _, id in nickname = config.apelidos[id] ?? "" }
+            .onChange(of: selected) { _, id in nickname = config.apelidos[id] ?? ""; hidden = config.hiddenAccounts(of: id) }
             TextField("Apelido", text: $nickname, prompt: Text("Nome original"))
                 .disabled(selected == Self.automatic)
-            Text(selected == Self.automatic ? "Mostra o próximo PC que não está em outra posição." : "O apelido acompanha o PC se ele mudar de posição.")
-                .font(.caption).foregroundStyle(.secondary)
+            // Como o apelido, a escolha é do PC: no automático não há PC a que ela pertença.
+            LabeledContent("Contas de IA") {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(WorkerReading.IA.clients, id: \.self) { client in
+                        Toggle(isOn: Binding(get: { !hidden.contains(client) },
+                                             set: { if $0 { hidden.remove(client) } else { hidden.insert(client) } })) {
+                            HStack(spacing: 4) {
+                                Text(WorkerFormat.aiClient(client))
+                                if presentAccounts[selected == Self.automatic ? shownID : selected]?.contains(client) == true {
+                                    Text("na telemetria").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .disabled(selected == Self.automatic)
+            Text(selected == Self.automatic ? "Mostra o próximo PC que não está em outra posição." : "O apelido e as contas acompanham o PC se ele mudar de posição. Desmarcar só esconde a conta no widget.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancelar", action: onCancel).keyboardShortcut(.cancelAction)
                 Button("Salvar") {
                     var value = config
-                    value.assign(position: position, worker: selected == Self.automatic ? nil : selected, nickname: nickname)
+                    value.assign(position: position, worker: selected == Self.automatic ? nil : selected, nickname: nickname, hiddenAccounts: hidden)
                     onSave(value)
                 }
                 .keyboardShortcut(.defaultAction)

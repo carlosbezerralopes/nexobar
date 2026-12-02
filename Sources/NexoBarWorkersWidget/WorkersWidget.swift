@@ -1,3 +1,4 @@
+import ProviderGlyphs
 import SwiftUI
 import WidgetKit
 import WorkersTelemetry
@@ -29,7 +30,7 @@ struct WorkersProvider: TimelineProvider {
     static func read() -> [WorkerSnapshot] { WorkersLayout.arrange(WorkersTelemetry.loadAll(), config: WidgetLayoutConfig.load()) }
 }
 
-/// Clique no cartão: o NexoBar abre a escolha do PC e do apelido daquela posição.
+/// Clique no cartão: o NexoBar abre a escolha do PC, do apelido e das contas de IA daquela posição.
 enum WorkersLink {
     static func url(position: Int) -> URL { URL(string: "nexobar://workers/posicao/\(position)")! }
 }
@@ -49,7 +50,7 @@ struct WorkersWidget: Widget {
             WorkersWidgetView(entry: entry)
         }
         .configurationDisplayName("Workers")
-        .description("CPU, GPU, SSD e RAM do Mac e dos workers. Clique num cartão para escolher o PC e o apelido.")
+        .description("CPU, GPU, SSD e RAM do Mac e dos workers. Clique num cartão para escolher o PC, o apelido e as contas de IA.")
         .supportedFamilies(Self.families)
     }
 
@@ -83,7 +84,10 @@ struct WorkersWidgetView: View {
                     ForEach(Array(stride(from: 0, to: workers.count, by: columns)), id: \.self) { start in
                         GridRow {
                             ForEach(workers[start..<min(start + columns, workers.count)]) { worker in
-                                let card = WorkerCard(worker: worker, now: entry.date, compact: family == .systemMedium, tall: family == .systemExtraLarge, shutdownInHeader: portrait)
+                                let card = WorkerCard(worker: worker, now: entry.date, compact: family == .systemMedium, tall: family == .systemExtraLarge, shutdownInHeader: portrait,
+                                                      // Todas as contas desmarcadas no PC: sem seção, e as métricas voltam à largura cheia.
+                                                      aiColumn: portrait && worker.showsAccounts,
+                                                      aiBelow: family == .systemExtraLarge && worker.showsAccounts)
                                 if let position = worker.position { Link(destination: WorkersLink.url(position: position)) { card } } else { card }
                             }
                         }
@@ -104,6 +108,11 @@ struct WorkerCard: View {
     var tall = false
     /// Extragrande vertical (cartão largo): o desligamento fica no cabeçalho, ao lado do apelido, e sai do rodapé.
     var shutdownInHeader = false
+    /// Extragrande vertical: coluna "Contas de IA" à direita das métricas, meio a meio com elas.
+    var aiColumn = false
+    /// Extragrande horizontal (cartão estreito e alto): seção "Contas de IA" abaixo das métricas, no espaço vazio. Ela cede
+    /// primeiro: perde contas inteiras, de baixo para cima, antes de tirar processos, fila ou hora.
+    var aiBelow = false
 
     private var stale: Bool { worker.isStale(at: now) }
     private var reading: WorkerReading? { worker.reading }
@@ -143,18 +152,120 @@ struct WorkerCard: View {
             if let statusText {
                 Text(statusText).font(.system(size: 9, weight: .medium)).foregroundStyle(stateColor).lineLimit(1)
             }
-            if let reading {
-                metrics(reading).opacity(stale ? 0.45 : 1)
+            if aiColumn {
+                // Cabeçalho e status ficam na largura inteira; só o corpo se divide.
+                AIColumnLayout {
+                    VStack(alignment: .leading, spacing: 2) {
+                        content
+                        Spacer(minLength: 0)
+                        footer
+                    }
+                    accounts(divider: .leading)
+                }
+            } else if aiBelow {
+                // Sem Spacer: a seção, de prioridade menor, fica com a sobra da altura depois das métricas e do rodapé.
+                content
+                accounts(divider: .top)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .layoutPriority(-1)
+                footer
             } else {
-                Text(detail ?? "sem leitura").font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(3)
+                content
+                Spacer(minLength: 0)
+                footer
             }
-            Spacer(minLength: 0)
-            footer
         }
         .padding(7)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.background.opacity(0.35)))
         .overlay { if let highlight { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(highlight, lineWidth: 1) } }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let reading {
+            metrics(reading).opacity(stale ? 0.45 : 1)
+        } else {
+            Text(detail ?? "sem leitura").font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(3)
+        }
+    }
+
+    /// Duas linhas por cliente presente na máquina e não desmarcado no clique do cartão. Na primeira, a marca da IA, o plano e a conta, que trunca no fim
+    /// ("prefiro@domin…"); na segunda, alinhados depois da marca, os limites como na barra do Mac ("28%·1h14m  100%·1d4h").
+    /// Os limites ganham a linha inteira porque, no cartão estreito do horizontal, não caberiam ao lado do e-mail.
+    /// Bloco ausente, como num coletor antigo, mostra "—". Conta lida há mais de 30 min esmaece. Sem altura, saem
+    /// contas inteiras do fim da lista, nunca meia linha.
+    private func accounts(divider: Edge) -> some View {
+        let list = worker.visibleAccounts
+        func section(_ count: Int) -> some View {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Contas de IA").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1)
+                if list.isEmpty {
+                    Text(WorkerFormat.missing).font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                ForEach(Array(list.prefix(count).enumerated()), id: \.offset) { _, account in accountRow(account) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        return ViewThatFits(in: .vertical) {
+            ForEach(Array((0...list.count).reversed()), id: \.self) { count in section(count) }
+            Color.clear.frame(height: 0)
+        }
+        .padding(divider == .leading ? .leading : .top, divider == .leading ? 6 : 4)
+        .overlay(alignment: divider == .leading ? .leading : .top) {
+            if divider == .leading { Rectangle().fill(.separator).frame(width: 0.5) } else { Rectangle().fill(.separator).frame(height: 0.5) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
+    }
+
+    private static let markSize: CGFloat = 10
+
+    private func accountRow(_ account: WorkerReading.Account) -> some View {
+        let dimmed = stale || WorkerFormat.aiStale(account, now: now)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 3) {
+                AIMark(client: account.cliente, size: Self.markSize)
+                // O plano não trunca; a conta trunca no fim, mostrando o começo do e-mail.
+                if let plan = account.plano {
+                    Text(plan).font(.system(size: 9, weight: .semibold)).lineLimit(1).fixedSize().layoutPriority(1)
+                }
+                if let label = account.conta {
+                    Text(label).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                }
+                if account.plano == nil && account.conta == nil {
+                    Text(WorkerFormat.missing).font(.system(size: 9)).foregroundStyle(.secondary)
+                }
+            }
+            // Sem janelas, o motivo da última falha (se houver) ocupa a linha.
+            Group {
+                if account.janelas.isEmpty {
+                    Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
+                } else {
+                    Text(Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed))
+                }
+            }
+            .font(.system(size: 9).monospacedDigit()).lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.85)
+            .padding(.leading, Self.markSize + 3)
+        }
+        .opacity(dimmed ? 0.45 : 1)
+    }
+
+    /// Cores da barra: 95% ou mais em vermelho, 80% ou mais em laranja. Leitura antiga fica sem cor, como na barra.
+    static func quotas(_ list: [WorkerFormat.AIQuota], colored: Bool) -> AttributedString {
+        var text = AttributedString()
+        for (index, quota) in list.enumerated() {
+            if index > 0 { text += AttributedString("  ") }
+            var part = AttributedString(quota.text)
+            if colored {
+                switch quota.level {
+                case .critical: part.foregroundColor = .red
+                case .warning: part.foregroundColor = .orange
+                case .normal: break
+                }
+            }
+            text += part
+        }
+        return text
     }
 
     // Roxo e azul: laranja, amarelo e vermelho já são do status. Cartão desatualizado não mostra atividade.
@@ -289,6 +400,40 @@ struct WorkerCard: View {
             if let value { Text(value).monospacedDigit().fixedSize() }
         }
         .font(.system(size: 9)).foregroundStyle(.secondary)
+    }
+}
+
+/// Duas colunas meio a meio: à esquerda as métricas e o rodapé, à direita as contas de IA. As métricas podem cair no texto
+/// reduzido; em troca, a coluna de IA trunca menos.
+struct AIColumnLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let heights = subviews.map { $0.sizeThatFits(.unspecified).height }
+        let widths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        return CGSize(width: proposal.width ?? widths.reduce(spacing, +), height: proposal.height ?? (heights.max() ?? 0))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let half = max(0, (bounds.width - spacing) / 2)
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: half, height: bounds.height))
+        subviews[1].place(at: CGPoint(x: bounds.minX + half + spacing, y: bounds.minY), proposal: ProposedViewSize(width: half, height: bounds.height))
+    }
+}
+
+/// Marca da IA, a mesma da barra do Mac. Cliente sem contorno mostra o nome.
+struct AIMark: View {
+    var client: String?
+    var size: CGFloat
+
+    var body: some View {
+        if let client, let loops = ProviderOutlines.loops(for: client) {
+            ProviderMarkShape(loops: loops).fill(.primary, style: FillStyle(eoFill: true))
+                .frame(width: size, height: size).accessibilityLabel(WorkerFormat.aiClient(client))
+        } else {
+            Text(WorkerFormat.aiClient(client)).font(.system(size: 9, weight: .semibold)).lineLimit(1).fixedSize()
+        }
     }
 }
 

@@ -12,8 +12,8 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-OUTLINES = ROOT / "Sources/NexoBar/ProviderOutlines.swift"
-MARKS = ROOT / "Sources/NexoBar/ProviderMarks.swift"
+OUTLINES = ROOT / "Sources/ProviderGlyphs/ProviderOutlines.swift"
+MARKS = ROOT / "Sources/ProviderGlyphs/ProviderMark.swift"
 OUTPUT = ROOT / "windows/widbar/ProviderIconPaths.cs"
 EXPECTED = {"claude", "codex", "kiro", "cursor", "grok", "copilot", "opencode", "antigravity", "glm"}
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
@@ -22,7 +22,7 @@ NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 def generate():
     source = OUTLINES.read_text(encoding="utf-8")
     marks = MARKS.read_text(encoding="utf-8")
-    pairs = re.findall(r"case\s+\.(\w+):\s*loops\s*=\s*ProviderOutlines\.(\w+)", marks)
+    pairs = re.findall(r'case\s+"(\w+)":\s*return\s+ProviderOutlines\.(\w+)', marks)
     mapping = dict(pairs)
     if len(pairs) != 9 or set(mapping) != EXPECTED or mapping.get("codex") != "openai":
         raise ValueError("Expected the nine explicit provider mappings, including Codex → OpenAI")

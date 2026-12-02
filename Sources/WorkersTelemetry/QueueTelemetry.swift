@@ -45,6 +45,23 @@ public struct QueuePanel: Codable, Equatable, Sendable {
     public var liveWindow: TimeInterval { vivo_s ?? 120 }
     public var orphanAfter: TimeInterval { (orfao_min ?? 15) * 60 }
 
+    /// Estados terminais: `feito` e `falha`. Os demais (chegando, livre, andamento) nunca são cortados.
+    public static let terminalStates: Set<String> = ["feito", "falha"]
+    /// Item terminal mais velho que isso não entra na leitura (Carlos, 01/12/2026). Só filtro do NexoBar: o `fila.ps1` não muda.
+    public static let terminalRetention: TimeInterval = 48 * 3600
+
+    /// O painel como o widget lê: sem os itens terminais cuja entrada no estado (`t`) passou de 48 h em relação a `now`
+    /// (a hora da entrada da timeline, não o `gerado`). `t` ausente não vira zero: o item fica. Listas e contadores
+    /// derivam do resultado.
+    public func visible(at now: Date) -> QueuePanel {
+        var copy = self
+        copy.itens = itens?.filter { item in
+            guard Self.terminalStates.contains(item.estado), let t = item.t else { return true }
+            return now.timeIntervalSince1970 - t <= Self.terminalRetention
+        }
+        return copy
+    }
+
     public func items(_ estado: String) -> [Item] { (itens ?? []).filter { $0.estado == estado } }
     /// Em andamento por máquina, da batida mais antiga para a mais nova.
     public func running(on machine: String) -> [Item] {

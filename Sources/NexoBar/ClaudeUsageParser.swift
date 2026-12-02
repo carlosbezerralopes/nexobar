@@ -231,7 +231,7 @@ enum ClaudeUsageParser {
         var dateParts = calendar.dateComponents([.year, .month, .day], from: now)
         var timeText = parts[0]
         if weekly {
-            guard let date = capture(#"^([A-Za-z]+) ([0-9]{1,2})(?:,? ([0-9]{4}))? at (.+)$"#, timeText),
+            guard let date = capture(#"^([A-Za-z]+) ([0-9]{1,2})(?:,? ([0-9]{4}))?(?:,? at |,? )(.+)$"#, timeText),
                   let month = monthNumber(date[0]), let day = Int(date[1]) else { return nil }
             timeText = date[3]
             dateParts.month = month; dateParts.day = day
