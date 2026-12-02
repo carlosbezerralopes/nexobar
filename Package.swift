@@ -8,9 +8,11 @@ let package = Package(
     products: [.executable(name: "NexoBar", targets: ["NexoBar"]), .executable(name: "NexoBarWorkersWidget", targets: ["NexoBarWorkersWidget"])],
     targets: [
         .target(name: "WorkersTelemetry", swiftSettings: extensionSafe),
-        .executableTarget(name: "NexoBar", dependencies: ["WorkersTelemetry"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "NexoBarWorkersWidget", dependencies: ["WorkersTelemetry"], swiftSettings: extensionSafe,
+        // Contornos das marcas dos provedores (Codenotch, MIT), compartilhados pela barra e pelo widget.
+        .target(name: "ProviderGlyphs", swiftSettings: extensionSafe),
+        .executableTarget(name: "NexoBar", dependencies: ["WorkersTelemetry", "ProviderGlyphs"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .executableTarget(name: "NexoBarWorkersWidget", dependencies: ["WorkersTelemetry", "ProviderGlyphs"], swiftSettings: extensionSafe,
                           linkerSettings: [.unsafeFlags(["-Xlinker", "-application_extension", "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain"])]),
-        .testTarget(name: "NexoBarTests", dependencies: ["NexoBar"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .testTarget(name: "NexoBarTests", dependencies: ["NexoBar", "ProviderGlyphs"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .testTarget(name: "WorkersTelemetryTests", dependencies: ["WorkersTelemetry"], swiftSettings: [.swiftLanguageMode(.v5)]),
     ])

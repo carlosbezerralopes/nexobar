@@ -137,13 +137,17 @@ extension WorkerReading.IA {
 }
 
 extension WorkerReading.Account {
+    /// Plano todo em minúsculas ("prolite") ganha a primeira maiúscula; os demais ficam como vieram.
+    static func displayPlan(_ plan: String) -> String {
+        plan == plan.lowercased() ? plan.prefix(1).uppercased() + plan.dropFirst() : plan
+    }
     private enum CodingKeys: String, CodingKey { case cliente, conta, plano, lido, erro, janelas }
     public init(from decoder: Decoder) throws {
         self.init()
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
         cliente = ((try? c.decodeIfPresent(String.self, forKey: .cliente)) ?? nil)?.lowercased()
         conta = ((try? c.decodeIfPresent(String.self, forKey: .conta)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-        plano = ((try? c.decodeIfPresent(String.self, forKey: .plano)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        plano = ((try? c.decodeIfPresent(String.self, forKey: .plano)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty.map(Self.displayPlan)
         lido = (try? c.decodeIfPresent(Double.self, forKey: .lido)) ?? nil
         erro = ((try? c.decodeIfPresent(String.self, forKey: .erro)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         let windows = ((try? c.decodeIfPresent([Lenient<WorkerReading.QuotaWindow>].self, forKey: .janelas)) ?? nil)?.compactMap(\.value) ?? []
@@ -365,6 +369,15 @@ public enum WorkerActivity {
     public static func cpuActive(_ reading: WorkerReading?) -> Bool { (reading?.cpu?.uso).map { $0.isFinite && $0 >= cpuThreshold } ?? false }
 }
 
+/// Cor de uma cota, com os limiares da barra do Mac: 95% ou mais é crítico (vermelho), 80% ou mais é alerta (laranja).
+public enum QuotaLevel: Equatable, Sendable {
+    case normal, warning, critical
+    public init(percent: Double?) {
+        guard let percent, percent.isFinite else { self = .normal; return }
+        self = percent >= 95 ? .critical : percent >= 80 ? .warning : .normal
+    }
+}
+
 /// Textos em pt-BR; leitura ausente vira "—".
 public enum WorkerFormat {
     public static let missing = "—"
@@ -447,17 +460,27 @@ public enum WorkerFormat {
         return now.timeIntervalSince1970 - lido > aiStaleAfter
     }
 
-    /// Tempo até a renovação, como na barra do Mac (`QuotaBarPresentation.remainingTime`): "45m", "3h", "2d". Sem reset, nil.
-    public static func remaining(reset: Double?, now: Date) -> String? {
-        guard let reset = valid(reset) else { return nil }
-        let seconds = reset - now.timeIntervalSince1970
+    /// Tempo até a renovação, o mesmo texto da barra do Mac (`QuotaBarPresentation.remainingTime` delega para cá).
+    /// Compacto: "45m", "3h", "2d"; detalhado: "1h14m", "1d4h". Duração inválida dá nil.
+    public static func remaining(seconds: Double, detailed: Bool = false) -> String? {
         guard seconds.isFinite, seconds < Double(Int.max) else { return nil }
         if seconds <= 0 { return "0m" }
         if seconds < 60 { return "<1m" }
         let minutes = Int(seconds / 60)
-        if minutes >= 1440 { return "\(minutes / 1440)d" }
-        if minutes >= 60 { return "\(minutes / 60)h" }
+        if minutes >= 1440 { return "\(minutes / 1440)d" + (detailed ? "\((minutes % 1440) / 60)h" : "") }
+        if minutes >= 60 { return "\(minutes / 60)h" + (detailed ? "\(minutes % 60)m" : "") }
         return "\(minutes)m"
+    }
+    public static func remaining(reset: Double?, now: Date, detailed: Bool = false) -> String? {
+        valid(reset).flatMap { remaining(seconds: $0 - now.timeIntervalSince1970, detailed: detailed) }
+    }
+
+    /// Percentual de cota como na barra (`IndicatorReading.percent` delega para cá): "<1%" acima de zero e "99%" abaixo de 100.
+    public static func quotaPercent(_ value: Double?) -> String {
+        guard let value, value.isFinite, value >= 0, value < Double(Int.max) else { return missing }
+        if value > 0 && value < 1 { return "<1%" }
+        if value > 99 && value < 100 { return "99%" }
+        return "\(Int(value.rounded()))%"
     }
 
     /// Rótulo curto da janela pelo id canônico; id desconhecido usa o nome.
@@ -477,11 +500,41 @@ public enum WorkerFormat {
         }
     }
 
-    /// Janelas de uma conta: "5h 37%·3h  sem 12%·2d". Uso ausente vira "—"; sem janelas, "—".
-    public static func aiWindows(_ account: WorkerReading.Account, now: Date, limit: Int = 2) -> String {
-        let parts = account.janelas.prefix(limit).map { w in
-            "\(windowLabel(w)) \(percent(w.uso))" + (remaining(reset: w.reset, now: now).map { "·\($0)" } ?? "")
+    /// Janela de conta, como as da barra: sessão (ou principal) primeiro, semanal (ou secundária) depois.
+    private static func accountSlot(_ w: WorkerReading.QuotaWindow) -> Int? {
+        switch windowLabel(w) {
+        case "5h", "princ": return 0
+        case "sem", "sec": return 1
+        case let label where w.id == nil && label.hasPrefix("princ"): return 0
+        case let label where w.id == nil && label.hasPrefix("secund"): return 1
+        default: return nil
         }
+    }
+
+    /// Um limite da conta: texto ("28%·1h14m") e nível de cor da barra.
+    public struct AIQuota: Equatable, Sendable {
+        public var text: String
+        public var level: QuotaLevel
+        public init(text: String, level: QuotaLevel) { self.text = text; self.level = level }
+    }
+
+    /// Limites de uma conta no formato da barra do Mac: % usado e tempo detalhado até o reset, sem rótulo ("28%·1h14m").
+    /// Com janelas de conta (sessão e semanal), só elas aparecem, sessão primeiro; sem a de sessão, só a semanal.
+    /// Sem janela de conta (créditos e bônus do Kiro, janela desconhecida), as duas primeiras levam o rótulo curto ("créd 40%").
+    public static func aiQuotas(_ account: WorkerReading.Account, now: Date) -> [AIQuota] {
+        func quota(_ w: WorkerReading.QuotaWindow, label: String?) -> AIQuota {
+            let time = remaining(reset: w.reset, now: now, detailed: true).map { "·\($0)" } ?? ""
+            return AIQuota(text: (label.map { "\($0) " } ?? "") + quotaPercent(w.uso) + time, level: QuotaLevel(percent: w.uso))
+        }
+        var slots: [Int: WorkerReading.QuotaWindow] = [:]
+        for w in account.janelas { if let slot = accountSlot(w), slots[slot] == nil { slots[slot] = w } }
+        if !slots.isEmpty { return slots.keys.sorted().compactMap { slots[$0] }.map { quota($0, label: nil) } }
+        return account.janelas.prefix(2).map { quota($0, label: windowLabel($0)) }
+    }
+
+    /// Linha dos limites em texto: "28%·1h14m  100%·1d4h". Sem janelas, "—".
+    public static func aiWindows(_ account: WorkerReading.Account, now: Date) -> String {
+        let parts = aiQuotas(account, now: now).map(\.text)
         return parts.isEmpty ? missing : parts.joined(separator: "  ")
     }
 

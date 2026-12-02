@@ -1,5 +1,6 @@
 import XCTest
 @testable import NexoBar
+import ProviderGlyphs
 import WorkersTelemetry
 
 /// Bloco `ia` do mac.json a partir das leituras da barra, com fixtures sintéticas.
@@ -106,12 +107,19 @@ final class MacAIAccountsTests: XCTestCase {
                                      QuotaWindow(name: "Secundária", usedPercent: 4, id: "secondary", durationMinutes: 10080)])
         let ia = try decode(MacTelemetry(home: home).ia([codex]))
         XCTAssertEqual(ia.contas.first?.janelas, [.init(id: "primary", nome: "Principal", uso: 9), .init(id: "weekly", nome: "Semanal", uso: 4)])
-        XCTAssertEqual(WorkerFormat.aiWindows(try XCTUnwrap(ia.contas.first), now: now), "princ 9%  sem 4%")
+        // Sem rótulo, a principal continua antes da semanal.
+        XCTAssertEqual(WorkerFormat.aiWindows(try XCTUnwrap(ia.contas.first), now: now), "9%  4%")
     }
 
     func testCodexPlanComesFromTheSameRateLimitsResponse() throws {
         let r = try AIUsageParser.codex(#"{"id":2,"result":{"rateLimits":{"planType":"plus","primary":{"usedPercent":23,"windowDurationMins":300}}}}"#, now: now)
         XCTAssertEqual(r.plan, "Plus")
         XCTAssertNil(try AIUsageParser.codex(#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":23}}}}"#, now: now).plan)
+    }
+
+    func testEveryAIClientHasTheBarMarkInTheSharedModule() {
+        for id in IndicatorID.ai { XCTAssertNotNil(ProviderOutlines.loops(for: id.rawValue), id.rawValue) }
+        for client in WorkerReading.IA.clients { XCTAssertNotNil(ProviderOutlines.loops(for: client), client) }
+        XCTAssertNil(ProviderOutlines.loops(for: "cpu"))
     }
 }

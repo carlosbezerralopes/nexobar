@@ -1,4 +1,5 @@
 import AppKit
+import WorkersTelemetry
 
 enum QuotaBarLayout: String, Codable, CaseIterable, Identifiable {
     case stacked, inline, primary
@@ -37,15 +38,7 @@ struct QuotaBarPresentation {
     }
 
     static func remainingTime(reset: Date?, now: Date, detailedTime: Bool = false) -> String {
-        guard let reset else { return "—" }
-        let seconds = reset.timeIntervalSince(now)
-        guard seconds.isFinite, seconds < Double(Int.max) else { return "—" }
-        if seconds <= 0 { return "0m" }
-        if seconds < 60 { return "<1m" }
-        let minutes = Int(seconds / 60)
-        if minutes >= 1440 { return "\(minutes / 1440)d" + (detailedTime ? "\((minutes % 1440) / 60)h" : "") }
-        if minutes >= 60 { return "\(minutes / 60)h" + (detailedTime ? "\(minutes % 60)m" : "") }
-        return "\(minutes)m"
+        reset.flatMap { WorkerFormat.remaining(seconds: $0.timeIntervalSince(now), detailed: detailedTime) } ?? "—"
     }
 }
 
@@ -374,9 +367,13 @@ private final class StatusIndicatorButton: NSButton {
         let color: NSColor
         if templateRendering { color = stale ? NSColor.black.withAlphaComponent(0.55) : .black }
         else if stale { color = .secondaryLabelColor }
-        else if let percent, percent.isFinite, percent >= 95 { color = .systemRed }
-        else if let percent, percent.isFinite, percent >= 80 { color = .systemOrange }
-        else { color = .labelColor }
+        else {
+            switch QuotaLevel(percent: percent) {
+            case .critical: color = .systemRed
+            case .warning: color = .systemOrange
+            case .normal: color = .labelColor
+            }
+        }
         return NSAttributedString(string: string, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium), .foregroundColor: color])
     }
 

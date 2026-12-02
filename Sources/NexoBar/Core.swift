@@ -1,4 +1,5 @@
 import Foundation
+import WorkersTelemetry
 
 enum IndicatorID: String, Codable, CaseIterable, Identifiable {
     case cpu, memory, gpu, cpuTemperature, gpuTemperature, claude, codex, kiro
@@ -75,12 +76,7 @@ struct IndicatorReading: Equatable, Codable {
     static func unavailable(_ id: IndicatorID, _ detail: String) -> Self {
         Self(id: id, value: "—", detail: detail, sampledAt: nil)
     }
-    static func percent(_ value: Double) -> String {
-        guard value.isFinite, value >= 0, value < Double(Int.max) else { return "—" }
-        if value > 0 && value < 1 { return "<1%" }
-        if value > 99 && value < 100 { return "99%" }
-        return "\(Int(value.rounded()))%"
-    }
+    static func percent(_ value: Double) -> String { WorkerFormat.quotaPercent(value) }
     func aged(at now: Date) -> Self {
         guard let sampledAt else { return self }
         var result = self
