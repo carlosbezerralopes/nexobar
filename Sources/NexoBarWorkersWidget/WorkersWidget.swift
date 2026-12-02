@@ -30,7 +30,7 @@ struct WorkersProvider: TimelineProvider {
     static func read() -> [WorkerSnapshot] { WorkersLayout.arrange(WorkersTelemetry.loadAll(), config: WidgetLayoutConfig.load()) }
 }
 
-/// Clique no cartão: o NexoBar abre a escolha do PC e do apelido daquela posição.
+/// Clique no cartão: o NexoBar abre a escolha do PC, do apelido e das contas de IA daquela posição.
 enum WorkersLink {
     static func url(position: Int) -> URL { URL(string: "nexobar://workers/posicao/\(position)")! }
 }
@@ -50,7 +50,7 @@ struct WorkersWidget: Widget {
             WorkersWidgetView(entry: entry)
         }
         .configurationDisplayName("Workers")
-        .description("CPU, GPU, SSD e RAM do Mac e dos workers. Clique num cartão para escolher o PC e o apelido.")
+        .description("CPU, GPU, SSD e RAM do Mac e dos workers. Clique num cartão para escolher o PC, o apelido e as contas de IA.")
         .supportedFamilies(Self.families)
     }
 
@@ -84,8 +84,10 @@ struct WorkersWidgetView: View {
                     ForEach(Array(stride(from: 0, to: workers.count, by: columns)), id: \.self) { start in
                         GridRow {
                             ForEach(workers[start..<min(start + columns, workers.count)]) { worker in
-                                let card = WorkerCard(worker: worker, now: entry.date, compact: family == .systemMedium, tall: family == .systemExtraLarge, shutdownInHeader: portrait, aiColumn: portrait,
-                                                      aiBelow: family == .systemExtraLarge)
+                                let card = WorkerCard(worker: worker, now: entry.date, compact: family == .systemMedium, tall: family == .systemExtraLarge, shutdownInHeader: portrait,
+                                                      // Todas as contas desmarcadas no PC: sem seção, e as métricas voltam à largura cheia.
+                                                      aiColumn: portrait && worker.showsAccounts,
+                                                      aiBelow: family == .systemExtraLarge && worker.showsAccounts)
                                 if let position = worker.position { Link(destination: WorkersLink.url(position: position)) { card } } else { card }
                             }
                         }
@@ -187,13 +189,13 @@ struct WorkerCard: View {
         }
     }
 
-    /// Duas linhas por cliente presente na máquina. Na primeira, a marca da IA, o plano e a conta, que trunca no fim
+    /// Duas linhas por cliente presente na máquina e não desmarcado no clique do cartão. Na primeira, a marca da IA, o plano e a conta, que trunca no fim
     /// ("prefiro@domin…"); na segunda, alinhados depois da marca, os limites como na barra do Mac ("28%·1h14m  100%·1d4h").
     /// Os limites ganham a linha inteira porque, no cartão estreito do horizontal, não caberiam ao lado do e-mail.
     /// Bloco ausente, como num coletor antigo, mostra "—". Conta lida há mais de 30 min esmaece. Sem altura, saem
     /// contas inteiras do fim da lista, nunca meia linha.
     private func accounts(divider: Edge) -> some View {
-        let list = reading?.ia?.contas ?? []
+        let list = worker.visibleAccounts
         func section(_ count: Int) -> some View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Contas de IA").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1)

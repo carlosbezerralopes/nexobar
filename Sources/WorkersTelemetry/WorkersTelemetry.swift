@@ -189,6 +189,16 @@ public struct WorkerSnapshot: Equatable, Sendable, Identifiable {
     public var position: Int?
     /// O NexoBar está tentando acordar este worker (ver `WakeMarks`).
     public var waking = false
+    /// Contas de IA que o widget esconde neste PC, escolhidas ao clicar no cartão. Filtro de exibição: a leitura não muda.
+    public var hiddenAccounts: Set<String> = []
+
+    /// Contas da leitura menos as ocultas, na ordem do coletor.
+    public var visibleAccounts: [WorkerReading.Account] {
+        (reading?.ia?.contas ?? []).filter { !hiddenAccounts.contains($0.cliente ?? "") }
+    }
+    /// Falso só com todos os clientes conhecidos ocultos: aí a seção de contas some do cartão. Com algum cliente marcado,
+    /// a seção fica, mesmo sem conta na leitura ("—").
+    public var showsAccounts: Bool { !WorkerReading.IA.clients.allSatisfy(hiddenAccounts.contains) }
 
     public init(id: String, reading: WorkerReading?, connection: WorkerConnection?, nickname: String? = nil) {
         self.id = id; self.reading = reading; self.connection = connection; self.nickname = nickname
@@ -298,7 +308,7 @@ public enum WakeMarks {
     }
 }
 
-/// Escolhas feitas ao clicar num cartão do widget: o PC de cada posição e o apelido de cada PC.
+/// Escolhas feitas ao clicar num cartão do widget: o PC de cada posição, o apelido e as contas de IA ocultas de cada PC.
 public struct WidgetLayoutConfig: Codable, Equatable, Sendable {
     public static let fileName = "posicoes.json"
     public static let positions = 4
@@ -306,15 +316,37 @@ public struct WidgetLayoutConfig: Codable, Equatable, Sendable {
     public var ordem: [String?]
     /// Apelido por PC, não por posição: acompanha o PC se ele mudar de lugar.
     public var apelidos: [String: String]
+    /// Contas de IA ocultas por PC (`WorkerReading.IA.clients`), que acompanham o PC como o apelido. Grava as ocultas, não
+    /// as marcadas: PC sem chave mostra todas, e um cliente novo nasce visível.
+    public var contasOcultas: [String: [String]]
 
-    public init(ordem: [String?] = Array(repeating: nil, count: positions), apelidos: [String: String] = [:]) {
+    public init(ordem: [String?] = Array(repeating: nil, count: positions), apelidos: [String: String] = [:], contasOcultas: [String: [String]] = [:]) {
         self.ordem = Array((ordem + Array(repeating: nil, count: Self.positions)).prefix(Self.positions)); self.apelidos = apelidos
+        self.contasOcultas = contasOcultas.compactMapValues(Self.normalizedHidden)
     }
+
+    /// Só clientes conhecidos, sem repetição, na ordem de `IA.clients`; lista vazia vira ausência (todas visíveis).
+    static func normalizedHidden<S: Sequence>(_ clients: S) -> [String]? where S.Element == String {
+        let set = Set(clients.map { $0.lowercased() })
+        let list = WorkerReading.IA.clients.filter(set.contains)
+        return list.isEmpty ? nil : list
+    }
+
+    private enum CodingKeys: String, CodingKey { case ordem, apelidos, contasOcultas }
+    /// Tolerante: arquivo antigo sem `contasOcultas`, ou com um campo de tipo trocado, mantém o resto das escolhas.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(ordem: ((try? c.decodeIfPresent([String?].self, forKey: .ordem)) ?? nil) ?? [],
+                  apelidos: ((try? c.decodeIfPresent([String: String].self, forKey: .apelidos)) ?? nil) ?? [:],
+                  contasOcultas: ((try? c.decodeIfPresent([String: [String]].self, forKey: .contasOcultas)) ?? nil) ?? [:])
+    }
+
+    public func hiddenAccounts(of worker: String) -> Set<String> { Set(contasOcultas[worker] ?? []) }
 
     public static func load(directory: URL = WorkersTelemetry.appDirectory) -> WidgetLayoutConfig {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent(fileName)),
               let value = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
-        return Self(ordem: value.ordem, apelidos: value.apelidos)
+        return value
     }
 
     public func save(directory: URL = WorkersTelemetry.appDirectory) throws {
@@ -324,13 +356,15 @@ public struct WidgetLayoutConfig: Codable, Equatable, Sendable {
     }
 
     /// Põe `worker` na posição; se ele já estava em outra, as duas trocam. Apelido vazio volta ao nome original.
-    public mutating func assign(position: Int, worker: String?, nickname: String?) {
+    /// `hiddenAccounts` nil não mexe nas contas ocultas do PC; conjunto vazio volta a mostrar todas.
+    public mutating func assign(position: Int, worker: String?, nickname: String?, hiddenAccounts: Set<String>? = nil) {
         guard ordem.indices.contains(position) else { return }
         if let worker, let other = ordem.firstIndex(of: worker), other != position { ordem[other] = ordem[position] }
         ordem[position] = worker
         if let worker {
             let trimmed = nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             apelidos[worker] = trimmed.isEmpty ? nil : trimmed
+            if let hiddenAccounts { contasOcultas[worker] = Self.normalizedHidden(hiddenAccounts) }
         }
     }
 }
@@ -339,7 +373,7 @@ public struct WidgetLayoutConfig: Codable, Equatable, Sendable {
 public enum WorkersLayout {
     /// Cada posição mostra o PC escolhido nela ou, no automático, o próximo ainda não mostrado: o Mac primeiro, depois os
     /// workers em ordem alfabética. Cada cartão leva a posição que o clique edita. PC escolhido que sumiu continua
-    /// visível como sem leitura; os apelidos valem para o PC onde ele estiver.
+    /// visível como sem leitura; os apelidos e as contas ocultas valem para o PC onde ele estiver.
     public static func arrange(_ workers: [WorkerSnapshot], config: WidgetLayoutConfig) -> [WorkerSnapshot] {
         func rank(_ w: WorkerSnapshot) -> (Int, String) { (w.id == WorkersTelemetry.macID ? 0 : 1, w.id) }
         var remaining = workers.sorted { rank($0) < rank($1) }
@@ -355,7 +389,7 @@ public enum WorkersLayout {
             worker.position = position
             result.append(worker)
         }
-        return (result + remaining).map { var w = $0; w.nickname = config.apelidos[w.id]; return w }
+        return (result + remaining).map { var w = $0; w.nickname = config.apelidos[w.id]; w.hiddenAccounts = config.hiddenAccounts(of: w.id); return w }
     }
 }
 
