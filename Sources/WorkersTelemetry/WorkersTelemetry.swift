@@ -275,15 +275,46 @@ public enum WorkersTelemetry {
         Array(Set(workers.compactMap { w in w.isStale(at: now) ? nil : w.staleAt?.addingTimeInterval(1) })).filter { $0 > now }.sorted()
     }
 
-    /// Assinatura do que o widget mostra, para o app só pedir recarga quando algo mudou.
-    public static func signature(directories: [URL]) -> String { directories.map { signature(directory: $0) }.joined(separator: "#") }
-    public static func signature(directory: URL = defaultDirectory) -> String {
-        let files = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
-        return files.map { name -> String in
-            let attributes = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(name).path)
-            let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-            return "\(name)@\(date)"
-        }.joined(separator: "|")
+    /// Intervalo mínimo entre recargas só por leitura nova (`mac.json` e `<worker>.json`, regravados a cada 5–15 s).
+    /// Deve ficar abaixo de `staleAfter` (60 s), senão os cartões piscam como desatualizados entre uma recarga e outra.
+    public static let minReloadInterval: TimeInterval = 30
+
+    /// Assinaturas do que o widget mostra, para o app só pedir recarga quando algo mudou.
+    /// - `structural`: estado de conexão dos workers, posições, marcas de "acordando", conjunto de arquivos e de ids
+    ///   desatualizados. Mudança aqui recarrega na hora.
+    /// - `reading`: data de gravação das leituras (`mac.json`, `<worker>.json`). Recarga limitada por `minReloadInterval`.
+    public struct Signatures: Equatable, Sendable {
+        public var structural: String
+        public var reading: String
+        public init(structural: String = "", reading: String = "") { self.structural = structural; self.reading = reading }
+    }
+
+    public static func signatures(workers: URL = defaultDirectory, app: URL = appDirectory, now: Date = Date()) -> Signatures {
+        var structural: [String] = [], reading: [String] = []
+        for directory in [workers, app] {
+            let files = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
+            for name in files {
+                let attributes = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(name).path)
+                let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                if name.hasSuffix(".estado.json") || name == WidgetLayoutConfig.fileName || name == WakeMarks.fileName {
+                    structural.append("\(name)@\(date)")
+                } else {
+                    structural.append(name)
+                    reading.append("\(name)@\(date)")
+                }
+            }
+        }
+        let stale = loadAll(workers: workers, app: app, now: now).filter { $0.isStale(at: now) }.map(\.id).sorted()
+        structural.append("stale:" + stale.joined(separator: ","))
+        return Signatures(structural: structural.joined(separator: "|"), reading: reading.joined(separator: "|"))
+    }
+
+    /// Decide se o app pede `reloadTimelines`. `previous` é a assinatura da última recarga pedida (nil: nunca pediu).
+    /// A estrutural recarrega sempre; a de leitura só depois de `minReloadInterval` desde `lastReload`.
+    public static func shouldReload(previous: Signatures?, current: Signatures, lastReload: Date?, now: Date) -> Bool {
+        guard let previous, let lastReload else { return true }
+        if current.structural != previous.structural { return true }
+        return current.reading != previous.reading && now.timeIntervalSince(lastReload) >= minReloadInterval
     }
 }
 

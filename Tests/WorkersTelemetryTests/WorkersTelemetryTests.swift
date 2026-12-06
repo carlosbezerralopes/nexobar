@@ -86,6 +86,55 @@ final class WorkersTelemetryTests: XCTestCase {
         XCTAssertEqual(WorkersTelemetry.transitionDates(workers, after: now).map(\.timeIntervalSince1970), [1065, 1081])
     }
 
+    func testReloadThrottlesReadingChangesButNotStructuralOnes() {
+        typealias S = WorkersTelemetry.Signatures
+        let a = S(structural: "s1", reading: "r1")
+        let t0 = Date(timeIntervalSince1970: 1000)
+        func go(_ cur: S, _ dt: TimeInterval, prev: S? = a, last: Date? = t0) -> Bool {
+            WorkersTelemetry.shouldReload(previous: prev, current: cur, lastReload: last, now: t0.addingTimeInterval(dt))
+        }
+        XCTAssertTrue(go(a, 0, prev: nil, last: nil))
+        XCTAssertFalse(go(a, 100))
+        XCTAssertFalse(go(S(structural: "s1", reading: "r2"), 5))
+        XCTAssertFalse(go(S(structural: "s1", reading: "r2"), 29.9))
+        XCTAssertTrue(go(S(structural: "s1", reading: "r2"), 30))
+        XCTAssertTrue(go(S(structural: "s2", reading: "r1"), 1))
+        XCTAssertLessThan(WorkersTelemetry.minReloadInterval, WorkersTelemetry.staleAfter)
+    }
+
+    func testSignaturesSplitStructuralFromReadingFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("NexoBar/sig-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let empty = dir.appendingPathComponent("vazio")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let now = Date()
+        func write(_ name: String, _ text: String, age: TimeInterval) throws {
+            let url = dir.appendingPathComponent(name)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: url.path)
+        }
+        try write("worker-a.json", "{}", age: 10)
+        let first = WorkersTelemetry.signatures(workers: dir, app: empty, now: now)
+        try write("worker-a.json", "{}", age: 2)
+        let reread = WorkersTelemetry.signatures(workers: dir, app: empty, now: now)
+        XCTAssertEqual(first.structural, reread.structural)
+        XCTAssertNotEqual(first.reading, reread.reading)
+        try write("worker-a.estado.json", "{}", age: 1)
+        XCTAssertNotEqual(reread.structural, WorkersTelemetry.signatures(workers: dir, app: empty, now: now).structural)
+        try write("worker-b.json", "{}", age: 1)
+        XCTAssertTrue(WorkersTelemetry.signatures(workers: dir, app: empty, now: now).structural.contains("worker-b.json"))
+        // Fresco -> desatualizado sem nenhum arquivo novo: a assinatura estrutural muda só pelo relógio.
+        let fresh = try JSONDecoder().decode(WorkerReading.self, from: Data(gpuWorker.utf8))
+        let url = dir.appendingPathComponent("worker-c.json")
+        var reading = fresh; reading.recebido = now.timeIntervalSince1970
+        try JSONEncoder().encode(reading).write(to: url)
+        let before = WorkersTelemetry.signatures(workers: dir, app: empty, now: now)
+        let after = WorkersTelemetry.signatures(workers: dir, app: empty, now: now.addingTimeInterval(WorkersTelemetry.staleAfter + 5))
+        XCTAssertFalse(before.structural.hasSuffix("stale:worker-c"))
+        XCTAssertTrue(after.structural.hasSuffix("worker-c"))
+        XCTAssertNotEqual(before.structural, after.structural)
+    }
+
     func testFormatsInPortugueseAndShowsMissingAsDash() {
         XCTAssertEqual(WorkerFormat.percent(12.6), "13%")
         XCTAssertEqual(WorkerFormat.percent(nil), "—")
@@ -130,11 +179,14 @@ final class WorkersTelemetryTests: XCTestCase {
         XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "worker-gpu")
     }
 
-    func testSignatureChangesWhenAFileIsRewritten() throws {
+    func testReadingSignatureChangesWhenAFileIsRewritten() throws {
         try write("worker-gpu.json", gpuWorker)
-        let first = WorkersTelemetry.signature(directory: directory)
+        let empty = directory.appendingPathComponent("vazio")
+        let first = WorkersTelemetry.signatures(workers: directory, app: empty)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 5)], ofItemAtPath: directory.appendingPathComponent("worker-gpu.json").path)
-        XCTAssertNotEqual(first, WorkersTelemetry.signature(directory: directory))
+        let second = WorkersTelemetry.signatures(workers: directory, app: empty)
+        XCTAssertNotEqual(first.reading, second.reading)
+        XCTAssertEqual(first.structural, second.structural)
     }
 }
 
