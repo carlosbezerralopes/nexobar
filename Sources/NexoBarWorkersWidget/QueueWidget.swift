@@ -14,11 +14,11 @@ struct QueueProvider: TimelineProvider {
         completion(QueueEntry(date: .now, snapshot: QueueSnapshot.load()))
     }
 
-    /// O app pede recarga quando a fila muda; as entradas de minuto em minuto avançam as idades e esmaecem a leitura velha.
+    /// O app pede recarga a cada minuto quando a fila muda; cada entrada é arquivada pelo WidgetKit em toda recarga, então só três (agora, +1 e +2 min) avançam as idades se o app parar de recarregar; a política lê de novo depois disso.
     func getTimeline(in context: Context, completion: @escaping (Timeline<QueueEntry>) -> Void) {
         let now = Date(), snapshot = QueueSnapshot.load()
-        let entries = (0...10).map { QueueEntry(date: now.addingTimeInterval(Double($0) * 60), snapshot: snapshot) }
-        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(600))))
+        let entries = (0...2).map { QueueEntry(date: now.addingTimeInterval(Double($0) * 60), snapshot: snapshot) }
+        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(120))))
     }
 }
 
