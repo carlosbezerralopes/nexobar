@@ -18,13 +18,15 @@ struct WorkersProvider: TimelineProvider {
         completion(WorkersEntry(date: .now, workers: Self.read()))
     }
 
-    /// O app pede recarga a cada leitura nova; as entradas futuras marcam o cartão como desatualizado mesmo sem recarga.
+    /// Uma única entrada: cada entrada futura é arquivada pelo WidgetKit a cada recarga e quase nunca chega a ser mostrada.
+    /// A política pede nova leitura na próxima transição de fresco para desatualizado; com o app fechado, é ela que marca
+    /// o cartão como desatualizado. O app pede recarga antes disso quando a telemetria muda (`WorkersWidgetReloader`).
     func getTimeline(in context: Context, completion: @escaping (Timeline<WorkersEntry>) -> Void) {
         let now = Date()
         let workers = Self.read()
         log.info("timeline: \(workers.count) workers")
-        let dates = [now] + WorkersTelemetry.transitionDates(workers, after: now).prefix(8)
-        completion(Timeline(entries: dates.map { WorkersEntry(date: $0, workers: workers) }, policy: .after(now.addingTimeInterval(WorkersTelemetry.staleAfter))))
+        let next = WorkersTelemetry.transitionDates(workers, after: now).first ?? now.addingTimeInterval(WorkersTelemetry.staleAfter)
+        completion(Timeline(entries: [WorkersEntry(date: now, workers: workers)], policy: .after(next)))
     }
 
     static func read() -> [WorkerSnapshot] { WorkersLayout.arrange(WorkersTelemetry.loadAll(), config: WidgetLayoutConfig.load()) }
