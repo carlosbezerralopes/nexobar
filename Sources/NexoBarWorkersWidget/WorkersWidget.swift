@@ -350,7 +350,7 @@ struct WorkerCard: View {
     }
 
     @ViewBuilder private func metrics(_ r: WorkerReading) -> some View {
-        Grid(alignment: .leading, horizontalSpacing: 5, verticalSpacing: 1) {
+        VStack(alignment: .leading, spacing: 1) {
             row("CPU", [WorkerFormat.percent(r.cpu?.uso), WorkerFormat.temperature(r.cpu?.temp)] + (compact ? [] : ["load \(WorkerFormat.load(r.cpu?.load1))"]))
             if let gpu = r.gpu {
                 // Igual para NVIDIA e Mac: uso, temperatura e watts; a memória na linha de baixo (no Mac, sobre o limite que o
@@ -366,11 +366,14 @@ struct WorkerCard: View {
             let ssd = [WorkerFormat.percent(r.ssd?.ativo), WorkerFormat.temperature(r.ssd?.temp), "\(WorkerFormat.gigabytes(r.ssd?.livre_gb)) GB livre"]
             row("SSD", ssd + [WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs)].compactMap { $0 }, fallback: ssd)
             row("RAM", ["\(WorkerFormat.gigabytes(r.ram?.usada_gb))/\(WorkerFormat.gigabytes(r.ram?.displayTotal)) GB"] + (compact ? [] : ["swap \(WorkerFormat.gigabytes(r.ram?.swap_gb)) GB"]))
-            GridRow {
+            HStack(spacing: 5) {
                 Image(systemName: "fan").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(width: 20, alignment: .leading)
                 Text(WorkerFormat.fans(r.ventoinhas_rpm)).font(.system(size: 10).monospacedDigit()).lineLimit(1)
             }
         }
+        // Sem o ajuste vertical, o minimumScaleFactor dos rótulos encolhe o texto.
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// Sem largura, primeiro aproxima os valores; só então `fallback` tira o que é menos importante.
@@ -379,7 +382,7 @@ struct WorkerCard: View {
             Text(items.joined(separator: separator)).font(.system(size: 10).monospacedDigit())
                 .foregroundStyle(secondary ? .secondary : .primary).lineLimit(1)
         }
-        return GridRow {
+        return HStack(spacing: 5) {
             // Coluna da largura de "CPU": "VRAM" encolhe um pouco em vez de alargar a coluna e apertar os valores.
             Text(label).font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
                 .lineLimit(1).minimumScaleFactor(0.7).frame(width: 20, alignment: .leading)
