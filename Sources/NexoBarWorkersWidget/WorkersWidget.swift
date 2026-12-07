@@ -146,11 +146,16 @@ struct WorkerCard: View {
             let headerOff = shutdownInHeader ? WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now, next24h: true) : nil
             let headerShort = shutdownInHeader ? WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now, short: true, next24h: true) : nil
             let headerBare = headerShort.map { $0.split(separator: " ", maxSplits: 1).dropFirst().joined() }
-            ViewThatFits(in: .horizontal) {
-                header(off: headerOff, fixedName: true)
-                header(off: headerShort, fixedName: true)
-                header(off: headerBare, fixedName: true)
-                header(off: headerBare, fixedName: false)
+            if shutdownInHeader {
+                ViewThatFits(in: .horizontal) {
+                    header(off: headerOff, fixedName: true)
+                    header(off: headerShort, fixedName: true)
+                    header(off: headerBare, fixedName: true)
+                    header(off: headerBare, fixedName: false)
+                }
+            } else {
+                // Sem desligamento no cabeçalho, as alternativas são iguais: não há o que medir.
+                header(off: nil, fixedName: false)
             }
             if let statusText {
                 Text(statusText).font(.system(size: 9, weight: .medium)).foregroundStyle(stateColor).lineLimit(1)
