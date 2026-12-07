@@ -78,6 +78,7 @@ struct WorkersWidgetView: View {
             if workers.isEmpty {
                 VStack(spacing: 4) {
                     Image(systemName: "server.rack").font(.title2).foregroundStyle(.secondary)
+                        .accessibilityLabel(Text(verbatim: "Servidores"))
                     Text("Sem telemetria dos workers").font(.caption.weight(.semibold))
                     Text("Aguardando ~/Library/Application Support/workers-telemetria").font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
@@ -293,13 +294,13 @@ struct WorkerCard: View {
             Spacer(minLength: 2)
             if let off {
                 HStack(spacing: 1) {
-                    Image(systemName: "power").font(.system(size: 8))
+                    Image(systemName: "power").font(.system(size: 8)).accessibilityLabel(Text(verbatim: "Desligamento"))
                     Text(off).lineLimit(1).fixedSize()
                 }
                 .font(.system(size: 9)).foregroundStyle(.secondary)
             }
-            if gpuActive { Image(systemName: "cube.fill").font(.system(size: 9)).foregroundStyle(Self.gpuColor) }
-            if cpuActive { Image(systemName: "cpu.fill").font(.system(size: 9)).foregroundStyle(Self.cpuColor) }
+            if gpuActive { Image(systemName: "cube.fill").font(.system(size: 9)).foregroundStyle(Self.gpuColor).accessibilityLabel(Text(verbatim: "GPU ativa")) }
+            if cpuActive { Image(systemName: "cpu.fill").font(.system(size: 9)).foregroundStyle(Self.cpuColor).accessibilityLabel(Text(verbatim: "CPU ativa")) }
         }
     }
     private var nameText: some View {
@@ -368,7 +369,7 @@ struct WorkerCard: View {
             row("RAM", ["\(WorkerFormat.gigabytes(r.ram?.usada_gb))/\(WorkerFormat.gigabytes(r.ram?.displayTotal)) GB"] + (compact ? [] : ["swap \(WorkerFormat.gigabytes(r.ram?.swap_gb)) GB"]))
             HStack(spacing: 5) {
                 Image(systemName: "fan").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
-                    .frame(width: 20, alignment: .leading)
+                    .frame(width: 20, alignment: .leading).accessibilityLabel(Text(verbatim: "Ventoinha"))
                 Text(WorkerFormat.fans(r.ventoinhas_rpm)).font(.system(size: 10).monospacedDigit()).lineLimit(1)
             }
         }
@@ -398,9 +399,11 @@ struct WorkerCard: View {
         }
     }
 
+    private static let symbolLabels = ["cpu": "Processo", "cube": "GPU", "tray": "Fila", "power": "Desligamento"]
+
     private func process(_ symbol: String, _ name: String, _ value: String?) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: symbol).font(.system(size: 8))
+            Image(systemName: symbol).font(.system(size: 8)).accessibilityLabel(Text(verbatim: Self.symbolLabels[symbol] ?? ""))
             Text(name).lineLimit(1).truncationMode(.middle)
             if let value { Text(value).monospacedDigit().fixedSize() }
         }
