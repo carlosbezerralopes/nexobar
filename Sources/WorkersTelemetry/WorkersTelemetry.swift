@@ -275,14 +275,14 @@ public enum WorkersTelemetry {
         Array(Set(workers.compactMap { w in w.isStale(at: now) ? nil : w.staleAt?.addingTimeInterval(1) })).filter { $0 > now }.sorted()
     }
 
-    /// Intervalo mínimo entre recargas só por leitura nova (`mac.json` e `<worker>.json`, regravados a cada 5–15 s).
-    /// Deve ficar abaixo de `staleAfter` (60 s), senão os cartões piscam como desatualizados entre uma recarga e outra.
-    public static let minReloadInterval: TimeInterval = 30
+    /// Intervalo mínimo entre recargas só por valor visível diferente. Deve ficar abaixo de `staleAfter` (60 s), senão os
+    /// cartões piscam como desatualizados entre uma recarga e outra.
+    public static let minReloadInterval: TimeInterval = 15
 
     /// Assinaturas do que o widget mostra, para o app só pedir recarga quando algo mudou.
     /// - `structural`: estado de conexão dos workers, posições, marcas de "acordando", conjunto de arquivos e de ids
     ///   desatualizados. Mudança aqui recarrega na hora.
-    /// - `reading`: data de gravação das leituras (`mac.json`, `<worker>.json`). Recarga limitada por `minReloadInterval`.
+    /// - `reading`: os textos que os cartões exibem (`displaySignature`). Recarga limitada por `minReloadInterval`.
     public struct Signatures: Equatable, Sendable {
         public var structural: String
         public var reading: String
@@ -290,27 +290,70 @@ public enum WorkersTelemetry {
     }
 
     public static func signatures(workers: URL = defaultDirectory, app: URL = appDirectory, now: Date = Date()) -> Signatures {
-        var structural: [String] = [], reading: [String] = []
+        var structural: [String] = []
         for directory in [workers, app] {
             let files = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
             for name in files {
-                let attributes = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(name).path)
-                let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
                 if name.hasSuffix(".estado.json") || name == WidgetLayoutConfig.fileName || name == WakeMarks.fileName {
+                    let attributes = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(name).path)
+                    let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
                     structural.append("\(name)@\(date)")
                 } else {
                     structural.append(name)
-                    reading.append("\(name)@\(date)")
                 }
             }
         }
-        let stale = loadAll(workers: workers, app: app, now: now).filter { $0.isStale(at: now) }.map(\.id).sorted()
+        let all = loadAll(workers: workers, app: app, now: now)
+        let stale = all.filter { $0.isStale(at: now) }.map(\.id).sorted()
         structural.append("stale:" + stale.joined(separator: ","))
-        return Signatures(structural: structural.joined(separator: "|"), reading: reading.joined(separator: "|"))
+        let arranged = WorkersLayout.arrange(all, config: WidgetLayoutConfig.load(directory: app))
+        return Signatures(structural: structural.joined(separator: "|"), reading: displaySignature(arranged, now: now))
+    }
+
+    /// Texto de tudo que `WorkerCard` (WorkersWidget.swift) exibe, em qualquer tamanho do widget: espelha as chamadas
+    /// `WorkerFormat.*` da view. Mexeu na view? Atualize aqui. Campo a mais só custa recarga; campo a menos deixa o widget velho.
+    /// Inclui a hora da amostra (HH:mm:ss): cada leitura nova muda a assinatura, e é isso que mantém o cartão fresco.
+    public static func displaySignature(_ workers: [WorkerSnapshot], now: Date) -> String {
+        workers.map { displaySignature($0, now: now) }.joined(separator: "\n")
+    }
+
+    static func displaySignature(_ w: WorkerSnapshot, now: Date) -> String {
+        let stale = w.isStale(at: now)
+        var f: [String] = [
+            w.id, "\(w.position.map(String.init) ?? "-")", w.displayName, "acc:\(w.showsAccounts)", "wake:\(w.waking)", "stale:\(stale)",
+            w.connection?.estado?.rawValue ?? "-", w.connection?.detalhe ?? "-",
+            stale ? WorkerFormat.age(from: w.receivedAt, to: now) : "-",
+        ]
+        guard let r = w.reading else { return f.joined(separator: "\u{1}") }
+        let gpuActive = !stale && WorkerActivity.gpuActive(r), cpuActive = !stale && WorkerActivity.cpuActive(r)
+        f += ["g:\(gpuActive)", "c:\(cpuActive)"]
+        f += [WorkerFormat.percent(r.cpu?.uso), WorkerFormat.temperature(r.cpu?.temp), WorkerFormat.load(r.cpu?.load1)]
+        if let gpu = r.gpu {
+            f += ["gpu", WorkerFormat.percent(gpu.uso), WorkerFormat.temperature(gpu.temp), "\(gpu.watts != nil || gpu.vram_total_mb != nil)", WorkerFormat.watts(gpu.watts),
+                  "\(gpu.vram_total_mb != nil)", WorkerFormat.vram(used: gpu.vram_mb, total: gpu.vram_total_mb)]
+        } else { f.append("nogpu") }
+        f += [WorkerFormat.percent(r.ssd?.ativo), WorkerFormat.temperature(r.ssd?.temp), WorkerFormat.gigabytes(r.ssd?.livre_gb),
+              WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs) ?? "-"]
+        f += [WorkerFormat.gigabytes(r.ram?.usada_gb), WorkerFormat.gigabytes(r.ram?.displayTotal), WorkerFormat.gigabytes(r.ram?.swap_gb), WorkerFormat.fans(r.ventoinhas_rpm)]
+        f += r.topProcesses.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.percent($0.cpu))" }
+        f.append(r.topGPU.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.megabytesAsGB($0.vram_mb))" } ?? "-")
+        f += [WorkerFormat.queueItem(id: w.id, fila: r.fila, now: now) ?? "-",
+              WorkerFormat.shutdown(id: w.id, fila: r.fila, now: now) ?? "-",
+              WorkerFormat.shutdown(id: w.id, fila: r.fila, now: now, next24h: true) ?? "-",
+              WorkerFormat.shutdown(id: w.id, fila: r.fila, now: now, short: true, next24h: true) ?? "-"]
+        f.append(WorkerFormat.time(w.sampledAt))
+        f.append(w.id == macID ? WorkerFormat.count(r.claude_sessoes) : WorkerFormat.uptime(r.uptime_s))
+        for account in w.visibleAccounts {
+            let dimmed = stale || WorkerFormat.aiStale(account, now: now)
+            let quotas = account.janelas.isEmpty ? (account.erro ?? WorkerFormat.missing)
+                : WorkerFormat.aiQuotas(account, now: now).map { "\($0.text)/\($0.level)" }.joined(separator: ",")
+            f.append("ia:\(account.cliente ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(dimmed)|\(quotas)")
+        }
+        return f.joined(separator: "\u{1}")
     }
 
     /// Decide se o app pede `reloadTimelines`. `previous` é a assinatura da última recarga pedida (nil: nunca pediu).
-    /// A estrutural recarrega sempre; a de leitura só depois de `minReloadInterval` desde `lastReload`.
+    /// A estrutural recarrega sempre; a dos valores exibidos só depois de `minReloadInterval` desde `lastReload`.
     public static func shouldReload(previous: Signatures?, current: Signatures, lastReload: Date?, now: Date) -> Bool {
         guard let previous, let lastReload else { return true }
         if current.structural != previous.structural { return true }

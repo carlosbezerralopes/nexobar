@@ -96,8 +96,8 @@ final class WorkersTelemetryTests: XCTestCase {
         XCTAssertTrue(go(a, 0, prev: nil, last: nil))
         XCTAssertFalse(go(a, 100))
         XCTAssertFalse(go(S(structural: "s1", reading: "r2"), 5))
-        XCTAssertFalse(go(S(structural: "s1", reading: "r2"), 29.9))
-        XCTAssertTrue(go(S(structural: "s1", reading: "r2"), 30))
+        XCTAssertFalse(go(S(structural: "s1", reading: "r2"), 14.9))
+        XCTAssertTrue(go(S(structural: "s1", reading: "r2"), 15))
         XCTAssertTrue(go(S(structural: "s2", reading: "r1"), 1))
         XCTAssertLessThan(WorkersTelemetry.minReloadInterval, WorkersTelemetry.staleAfter)
     }
@@ -118,7 +118,7 @@ final class WorkersTelemetryTests: XCTestCase {
         try write("worker-a.json", "{}", age: 2)
         let reread = WorkersTelemetry.signatures(workers: dir, app: empty, now: now)
         XCTAssertEqual(first.structural, reread.structural)
-        XCTAssertNotEqual(first.reading, reread.reading)
+        XCTAssertEqual(first.reading, reread.reading)
         try write("worker-a.estado.json", "{}", age: 1)
         XCTAssertNotEqual(reread.structural, WorkersTelemetry.signatures(workers: dir, app: empty, now: now).structural)
         try write("worker-b.json", "{}", age: 1)
@@ -179,14 +179,39 @@ final class WorkersTelemetryTests: XCTestCase {
         XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "worker-gpu")
     }
 
-    func testReadingSignatureChangesWhenAFileIsRewritten() throws {
+    func testDisplayedSignatureIgnoresFileDatesAndInvisibleFieldsButNotVisibleValues() throws {
         try write("worker-gpu.json", gpuWorker)
         let empty = directory.appendingPathComponent("vazio")
-        let first = WorkersTelemetry.signatures(workers: directory, app: empty)
+        let now = Date(timeIntervalSince1970: 1010)
+        let first = WorkersTelemetry.signatures(workers: directory, app: empty, now: now)
+        // Mesma leitura regravada, com outra data de gravação: nada visível mudou.
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 5)], ofItemAtPath: directory.appendingPathComponent("worker-gpu.json").path)
-        let second = WorkersTelemetry.signatures(workers: directory, app: empty)
-        XCTAssertNotEqual(first.reading, second.reading)
-        XCTAssertEqual(first.structural, second.structural)
+        XCTAssertEqual(first, WorkersTelemetry.signatures(workers: directory, app: empty, now: now))
+        // Campos que o cartão não mostra (pid, cmd, perfil, uso de disco ocupado, recebido com o cartão fresco).
+        try write("worker-gpu.json", gpuWorker.replacingOccurrences(of: "\"perfil\":\"balanced\"", with: "\"perfil\":\"performance\"")
+            .replacingOccurrences(of: "\"cmd\":\"ffmpeg -i\"", with: "\"cmd\":\"ffmpeg -y\"").replacingOccurrences(of: "\"uso\":21", with: "\"uso\":22")
+            .replacingOccurrences(of: "\"recebido\":1004", with: "\"recebido\":1006"))
+        XCTAssertEqual(first, WorkersTelemetry.signatures(workers: directory, app: empty, now: now))
+        // CPU 12,4% -> 13,4% arredonda de 12% para 13%.
+        try write("worker-gpu.json", gpuWorker.replacingOccurrences(of: "\"uso\":12.4", with: "\"uso\":13.4"))
+        let changed = WorkersTelemetry.signatures(workers: directory, app: empty, now: now)
+        XCTAssertNotEqual(first.reading, changed.reading)
+        XCTAssertEqual(first.structural, changed.structural)
+        // Mesma percentagem exibida (12,4 -> 12,2): sem mudança.
+        try write("worker-gpu.json", gpuWorker.replacingOccurrences(of: "\"uso\":12.4", with: "\"uso\":12.2"))
+        XCTAssertEqual(first, WorkersTelemetry.signatures(workers: directory, app: empty, now: now))
+        // Hora da amostra exibida: leitura nova com `ts` diferente muda.
+        try write("worker-gpu.json", gpuWorker.replacingOccurrences(of: "\"ts\":1000", with: "\"ts\":1005"))
+        XCTAssertNotEqual(first.reading, WorkersTelemetry.signatures(workers: directory, app: empty, now: now).reading)
+    }
+
+    func testDisplayedSignatureChangesWhenCPUGoesFrom41To42() throws {
+        func reading(_ cpu: Int) throws -> [WorkerSnapshot] {
+            [WorkerSnapshot(id: "worker-cpu", reading: try JSONDecoder().decode(WorkerReading.self, from: Data(cpuWorker.replacingOccurrences(of: "\"uso\":3", with: "\"uso\":\(cpu)").utf8)), connection: nil)]
+        }
+        let now = Date(timeIntervalSince1970: 1010)
+        XCTAssertEqual(WorkersTelemetry.displaySignature(try reading(41), now: now), WorkersTelemetry.displaySignature(try reading(41), now: now))
+        XCTAssertNotEqual(WorkersTelemetry.displaySignature(try reading(41), now: now), WorkersTelemetry.displaySignature(try reading(42), now: now))
     }
 }
 
