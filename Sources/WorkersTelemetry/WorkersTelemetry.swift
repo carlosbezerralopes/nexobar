@@ -226,7 +226,8 @@ public struct WorkerSnapshot: Equatable, Sendable, Identifiable {
 }
 
 public enum WorkersTelemetry {
-    public static let staleAfter: TimeInterval = 60
+    /// Sem leitura nova do coletor por este tempo, o cartão fica desatualizado. Medido em 08/12/2026: com o Mac sobrecarregado (load ~200), o coletor (telemetria-workers.sh) ficou até 116 s sem gravar, ao mesmo tempo para todos os workers; 60 s gerava alerta falso. Worker desligado ou sem SSH aparece pelo `.estado.json`, na hora.
+    public static let staleAfter: TimeInterval = 150
     public static let widgetKind = "workers-telemetria"
     public static let folderName = "workers-telemetria"
 
@@ -275,7 +276,7 @@ public enum WorkersTelemetry {
         Array(Set(workers.compactMap { w in w.isStale(at: now) ? nil : w.staleAt?.addingTimeInterval(1) })).filter { $0 > now }.sorted()
     }
 
-    /// Intervalo mínimo entre recargas só por valor visível diferente. Deve ficar abaixo de `staleAfter` (60 s), senão os
+    /// Intervalo mínimo entre recargas só por valor visível diferente. Deve ficar abaixo de `staleAfter` (150 s), senão os
     /// cartões piscam como desatualizados entre uma recarga e outra.
     public static let minReloadInterval: TimeInterval = 15
 

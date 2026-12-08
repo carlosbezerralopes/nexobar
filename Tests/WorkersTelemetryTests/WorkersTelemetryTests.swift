@@ -65,11 +65,12 @@ final class WorkersTelemetryTests: XCTestCase {
         XCTAssertTrue(WorkersTelemetry.load(directory: directory.appendingPathComponent("nada")).isEmpty)
     }
 
-    func testStaleAfterSixtySecondsFromReceptionOrWhenDisconnected() throws {
+    func testStaleAfterThresholdSecondsFromReceptionOrWhenDisconnected() throws {
         let reading = try JSONDecoder().decode(WorkerReading.self, from: Data(gpuWorker.utf8))
         var worker = WorkerSnapshot(id: "worker-gpu", reading: reading, connection: .init(estado: .conectado, detalhe: nil, desde: 0))
-        XCTAssertFalse(worker.isStale(at: Date(timeIntervalSince1970: 1064)))
-        XCTAssertTrue(worker.isStale(at: Date(timeIntervalSince1970: 1065)))
+        let limit = 1004 + WorkersTelemetry.staleAfter
+        XCTAssertFalse(worker.isStale(at: Date(timeIntervalSince1970: limit)))
+        XCTAssertTrue(worker.isStale(at: Date(timeIntervalSince1970: limit + 1)))
         worker.connection?.estado = .desconectado
         XCTAssertTrue(worker.isStale(at: Date(timeIntervalSince1970: 1005)))
         worker.connection?.estado = .conectando
@@ -83,7 +84,7 @@ final class WorkersTelemetryTests: XCTestCase {
                        WorkerSnapshot(id: "b", reading: other, connection: nil),
                        WorkerSnapshot(id: "c", reading: nil, connection: .init(estado: .desconectado, detalhe: nil, desde: 0))]
         let now = Date(timeIntervalSince1970: 1010)
-        XCTAssertEqual(WorkersTelemetry.transitionDates(workers, after: now).map(\.timeIntervalSince1970), [1065, 1081])
+        XCTAssertEqual(WorkersTelemetry.transitionDates(workers, after: now).map(\.timeIntervalSince1970), [1004 + WorkersTelemetry.staleAfter + 1, 1020 + WorkersTelemetry.staleAfter + 1])
     }
 
     func testReloadThrottlesReadingChangesButNotStructuralOnes() {
