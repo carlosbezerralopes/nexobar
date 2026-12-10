@@ -4,11 +4,13 @@ import SwiftUI
 import WidgetKit
 import WorkersTelemetry
 
-/// Grava a leitura do Mac para o widget e pede a recarga quando ela, o coletor dos workers ou as posições mudam.
+/// Grava a leitura do Mac para o widget e pede a recarga: na hora quando muda a estrutura (conexão, posições, quem está
+/// desatualizado) e, para leitura nova, no máximo a cada `WorkersTelemetry.minReloadInterval`.
 @MainActor
 final class WorkersWidgetReloader {
     private var timer: Timer?
-    private var lastSignature = ""
+    private var lastSignatures: WorkersTelemetry.Signatures?
+    private var lastReload: Date?
     private var writing = false
     private let mac = MacTelemetry()
     private let queue = DispatchQueue(label: "nexobar.workers-widget", qos: .utility)
@@ -22,7 +24,8 @@ final class WorkersWidgetReloader {
     }
 
     func reload() {
-        lastSignature = ""
+        lastSignatures = nil
+        lastReload = nil
         WidgetCenter.shared.reloadTimelines(ofKind: WorkersTelemetry.widgetKind)
     }
 
@@ -33,11 +36,15 @@ final class WorkersWidgetReloader {
         let mac = self.mac
         queue.async {
             try? mac.write(hardware: snapshot, now: Date())
-            let signature = WorkersTelemetry.signature(directories: [WorkersTelemetry.defaultDirectory, WorkersTelemetry.appDirectory])
+            let now = Date()
+            let signatures = WorkersTelemetry.signatures(now: now)
             Task { @MainActor in
                 self.writing = false
-                guard !signature.isEmpty, signature != self.lastSignature else { return }
-                self.lastSignature = signature
+                // Só a leitura nova espera `minReloadInterval`; o resto recarrega na hora. Sem recarga, a assinatura
+                // anterior fica, e a mudança pendente é retomada no tique seguinte.
+                guard WorkersTelemetry.shouldReload(previous: self.lastSignatures, current: signatures, lastReload: self.lastReload, now: now) else { return }
+                self.lastSignatures = signatures
+                self.lastReload = now
                 WidgetCenter.shared.reloadTimelines(ofKind: WorkersTelemetry.widgetKind)
             }
         }

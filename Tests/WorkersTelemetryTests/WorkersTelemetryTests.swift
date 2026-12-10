@@ -65,11 +65,12 @@ final class WorkersTelemetryTests: XCTestCase {
         XCTAssertTrue(WorkersTelemetry.load(directory: directory.appendingPathComponent("nada")).isEmpty)
     }
 
-    func testStaleAfterSixtySecondsFromReceptionOrWhenDisconnected() throws {
+    func testStaleAfterThresholdSecondsFromReceptionOrWhenDisconnected() throws {
         let reading = try JSONDecoder().decode(WorkerReading.self, from: Data(gpuWorker.utf8))
         var worker = WorkerSnapshot(id: "worker-gpu", reading: reading, connection: .init(estado: .conectado, detalhe: nil, desde: 0))
-        XCTAssertFalse(worker.isStale(at: Date(timeIntervalSince1970: 1064)))
-        XCTAssertTrue(worker.isStale(at: Date(timeIntervalSince1970: 1065)))
+        let limit = 1004 + WorkersTelemetry.staleAfter
+        XCTAssertFalse(worker.isStale(at: Date(timeIntervalSince1970: limit)))
+        XCTAssertTrue(worker.isStale(at: Date(timeIntervalSince1970: limit + 1)))
         worker.connection?.estado = .desconectado
         XCTAssertTrue(worker.isStale(at: Date(timeIntervalSince1970: 1005)))
         worker.connection?.estado = .conectando
@@ -83,7 +84,56 @@ final class WorkersTelemetryTests: XCTestCase {
                        WorkerSnapshot(id: "b", reading: other, connection: nil),
                        WorkerSnapshot(id: "c", reading: nil, connection: .init(estado: .desconectado, detalhe: nil, desde: 0))]
         let now = Date(timeIntervalSince1970: 1010)
-        XCTAssertEqual(WorkersTelemetry.transitionDates(workers, after: now).map(\.timeIntervalSince1970), [1065, 1081])
+        XCTAssertEqual(WorkersTelemetry.transitionDates(workers, after: now).map(\.timeIntervalSince1970), [1004 + WorkersTelemetry.staleAfter + 1, 1020 + WorkersTelemetry.staleAfter + 1])
+    }
+
+    func testReloadThrottlesReadingChangesButNotStructuralOnes() {
+        typealias S = WorkersTelemetry.Signatures
+        let a = S(structural: "s1", reading: "r1")
+        let t0 = Date(timeIntervalSince1970: 1000)
+        func go(_ cur: S, _ dt: TimeInterval, prev: S? = a, last: Date? = t0) -> Bool {
+            WorkersTelemetry.shouldReload(previous: prev, current: cur, lastReload: last, now: t0.addingTimeInterval(dt))
+        }
+        XCTAssertTrue(go(a, 0, prev: nil, last: nil))
+        XCTAssertFalse(go(a, 100))
+        XCTAssertFalse(go(S(structural: "s1", reading: "r2"), 5))
+        XCTAssertFalse(go(S(structural: "s1", reading: "r2"), 14.9))
+        XCTAssertTrue(go(S(structural: "s1", reading: "r2"), 15))
+        XCTAssertTrue(go(S(structural: "s2", reading: "r1"), 1))
+        XCTAssertLessThan(WorkersTelemetry.minReloadInterval, WorkersTelemetry.staleAfter)
+    }
+
+    func testSignaturesSplitStructuralFromReadingFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("NexoBar/sig-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let empty = dir.appendingPathComponent("vazio")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let now = Date()
+        func write(_ name: String, _ text: String, age: TimeInterval) throws {
+            let url = dir.appendingPathComponent(name)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: url.path)
+        }
+        try write("worker-a.json", "{}", age: 10)
+        let first = WorkersTelemetry.signatures(workers: dir, app: empty, now: now)
+        try write("worker-a.json", "{}", age: 2)
+        let reread = WorkersTelemetry.signatures(workers: dir, app: empty, now: now)
+        XCTAssertEqual(first.structural, reread.structural)
+        XCTAssertEqual(first.reading, reread.reading)
+        try write("worker-a.estado.json", "{}", age: 1)
+        XCTAssertNotEqual(reread.structural, WorkersTelemetry.signatures(workers: dir, app: empty, now: now).structural)
+        try write("worker-b.json", "{}", age: 1)
+        XCTAssertTrue(WorkersTelemetry.signatures(workers: dir, app: empty, now: now).structural.contains("worker-b.json"))
+        // Fresco -> desatualizado sem nenhum arquivo novo: a assinatura estrutural muda só pelo relógio.
+        let fresh = try JSONDecoder().decode(WorkerReading.self, from: Data(gpuWorker.utf8))
+        let url = dir.appendingPathComponent("worker-c.json")
+        var reading = fresh; reading.recebido = now.timeIntervalSince1970
+        try JSONEncoder().encode(reading).write(to: url)
+        let before = WorkersTelemetry.signatures(workers: dir, app: empty, now: now)
+        let after = WorkersTelemetry.signatures(workers: dir, app: empty, now: now.addingTimeInterval(WorkersTelemetry.staleAfter + 5))
+        XCTAssertFalse(before.structural.hasSuffix("stale:worker-c"))
+        XCTAssertTrue(after.structural.hasSuffix("worker-c"))
+        XCTAssertNotEqual(before.structural, after.structural)
     }
 
     func testFormatsInPortugueseAndShowsMissingAsDash() {
@@ -130,11 +180,39 @@ final class WorkersTelemetryTests: XCTestCase {
         XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "worker-gpu")
     }
 
-    func testSignatureChangesWhenAFileIsRewritten() throws {
+    func testDisplayedSignatureIgnoresFileDatesAndInvisibleFieldsButNotVisibleValues() throws {
         try write("worker-gpu.json", gpuWorker)
-        let first = WorkersTelemetry.signature(directory: directory)
+        let empty = directory.appendingPathComponent("vazio")
+        let now = Date(timeIntervalSince1970: 1010)
+        let first = WorkersTelemetry.signatures(workers: directory, app: empty, now: now)
+        // Mesma leitura regravada, com outra data de gravação: nada visível mudou.
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 5)], ofItemAtPath: directory.appendingPathComponent("worker-gpu.json").path)
-        XCTAssertNotEqual(first, WorkersTelemetry.signature(directory: directory))
+        XCTAssertEqual(first, WorkersTelemetry.signatures(workers: directory, app: empty, now: now))
+        // Campos que o cartão não mostra (pid, cmd, perfil, uso de disco ocupado, recebido com o cartão fresco).
+        try write("worker-gpu.json", gpuWorker.replacingOccurrences(of: "\"perfil\":\"balanced\"", with: "\"perfil\":\"performance\"")
+            .replacingOccurrences(of: "\"cmd\":\"ffmpeg -i\"", with: "\"cmd\":\"ffmpeg -y\"").replacingOccurrences(of: "\"uso\":21", with: "\"uso\":22")
+            .replacingOccurrences(of: "\"recebido\":1004", with: "\"recebido\":1006"))
+        XCTAssertEqual(first, WorkersTelemetry.signatures(workers: directory, app: empty, now: now))
+        // CPU 12,4% -> 13,4% arredonda de 12% para 13%.
+        try write("worker-gpu.json", gpuWorker.replacingOccurrences(of: "\"uso\":12.4", with: "\"uso\":13.4"))
+        let changed = WorkersTelemetry.signatures(workers: directory, app: empty, now: now)
+        XCTAssertNotEqual(first.reading, changed.reading)
+        XCTAssertEqual(first.structural, changed.structural)
+        // Mesma percentagem exibida (12,4 -> 12,2): sem mudança.
+        try write("worker-gpu.json", gpuWorker.replacingOccurrences(of: "\"uso\":12.4", with: "\"uso\":12.2"))
+        XCTAssertEqual(first, WorkersTelemetry.signatures(workers: directory, app: empty, now: now))
+        // Hora da amostra exibida: leitura nova com `ts` diferente muda.
+        try write("worker-gpu.json", gpuWorker.replacingOccurrences(of: "\"ts\":1000", with: "\"ts\":1005"))
+        XCTAssertNotEqual(first.reading, WorkersTelemetry.signatures(workers: directory, app: empty, now: now).reading)
+    }
+
+    func testDisplayedSignatureChangesWhenCPUGoesFrom41To42() throws {
+        func reading(_ cpu: Int) throws -> [WorkerSnapshot] {
+            [WorkerSnapshot(id: "worker-cpu", reading: try JSONDecoder().decode(WorkerReading.self, from: Data(cpuWorker.replacingOccurrences(of: "\"uso\":3", with: "\"uso\":\(cpu)").utf8)), connection: nil)]
+        }
+        let now = Date(timeIntervalSince1970: 1010)
+        XCTAssertEqual(WorkersTelemetry.displaySignature(try reading(41), now: now), WorkersTelemetry.displaySignature(try reading(41), now: now))
+        XCTAssertNotEqual(WorkersTelemetry.displaySignature(try reading(41), now: now), WorkersTelemetry.displaySignature(try reading(42), now: now))
     }
 }
 

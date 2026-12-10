@@ -18,13 +18,15 @@ struct WorkersProvider: TimelineProvider {
         completion(WorkersEntry(date: .now, workers: Self.read()))
     }
 
-    /// O app pede recarga a cada leitura nova; as entradas futuras marcam o cartão como desatualizado mesmo sem recarga.
+    /// Uma única entrada: cada entrada futura é arquivada pelo WidgetKit a cada recarga e quase nunca chega a ser mostrada.
+    /// A política pede nova leitura na próxima transição de fresco para desatualizado; com o app fechado, é ela que marca
+    /// o cartão como desatualizado. O app pede recarga antes disso quando a telemetria muda (`WorkersWidgetReloader`).
     func getTimeline(in context: Context, completion: @escaping (Timeline<WorkersEntry>) -> Void) {
         let now = Date()
         let workers = Self.read()
         log.info("timeline: \(workers.count) workers")
-        let dates = [now] + WorkersTelemetry.transitionDates(workers, after: now).prefix(8)
-        completion(Timeline(entries: dates.map { WorkersEntry(date: $0, workers: workers) }, policy: .after(now.addingTimeInterval(WorkersTelemetry.staleAfter))))
+        let next = WorkersTelemetry.transitionDates(workers, after: now).first ?? now.addingTimeInterval(WorkersTelemetry.staleAfter)
+        completion(Timeline(entries: [WorkersEntry(date: now, workers: workers)], policy: .after(next)))
     }
 
     static func read() -> [WorkerSnapshot] { WorkersLayout.arrange(WorkersTelemetry.loadAll(), config: WidgetLayoutConfig.load()) }
@@ -76,6 +78,7 @@ struct WorkersWidgetView: View {
             if workers.isEmpty {
                 VStack(spacing: 4) {
                     Image(systemName: "server.rack").font(.title2).foregroundStyle(.secondary)
+                        .accessibilityLabel(Text(verbatim: "Servidores"))
                     Text("Sem telemetria dos workers").font(.caption.weight(.semibold))
                     Text("Aguardando ~/Library/Application Support/workers-telemetria").font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
@@ -143,11 +146,16 @@ struct WorkerCard: View {
             let headerOff = shutdownInHeader ? WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now, next24h: true) : nil
             let headerShort = shutdownInHeader ? WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now, short: true, next24h: true) : nil
             let headerBare = headerShort.map { $0.split(separator: " ", maxSplits: 1).dropFirst().joined() }
-            ViewThatFits(in: .horizontal) {
-                header(off: headerOff, fixedName: true)
-                header(off: headerShort, fixedName: true)
-                header(off: headerBare, fixedName: true)
-                header(off: headerBare, fixedName: false)
+            if shutdownInHeader {
+                ViewThatFits(in: .horizontal) {
+                    header(off: headerOff, fixedName: true)
+                    header(off: headerShort, fixedName: true)
+                    header(off: headerBare, fixedName: true)
+                    header(off: headerBare, fixedName: false)
+                }
+            } else {
+                // Sem desligamento no cabeçalho, as alternativas são iguais: não há o que medir.
+                header(off: nil, fixedName: false)
             }
             if let statusText {
                 Text(statusText).font(.system(size: 9, weight: .medium)).foregroundStyle(stateColor).lineLimit(1)
@@ -291,13 +299,13 @@ struct WorkerCard: View {
             Spacer(minLength: 2)
             if let off {
                 HStack(spacing: 1) {
-                    Image(systemName: "power").font(.system(size: 8))
+                    Image(systemName: "power").font(.system(size: 8)).accessibilityLabel(Text(verbatim: "Desligamento"))
                     Text(off).lineLimit(1).fixedSize()
                 }
                 .font(.system(size: 9)).foregroundStyle(.secondary)
             }
-            if gpuActive { Image(systemName: "cube.fill").font(.system(size: 9)).foregroundStyle(Self.gpuColor) }
-            if cpuActive { Image(systemName: "cpu.fill").font(.system(size: 9)).foregroundStyle(Self.cpuColor) }
+            if gpuActive { Image(systemName: "cube.fill").font(.system(size: 9)).foregroundStyle(Self.gpuColor).accessibilityLabel(Text(verbatim: "GPU ativa")) }
+            if cpuActive { Image(systemName: "cpu.fill").font(.system(size: 9)).foregroundStyle(Self.cpuColor).accessibilityLabel(Text(verbatim: "CPU ativa")) }
         }
     }
     private var nameText: some View {
@@ -348,7 +356,7 @@ struct WorkerCard: View {
     }
 
     @ViewBuilder private func metrics(_ r: WorkerReading) -> some View {
-        Grid(alignment: .leading, horizontalSpacing: 5, verticalSpacing: 1) {
+        VStack(alignment: .leading, spacing: 1) {
             row("CPU", [WorkerFormat.percent(r.cpu?.uso), WorkerFormat.temperature(r.cpu?.temp)] + (compact ? [] : ["load \(WorkerFormat.load(r.cpu?.load1))"]))
             if let gpu = r.gpu {
                 // Igual para NVIDIA e Mac: uso, temperatura e watts; a memória na linha de baixo (no Mac, sobre o limite que o
@@ -364,11 +372,14 @@ struct WorkerCard: View {
             let ssd = [WorkerFormat.percent(r.ssd?.ativo), WorkerFormat.temperature(r.ssd?.temp), "\(WorkerFormat.gigabytes(r.ssd?.livre_gb)) GB livre"]
             row("SSD", ssd + [WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs)].compactMap { $0 }, fallback: ssd)
             row("RAM", ["\(WorkerFormat.gigabytes(r.ram?.usada_gb))/\(WorkerFormat.gigabytes(r.ram?.displayTotal)) GB"] + (compact ? [] : ["swap \(WorkerFormat.gigabytes(r.ram?.swap_gb)) GB"]))
-            GridRow {
+            HStack(spacing: 5) {
                 Image(systemName: "fan").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(width: 20, alignment: .leading).accessibilityLabel(Text(verbatim: "Ventoinha"))
                 Text(WorkerFormat.fans(r.ventoinhas_rpm)).font(.system(size: 10).monospacedDigit()).lineLimit(1)
             }
         }
+        // Sem o ajuste vertical, o minimumScaleFactor dos rótulos encolhe o texto.
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// Sem largura, primeiro aproxima os valores; só então `fallback` tira o que é menos importante.
@@ -377,7 +388,7 @@ struct WorkerCard: View {
             Text(items.joined(separator: separator)).font(.system(size: 10).monospacedDigit())
                 .foregroundStyle(secondary ? .secondary : .primary).lineLimit(1)
         }
-        return GridRow {
+        return HStack(spacing: 5) {
             // Coluna da largura de "CPU": "VRAM" encolhe um pouco em vez de alargar a coluna e apertar os valores.
             Text(label).font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
                 .lineLimit(1).minimumScaleFactor(0.7).frame(width: 20, alignment: .leading)
@@ -393,9 +404,11 @@ struct WorkerCard: View {
         }
     }
 
+    private static let symbolLabels = ["cpu": "Processo", "cube": "GPU", "tray": "Fila", "power": "Desligamento"]
+
     private func process(_ symbol: String, _ name: String, _ value: String?) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: symbol).font(.system(size: 8))
+            Image(systemName: symbol).font(.system(size: 8)).accessibilityLabel(Text(verbatim: Self.symbolLabels[symbol] ?? ""))
             Text(name).lineLimit(1).truncationMode(.middle)
             if let value { Text(value).monospacedDigit().fixedSize() }
         }
