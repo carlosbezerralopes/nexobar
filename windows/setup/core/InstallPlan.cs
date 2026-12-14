@@ -47,6 +47,14 @@ public interface IWidgetPlatform
     Task<ComponentResult> EnsureCompanion(string package, CancellationToken token, IProgress<string>? progress);
 }
 
+public static class WidgetChoice
+{
+    // The WidBar companion is part of the default install: only an explicit stored alse turns it off.
+    public static bool Initial(bool? stored) => stored ?? true;
+    // A missing or older companion is pending work, resumed on every run while the widget stays enabled.
+    public static bool CompanionPending(Version? installed) => installed is null || installed < InstallManifest.CompanionTarget;
+}
+
 public static class WidgetCoordinator
 {
     public static async Task<ComponentResult> Ensure(IWidgetPlatform platform, string package, bool trusted,

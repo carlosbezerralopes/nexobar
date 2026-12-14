@@ -11,7 +11,7 @@ void Check(bool pass, string name) { if (!pass) throw new Exception(name); check
 void Throws(Action action, string name) { try { action(); } catch (Exception e) when (e is IOException or InvalidDataException or OperationCanceledException) { Check(true, name); return; } throw new Exception("Expected rejection: " + name); }
 async Task Reject(Func<Task> action, string name) { try { await action(); } catch (Exception e) when (e is IOException or InvalidDataException or OperationCanceledException) { Check(true, name); return; } throw new Exception("Expected rejection: " + name); }
 byte[] bytes = Encoding.UTF8.GetBytes("isolated synthetic app"), msix = Encoding.UTF8.GetBytes("synthetic MSIX: never deployed");
-var manifest = new InstallManifest(1, "0.7.0", "x64", "NexoBar.Widget", "CN=NexoBar", "0.7.0.0",
+var manifest = new InstallManifest(1, "0.7.1", "x64", "NexoBar.Widget", "CN=NexoBar", "0.7.1.0",
     [new("app/NexoBar.exe", bytes.Length, InstallManifest.Hash(bytes)), new("companion/NexoBar.Widget.msix", msix.Length, InstallManifest.Hash(msix))]);
 byte[] Archive(IEnumerable<(string, byte[], int)>? entries = null)
 {
@@ -87,13 +87,13 @@ File.WriteAllText(Path.Combine(upgradeEnv.Root, "versions", "0.6.0", "previous.t
 File.WriteAllText(upgradeEnv.StatePath, JsonSerializer.Serialize(new InstallState("NexoBar", "0.6.0", "unused", "unused")));
 Check(upgrade.Plan().Kind == InstallKind.Upgrade, "upgrade plan"); await Run(upgrade);
 Check(!Directory.Exists(Path.Combine(upgradeEnv.Root, "versions", "0.6.0")), "old version removed after commit");
-Check(File.Exists(Path.Combine(upgradeEnv.Root, "versions", "0.7.0", "NexoBar.exe")) &&
-    JsonSerializer.Deserialize<InstallState>(File.ReadAllBytes(upgradeEnv.StatePath))!.Version == "0.7.0", "upgrade 0.6.0 to 0.7.0 writes new receipt and target");
-var (collision, collisionEnv, _) = Scenario("collision"); Directory.CreateDirectory(Path.Combine(collisionEnv.Root, "versions", "0.7.0"));
+Check(File.Exists(Path.Combine(upgradeEnv.Root, "versions", "0.7.1", "NexoBar.exe")) &&
+    JsonSerializer.Deserialize<InstallState>(File.ReadAllBytes(upgradeEnv.StatePath))!.Version == "0.7.1", "upgrade 0.6.0 to 0.7.1 writes new receipt and target");
+var (collision, collisionEnv, _) = Scenario("collision"); Directory.CreateDirectory(Path.Combine(collisionEnv.Root, "versions", "0.7.1"));
 Check(collision.Plan().Kind == InstallKind.Replace, "leftover target folder is replaced");
 File.WriteAllText(collisionEnv.StatePath, JsonSerializer.Serialize(new InstallState("NexoBar", "0.6.0", "unused", "old-manifest")));
-Check(collision.Plan().Kind == InstallKind.Replace, "existing 0.7.0 folder from another build is replaced");
-await Run(collision); Check(File.Exists(Path.Combine(collisionEnv.Root, "versions", "0.7.0", "NexoBar.exe")), "replace installs fresh payload");
+Check(collision.Plan().Kind == InstallKind.Replace, "existing 0.7.1 folder from another build is replaced");
+await Run(collision); Check(File.Exists(Path.Combine(collisionEnv.Root, "versions", "0.7.1", "NexoBar.exe")), "replace installs fresh payload");
 File.WriteAllText(collisionEnv.StatePath, JsonSerializer.Serialize(new InstallState("Other", "1.0", "unused", "x")));
 Check(collision.Plan().Kind == InstallKind.UnknownCollision, "foreign receipt still refused");
 var (active, _, activeFake) = Scenario("active"); activeFake.Running = true; await Reject(() => Run(active), "running app no kill");
@@ -131,7 +131,7 @@ File.WriteAllText(badShortcutEnv.StartMenuShortcut, "foreign shortcut"); await R
 Check(File.ReadAllText(badShortcutEnv.StartMenuShortcut) == "foreign shortcut" && !File.Exists(badShortcutEnv.StatePath), "collision no overwrite or receipt");
 var (rollback, rollbackEnv, _) = Scenario("rollback"); Directory.CreateDirectory(rollbackEnv.StatePath);
 await Reject(() => Run(rollback), "receipt write failure rollback");
-Check(!File.Exists(rollbackEnv.StartMenuShortcut) && !Directory.Exists(Path.Combine(rollbackEnv.Root, "versions", "0.7.0")), "shortcut rollback and owned target cleanup");
+Check(!File.Exists(rollbackEnv.StartMenuShortcut) && !Directory.Exists(Path.Combine(rollbackEnv.Root, "versions", "0.7.1")), "shortcut rollback and owned target cleanup");
 var (rollbackOld, rollbackOldEnv, rollbackOldFake) = Scenario("rollback-old");
 string oldExe = Path.Combine(rollbackOldEnv.Root, "versions", "0.6.0", "NexoBar.exe"); Directory.CreateDirectory(Path.GetDirectoryName(oldExe)!); File.WriteAllText(oldExe, "old version intact");
 File.WriteAllText(rollbackOldEnv.StatePath, JsonSerializer.Serialize(new InstallState("NexoBar", "0.6.0", oldExe, "old")));
@@ -156,7 +156,7 @@ var previousTarget = InstallManifest.CompanionTarget; InstallManifest.CompanionT
 var sameAppOlderBuild = new FakeWidgetPlatform { Host = new(1, 2, 8, 0), Companion = new(0, 7, 0, 0), ConfirmCompanion = true };
 Check((await WidgetCoordinator.Ensure(sameAppOlderBuild, "synthetic", true, default, null)).Success && sameAppOlderBuild.CompanionCalls == 1, "rebuilt companion of the same app version replaces the installed build");
 InstallManifest.CompanionTarget = previousTarget;
-(manifest with { CompanionVersion = "0.7.0.412" }).Validate();
+(manifest with { CompanionVersion = "0.7.1.412" }).Validate();
 Throws(() => (manifest with { CompanionVersion = "0.6.9.999" }).Validate(), "manifest accepts any revision of this app version only");
 var declined = new FakeWidgetPlatform();
 Check(!(await WidgetCoordinator.Ensure(declined, "synthetic", false, default, null)).Success && declined.HostCalls == 0 && declined.CompanionCalls == 0, "declined trust no Store or MSIX writes");
@@ -168,6 +168,13 @@ var oldCompanion = new FakeWidgetPlatform { Host = new(1, 2, 8, 0), Companion = 
 Check((await WidgetCoordinator.Ensure(oldCompanion, "synthetic", true, default, null)).Success && oldCompanion.HostCalls == 0 && oldCompanion.CompanionCalls == 1, "platform upgrades old companion only");
 var freshPlatform = new FakeWidgetPlatform();
 Check((await WidgetCoordinator.Ensure(freshPlatform, "synthetic", true, default, null)).Success && freshPlatform.HostCalls == 1 && freshPlatform.CompanionCalls == 1, "platform fresh verified after each request");
+Check(WidgetChoice.Initial(null) && WidgetChoice.Initial(true) && !WidgetChoice.Initial(false), "widget companion is on by default; only an explicit false turns it off");
+Check(WidgetChoice.CompanionPending(null) && WidgetChoice.CompanionPending(new Version(0, 7, 0, 5)) && !WidgetChoice.CompanionPending(InstallManifest.CompanionTarget), "missing or older companion is pending; the current one is not");
+var (resume, resumeEnv, resumeServices) = Scenario("resume-companion"); resumeServices.Result = new(false, "Companion pendente: simulated");
+var firstRun = await Run(resume, new(WidgetEnabled: true));
+Check(firstRun.AppInstalled && !firstRun.Complete && resumeServices.WidgetCalls == 1, "pending companion keeps the run incomplete");
+resumeServices.Result = new(true, "simulated"); var secondRun = await Run(resume, new(WidgetEnabled: true), File.ReadAllBytes(resumeEnv.Preferences));
+Check(secondRun.Complete && resumeServices.WidgetCalls == 2 && resume.Plan().Kind == InstallKind.Reuse, "re-run on an installed app resumes the pending companion");
 Console.WriteLine($"PASS {checks} checks. File transactions isolated; Store/MSIX/certificate services SIMULATED, no real deployment/trust/shortcuts.");
 
 sealed class FakeServices : IInstallServices

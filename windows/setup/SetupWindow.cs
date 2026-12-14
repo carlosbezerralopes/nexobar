@@ -24,7 +24,7 @@ public sealed class SetupWindow : Window
     static CheckBox Choice(string label) => new() { Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap }, Margin = new Thickness(0, 7, 0, 7) };
     public SetupWindow()
     {
-        Title = "Instalar NexoBar 0.7.0"; Width = 700; Height = 650; MinWidth = 600; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Title = "Instalar NexoBar 0.7.1"; Width = 700; Height = 650; MinWidth = 600; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         body.Children.Add(new TextBlock { Text = "NexoBar", FontSize = 30, FontWeight = FontWeights.SemiBold });
         body.Children.Add(new TextBlock { Text = "Hardware e cotas à vista · Windows 11 x64", Margin = new Thickness(0, 4, 0, 18) });
@@ -59,7 +59,7 @@ public sealed class SetupWindow : Window
     {
         SafePaths.NoReparseParents(environment.Preferences);
         observed = File.Exists(environment.Preferences) ? File.ReadAllBytes(environment.Preferences) : null;
-        bar.IsChecked = true; tray.IsChecked = widget.IsChecked = false;
+        bar.IsChecked = true; tray.IsChecked = false; widget.IsChecked = WidgetChoice.Initial(null);
         try
         {
             var root = observed is null ? null : JsonNode.Parse(observed);
@@ -67,7 +67,7 @@ public sealed class SetupWindow : Window
             {
                 bar.IsChecked = root["Displays"]?["BarEnabled"]?.GetValue<bool>() ?? true;
                 tray.IsChecked = root["Displays"]?["TrayEnabled"]?.GetValue<bool>() ?? false;
-                widget.IsChecked = root["Displays"]?["WidgetEnabled"]?.GetValue<bool>() ?? false;
+                widget.IsChecked = WidgetChoice.Initial(root["Displays"]?["WidgetEnabled"]?.GetValue<bool>());
             }
         }
         catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException or FormatException) { }
@@ -85,6 +85,9 @@ public sealed class SetupWindow : Window
             var signature = SignatureVerifier.Verify(payload.Companion, payload.Manifest.CompanionName, payload.Manifest.CompanionPublisher, payload.Manifest.CompanionVersion, cert);
             if (!signature.Integrity) throw new IOException("Falha na integridade do companion: " + signature.Detail);
             status.Text = $"Destino: {plan.Target}\n{plan.Message}\nFaixa: {Yes(bar)} · Bandeja: {Yes(tray)} · Widget: {Yes(widget)}\nInicialização automática: {(autoChanged ? Yes(autostart) : "preservar opção atual")}\nTemperaturas de CPU e SSD: {Yes(sensors)}{(sensors.IsChecked == true ? " — o Windows pedirá administrador uma vez para instalar o serviço em Arquivos de Programas e o driver PawnIO (GPL-2.0, assinado por namazso.eu)" : "")}\n{signature.Detail}{(services.IsAppRunning() ? "\nO NexoBar em execução será fechado e reaberto ao final." : "")}\nSe o WidBar estiver usando o widget, ele será fechado e reaberto.\nClique Instalar para confirmar as escolhas.";
+            if (widget.IsChecked == true)
+                status.Text += (signature.Trusted ? "" : cert is null ? "\nCertificado público não incluído no pacote: o companion ficará pendente." : $"\nO Windows pedirá administrador uma vez para confiar neste certificado público (somente ele, sem chave privada) em TrustedPeople: {cert.Subject}, validade {cert.NotBefore:d} a {cert.NotAfter:d}, SHA256 {Convert.ToHexStringLower(SHA256.HashData(cert.RawData))}. Instalar confirma essa autorização.") +
+                    (WidgetChoice.CompanionPending(deployment.CompanionVersion()) ? "\nCompanion WidBar ausente ou desatualizado: será instalado nesta execução." : "");
             reviewing = true; next.Content = "Instalar";
         }
         catch (Exception e) { status.Text = e.Message; next.Content = "Verificar novamente"; reviewing = false; }
@@ -97,8 +100,6 @@ public sealed class SetupWindow : Window
         if (!signature.Integrity) throw new IOException(signature.Detail);
         if (signature.Trusted) return true;
         if (cert is null) { status.Text = "Certificado público não incluído. Instale apenas o aplicativo e retome após obter um pacote confiável."; return false; }
-        string details = $"Autorizar somente este certificado público no repositório TrustedPeople da máquina? O Windows solicitará UAC.\n\nSubject: {cert.Subject}\nIssuer: {cert.Issuer}\nValidade: {cert.NotBefore:O} até {cert.NotAfter:O}\nSHA256 do certificado: {Convert.ToHexStringLower(SHA256.HashData(cert.RawData))}\nPacote: NexoBar.Widget {payload.Manifest.CompanionVersion}\nSHA256 do MSIX: {InstallManifest.HashFile(payload.Companion)}\n\nIsso confia neste publisher para instalação. Nenhuma chave privada é importada. Se recusar/cancelar, o aplicativo pode ser instalado e o widget ficará pendente.";
-        if (MessageBox.Show(this, details, "Confiança específica no publisher NexoBar", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return false;
         try
         {
             using var helper = Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = true, Verb = "runas", Arguments = "--trust-embedded-certificate" });

@@ -1,4 +1,4 @@
-# NexoBar para WidBar — companion 0.6.1
+# NexoBar para WidBar — companion 0.7.1
 
 O patch permite a consulta inicial da ponte quando o host inicia com preview oculto e o estado habilitado ainda é desconhecido. Depois da primeira resposta, preserva a política de habilitação/visibilidade. Essa correção de bootstrap não comprova a causa de oclusão ou visibilidade na taskbar; seu aceite nativo é separado.
 
@@ -28,7 +28,7 @@ pwsh -NoProfile -File windows/widbar/build.ps1
 
 O script executa as fixtures de pipe, restaura as dependências, compila/publica WinUI e .NET/WindowsAppSDK autocontidos e gera `TEMP/NexoBar/widbar-build/NexoBar-WidBar-x64-unsigned.msix`. Localiza MakeAppx x64 primeiro no pacote SDK restaurado, depois no Windows SDK instalado. `-Architecture arm64`, `-ArtifactsDirectory`, `-Publisher` e `-MakeAppxPath` são configuráveis; em host ARM64, informe uma ferramenta compatível por `-MakeAppxPath` (execução/emulação não validada). O manifesto tem identidade local `NexoBar.Widget`, Publisher `CN=NexoBar`, Application oculta e AppExtension `com.widbar.widget`, plugin `com.nexobar.indicators`/SDK 2; `Public/plugin.json` vem de `obj/widbar/plugin.json`, gerado pelos targets do SDK, sem catálogo escrito à mão. Release não emite símbolos próprios e o estágio do pacote remove PDBs.
 
-O script não instala WidBar, não habilita Developer Mode, não cria/trusta certificado, não assina nem instala o MSIX. Assinatura/deploy exigem identidade e certificado próprios, aprovados fora deste build. WidBar precisa ser instalado separadamente pelo usuário para execução física.
+O script não instala WidBar, não habilita Developer Mode, não cria/trusta certificado, não assina nem instala o MSIX. A assinatura é a etapa separada de [Assinar](#assinar). WidBar precisa ser instalado separadamente pelo usuário para execução física.
 
 O [instalador NexoBar](../setup/README.md) incorpora o companion assinado e orienta host/confiança com consentimento; a instalação 0.5 foi registrada em [INSTALLATION-VALIDATION.md](../docs/INSTALLATION-VALIDATION.md), enquanto a 0.6 tem validação separada. O candidato anterior 0.5 tem assinatura local de teste, sem reputação pública comprovada. Os registros 0.5 abaixo não comprovam build, UI ou instalação 0.6; veja a [matriz 0.6](../docs/PARITY-0.6.md).
 
@@ -41,6 +41,16 @@ pwsh -NoProfile -File windows/widbar/build.ps1 -ContractOnly
 Esse modo produz uma biblioteca de verificação; exclui apenas bootstrap e compilação XAML/PRI. Não é um plugin executável empacotado. A compilação C# foi validada no macOS; WinUI/XAML e MakeAppx passaram nativamente em Windows 11 x64 com .NET 10.0.402. O MSIX 0.5 foi compilado, assinado com certificado local de teste, verificado e instalado; a consulta do pacote confirmou versão 0.5.0.0 e status normal. Passaram 60 checks de ponte/configuração/vetores, sem CLIs autenticadas ou sensores.
 
 Na validação anterior, o MSIX 0.4.0.0 foi assinado com certificado de teste `CN=NexoBar`, validade de 30 dias e chave privada não exportável, verificado após confiança autorizada e instalado. No host oficial WidBar 1.2.8.0, o plugin foi descoberto/adicionado, mostrou “Em execução” e o NexoBar indicou cliente da ponte ativo. A atualização 0.5 reabriu em execução e teve a configuração visual revisada conforme descrito acima; taskbar, rotação, hover, cliques, DPI e ACL entre usuários continuam pendentes. Veja a [matriz de evidências](../docs/VALIDATION.md).
+
+## Assinar
+
+O certificado `CN=NexoBar` (autoassinado, assinatura de código, 10 anos) tem a parte pública em `../setup/publisher.cer`. A chave privada não entra no repositório: fica no cofre (`PESSOAL/NEXOBAR_ASSINATURA_PFX` e `NEXOBAR_ASSINATURA_SENHA`). `sign.ps1` assina o MSIX gerado pelo `build.ps1` com SHA-256 e carimbo RFC 3161 (padrão `http://timestamp.digicert.com`), de modo que a assinatura sobrevive ao vencimento do certificado:
+
+```powershell
+pwsh -NoProfile -File windows/widbar/sign.ps1 -Package <NexoBar-WidBar-x64-unsigned.msix> -Output <NexoBar-WidBar-x64-0.7.1-signed.msix>
+```
+
+Sem `-PfxPath` e `-PfxPassword`, lê a chave do cofre; ela entra em `Cert:\CurrentUser\My` só durante a assinatura. Para o `setup/build.ps1` aceitar a assinatura na máquina de build, confie no `.cer` em `Cert:\LocalMachine\TrustedPeople` (exige elevação; medido em 14/12/2026: em `CurrentUser\TrustedPeople` o `Get-AuthenticodeSignature` fica `UnknownError`, só em `LocalMachine` dá `Valid`). Remova essa confiança depois do build se quiser exercitar o fluxo de confiança do instalador. Trocar o certificado exige gerar outro `.cer` e atualizar `setup/publisher.cer`. O certificado antigo `7BA55A9A…` (vencido em 26/11/2026) pode ser removido de `LocalMachine\TrustedPeople`.
 
 ## Fontes e licença
 
