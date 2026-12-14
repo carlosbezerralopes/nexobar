@@ -17,7 +17,7 @@ O Mac0.3.1 usa [consulta temporária nativa /usage](CLAUDE-USAGE-MAC.md), com pa
 
 A verificação com CLI2.1.309 mostrou que a flag composta de tráfego podia impedir o /usage. Sem essa flag, em uma pasta já confiável, o cliente entregou as janelas de cotas e o binárioNexoBar confirmou zero processos próprios após fechar. Não generalizar esse comportamento para todas as versões ou sessões; dados da conta não são publicados.
 
-O Windows0.3.1 usa `claude.exe` nativo em ConPTY, com pasta obrigatória escolhida em Personalizar barra, timeout45s e Job de processos próprio. Não executa shim `.cmd` do Claude, não aceita confiança/login e não usa a ponte como fallback. Cadência5min ou manual. Codex tem pasta opcional. A [ponte da status line](CLAUDE-STATUSLINE.md) é referência para versões anteriores; nenhum settings do Claude é alterado pela atualização. Execução física do transporte Windows ainda precisa ser validada.
+O Windows0.3.1 usa `claude.exe` nativo em ConPTY, com pasta obrigatória escolhida em Personalizar barra, timeout45s e Job de processos próprio. Não executa shim `.cmd` do Claude, não aceita confiança/login e não usa a ponte como fallback. Cadência5min ou manual. Codex tem pasta opcional. Nenhum settings do Claude é alterado pela atualização. Execução física do transporte Windows ainda precisa ser validada.
 
 ## Processos e verificações
 

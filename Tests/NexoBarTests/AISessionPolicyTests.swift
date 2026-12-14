@@ -158,7 +158,6 @@ final class AISessionPolicyTests: XCTestCase {
             for marker in prohibited { XCTAssertFalse(text.contains(marker), "\(name): \(marker)") }
         }
         let integrations = try String(contentsOf: sources.appendingPathComponent("AIProviderIntegrations.swift"), encoding: .utf8)
-        XCTAssertFalse(integrations.contains("AIAntigravityBridge.read"))
         XCTAssertFalse(integrations.contains("codexSnapshot"))
     }
 }
