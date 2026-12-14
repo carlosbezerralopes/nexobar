@@ -3,7 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var model: Dashboard
     @ObservedObject var navigation: SettingsNavigation
-    static let size = NSSize(width: 900, height: 640)
+    static let size = NSSize(width: 900, height: 720)
 
     var body: some View {
         NavigationSplitView {
@@ -96,6 +96,8 @@ struct OverviewPage: View {
                         Button("Ver") { open(.widgets) }.buttonStyle(.link) }
                 }
             }
+            NoticesSection(model: model)
+            Section("Estado") { ServiceStatusRow() }
             Section("Resumo") {
                 ForEach(topLevel.filter(\.enabled)) { item in
                     LabeledContent(item.label.isEmpty ? item.id.name : item.label) {
@@ -104,8 +106,6 @@ struct OverviewPage: View {
                 }
                 if !topLevel.contains(where: \.enabled) { Text("Nenhum indicador ligado. Ligue em Indicadores.").foregroundStyle(.secondary).font(.callout) }
             }
-            NoticesSection(model: model)
-            Section("Estado") { ServiceStatusRow() }
         }.formStyle(.grouped)
     }
 }
@@ -137,7 +137,7 @@ struct IndicatorsPage: View {
                     }
                 }.padding(.trailing, 8)
             }
-        }.padding(20)
+        }.padding(20).background(Color(nsColor: .windowBackgroundColor))
     }
     private func row(_ item: IndicatorConfiguration, index: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {

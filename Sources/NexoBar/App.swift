@@ -342,7 +342,22 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
                 view.layoutSubtreeIfNeeded()
                 guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { print("Capture failed: empty bitmap bounds \(view.bounds)"); return }
                 view.cacheDisplay(in: view.bounds, to: bitmap)
-                if let png = bitmap.representation(using: .png, properties: [:]) {
+                // O fundo da janela é transparente no bitmap: compõe sobre a cor da janela no tema em uso.
+                var output = bitmap
+                if detailID == nil, let window = self?.settingsWindow,
+                   let flat = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: bitmap.pixelsWide, pixelsHigh: bitmap.pixelsHigh, bitsPerSample: 8,
+                                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                   let context = NSGraphicsContext(bitmapImageRep: flat) {
+                    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
+                    window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                        NSColor.windowBackgroundColor.setFill()
+                        NSRect(x: 0, y: 0, width: flat.pixelsWide, height: flat.pixelsHigh).fill()
+                    }
+                    bitmap.draw(in: NSRect(x: 0, y: 0, width: flat.pixelsWide, height: flat.pixelsHigh))
+                    NSGraphicsContext.restoreGraphicsState()
+                    output = flat
+                }
+                if let png = output.representation(using: .png, properties: [:]) {
                     do {
                         try png.write(to: destination)
                         print("Capture OK: \(detailID?.rawValue ?? "settings"), \(Int(view.bounds.width))x\(Int(view.bounds.height)), popover=\(self?.popover.isShown ?? false)")
