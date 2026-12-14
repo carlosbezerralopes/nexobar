@@ -1,0 +1,1 @@
+{"v":1,"publicar":true,"maquina_s":1,"historico_s":1,"ia_s":60,"retencao_dias":999,"provedores":{"claude":true,"codex":true,"kiro":true,"antigravity":true,"copilot":false},"claude":{"pasta_trabalho":"~/workspace","detectar_contas":true,"contas":[],"ignoradas":[]},"codex":{"pasta_trabalho":null},"remotos":[]}

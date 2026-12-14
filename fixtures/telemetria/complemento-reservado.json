@@ -1,0 +1,1 @@
+{"cpu":{"uso":100},"fila":{"item_atual":null,"itens_rodando":[],"ultimo_item":{"id":"item-0042","estado":"ok","inicio_ts":1797269400,"fim_ts":1797271200,"fim":"ok"},"ocupado":false,"ultimo_ocupado_ts":1797271200,"ocioso_min":30,"manter_ate":null,"desliga_em":1797276000}}
