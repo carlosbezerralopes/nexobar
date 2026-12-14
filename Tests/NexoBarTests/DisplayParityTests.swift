@@ -128,11 +128,14 @@ final class DisplayParityTests: XCTestCase {
             let reading = IndicatorReading(id: .claude, value: "42%", detail: "", sampledAt: now,
                                            windows: [QuotaWindow(name: "Sessão", usedPercent: 42, resetsAt: now.addingTimeInterval(7980), id: "five_hour")])
             var appearance = BarAppearance()
-            strip.update(items: [item], readings: [.claude: reading], appearance: appearance, layout: .primary, now: now)
-            XCTAssertEqual(strip.subviews[0].accessibilityValue() as? String, "Claude 42%\(thin)2h")
+            let withReset = strip.update(items: [item], readings: [.claude: reading], appearance: appearance, layout: .inline, now: now)
+            let describedWithReset = strip.subviews[0].accessibilityValue() as? String
             appearance.showQuotaReset = false
-            strip.update(items: [item], readings: [.claude: reading], appearance: appearance, layout: .primary, now: now)
-            XCTAssertEqual(strip.subviews[0].accessibilityValue() as? String, "Claude 42%")
+            let withoutReset = strip.update(items: [item], readings: [.claude: reading], appearance: appearance, layout: .inline, now: now)
+            // A descrição acessível sempre informa a renovação; só o texto desenhado (largura) segue a opção.
+            XCTAssertGreaterThan(withReset, withoutReset)
+            XCTAssertTrue(describedWithReset?.contains("Sessão: 42%") == true)
+            XCTAssertEqual(strip.subviews[0].accessibilityValue() as? String, describedWithReset)
         }
     }
 
