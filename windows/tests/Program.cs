@@ -538,6 +538,22 @@ foreach (var (input, expected) in new[] { (-1,0), (0,0), (4,4), (12,12), (13,12)
     var claudePlace = options.WidgetPlacements.First(x => x.Id == "claude"); var extraPlace = options.WidgetPlacements.First(x => x.Id == "claude:abcd1234");
     Check(extraPlace.Row == claudePlace.Row && extraPlace.Order == claudePlace.Order + 1 && options.WidgetPlacements.First(x => x.Id == "antigravity").Order == extraPlace.Order + 1,
         "claude accounts: widget places the extra account right after Claude, pushing the next indicator");
+    // Deteccao automatica: so pastas logadas (oauthAccount + .credentials.json existente), sem varrer disco.
+    string D(string n, string uuid, bool creds, string org = "o") { string d = Path.Combine(home, n); Directory.CreateDirectory(d); File.WriteAllText(Path.Combine(d, ".claude.json"), "{\"oauthAccount\":{\"accountUuid\":\"" + uuid + "\",\"organizationUuid\":\"" + org + "\",\"emailAddress\":\"" + uuid + "@example.test\"}}"); if (creds) File.WriteAllText(Path.Combine(d, ".credentials.json"), "{}"); return d; }
+    Directory.CreateDirectory(Path.Combine(home, ".claude")); File.WriteAllText(Path.Combine(home, ".claude", ".credentials.json"), "{}");
+    string work = D(".claude-work", "work1", true), nologin = D(".claude-nologin", "nologin1", false), twin = D("claude-copia", "aaaaaaaa-1", true, "org-1"), envDir = D("fora-env", "env1", true);
+    string reg = Path.Combine(home, "contas", "um"); Directory.CreateDirectory(reg); File.WriteAllText(Path.Combine(reg, ".claude.json"), "{\"oauthAccount\":{\"accountUuid\":\"reg1\",\"organizationUuid\":\"o\"}}");
+    string sibling = Path.Combine(home, "contas", "dois"); Directory.CreateDirectory(sibling); File.WriteAllText(Path.Combine(sibling, ".claude.json"), "{\"oauthAccount\":{\"accountUuid\":\"sib1\",\"organizationUuid\":\"o\"}}"); File.WriteAllText(Path.Combine(sibling, ".credentials.json"), "{}");
+    var found = ClaudeSources.Discover(home, [envDir, Path.Combine(home, "nao-existe"), "relativo"], [new("Reg", reg)], []);
+    var names = found.Select(f => Path.GetFileName(f.Dir)).OrderBy(x => x).ToArray();
+    Check(names.SequenceEqual(new[] { ".claude-work", "dois", "fora-env" }) , "claude detection: finds .claude*, CLAUDE_CONFIG_DIR and sibling folders; skips no-login, main, same-account copy and registered");
+    Check(!ClaudeSources.Discover(home, [], [new("Reg", reg)], [work]).Any(f => f.Dir == work), "claude detection: ignored folders are not offered again");
+    var detect = new Preferences(); bool added = detect.DetectClaudeAccounts(home, [envDir]);
+    Check(added && detect.ClaudeAccounts.Count == 2 && detect.ClaudeAccounts.All(a => a.Detected && a.Label.StartsWith("Claude ")) && detect.Indicators.Count(p => p.Id.StartsWith("claude:")) == 2 && !detect.DetectClaudeAccounts(home, [envDir]),
+        "claude detection: adds detected accounts with initial labels and indicators, and is idempotent");
+    detect.IgnoreClaudeAccount(work); detect.Save(prefsPath); var after = Preferences.Load(prefsPath);
+    Check(after.ClaudeAccounts.Count == 1 && !after.DetectClaudeAccounts(home, [envDir]) && after.IgnoredClaudeDirs.Count == 1 && after.ClaudeAccounts.All(a => a.Detected),
+        "claude detection: ignore persists, removes the indicator and detection does not bring it back");
     Directory.Delete(home, true);
 }
 Console.WriteLine($"SUCCESS {count} checks; no authenticated CLI or native Windows calls executed.");

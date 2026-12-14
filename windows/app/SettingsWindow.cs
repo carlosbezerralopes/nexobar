@@ -90,7 +90,7 @@ internal sealed class SettingsWindow : Window
         AddFolder(panel, "Codex (opcional)", preferences.CodexWorkingDirectory, value => preferences.CodexWorkingDirectory = value);
         panel.Children.Add(Label("Claude: consulta temporária a cada 5min ou por Atualizar Claude; sem terminal aberto entre consultas."));
         panel.Children.Add(Label("Contas do Claude", 17));
-        panel.Children.Add(Label("A conta principal (~/.claude) sempre existe. Para outra conta, entre uma vez no terminal com CLAUDE_CONFIG_DIR apontando para uma pasta própria (rode: $env:CLAUDE_CONFIG_DIR='D:\\agentes\\claude-conta2'; claude, depois /login), rode `claude` uma vez na pasta de trabalho acima e aceite a confiança nessa conta (a confiança é por conta) e cadastre a pasta abaixo. Cada conta vira um indicador com o próprio nome; contas repetidas são detectadas e não duplicam. As consultas rodam uma por vez, no mesmo intervalo de 5min."));
+        panel.Children.Add(Label("A conta principal (~/.claude) sempre existe. Para outra conta, entre uma vez no terminal com CLAUDE_CONFIG_DIR apontando para uma pasta própria (por exemplo: $env:CLAUDE_CONFIG_DIR = \"$env:USERPROFILE\\claude-conta2\"; claude, depois /login), rode `claude` uma vez na pasta de trabalho acima e aceite a confiança nessa conta (a confiança é por conta) e cadastre a pasta abaixo. Contas já logadas em pastas conhecidas (~\\.claude*, ~\\claude-*, CLAUDE_CONFIG_DIR e pastas vizinhas das cadastradas) são detectadas sozinhas; use 'Adicionar conta…' para outros caminhos. Cada conta vira um indicador com o próprio nome; contas repetidas são detectadas e não duplicam. As consultas rodam uma por vez, no mesmo intervalo de 5min."));
         foreach (var account in preferences.ClaudeAccounts.ToArray())
         {
             var line = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
@@ -126,6 +126,15 @@ internal sealed class SettingsWindow : Window
             };
             remove.Click += (_, _) => { preferences.ClaudeAccounts.RemoveAll(x => x.ConfigDir == current); preferences.SyncClaudeAccounts(); Render(); };
             panel.Children.Add(line);
+            var who = ClaudeSources.Identity(account.ConfigDir, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))?.Masked;
+            var caption = Label((account.Detected ? "Detectada automaticamente" : "Cadastrada") + (who is null ? " · sem login nesta pasta" : " · " + who), 11);
+            caption.Margin = new Thickness(0, 0, 0, 6); caption.Opacity = .8; panel.Children.Add(caption);
+            if (account.Detected)
+            {
+                var ignore = new Button { Content = "Ignorar", Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(10, 4, 10, 4), ToolTip = "Remove e não detecta de novo esta pasta" };
+                DockPanel.SetDock(ignore, Dock.Right); line.Children.Insert(0, ignore);
+                ignore.Click += (_, _) => { preferences.IgnoreClaudeAccount(current); Render(); };
+            }
         }
         var addAccount = new Button { Content = "Adicionar conta do Claude…", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 8), Padding = new Thickness(10, 4, 10, 4),
             IsEnabled = preferences.ClaudeAccounts.Count < ClaudeSources.MaximumAccounts };

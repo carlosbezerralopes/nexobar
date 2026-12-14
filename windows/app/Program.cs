@@ -24,13 +24,14 @@ internal static class Program
             if (output < 0 || output + 1 >= args.Length || !Path.IsPathFullyQualified(args[output + 1])) return 2;
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var diagnosed = Preferences.Load(Path.Combine(directory, "indicators.json"));
+            diagnosed.DetectClaudeAccounts();
             int accountIndex = Array.IndexOf(args, "--claude-id");
             string claudeId = accountIndex >= 0 && accountIndex + 1 < args.Length && ClaudeSources.IsClaudeId(args[accountIndex + 1]) ? args[accountIndex + 1] : ClaudeSources.MainId;
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             var identity = ClaudeSources.Identity(diagnosed.ClaudeAccounts.FirstOrDefault(a => a.Id == claudeId)?.ConfigDir, home);
             using var reader = new AIReader(diagnosed);
             var reading = Task.Run(() => reader.Read(claudeId, CancellationToken.None)).GetAwaiter().GetResult();
-            File.WriteAllText(args[output + 1], JsonSerializer.Serialize(new { claudeId, account = identity?.Masked, result = reading.Unavailable ?? "ok", duplicateOf = reading.DuplicateOf, durationSeconds = watch.Elapsed.TotalSeconds,
+            File.WriteAllText(args[output + 1], JsonSerializer.Serialize(new { claudeId, account = identity?.Masked, accounts = diagnosed.ClaudeAccounts.Select(a => new { a.Id, a.Label, a.ConfigDir, a.Detected }), result = reading.Unavailable ?? "ok", duplicateOf = reading.DuplicateOf, durationSeconds = watch.Elapsed.TotalSeconds,
                 ownedJobsAfterCompletion = reader.ActiveClaudeJobs, windows = reading.Windows?.Select(w => new { w.Id, w.UsedPercent, w.ResetsAt }),
                 transport = "ConPTY; execução opt-in" }, new JsonSerializerOptions { WriteIndented = true }));
             return reading.Unavailable is null && reader.ActiveClaudeJobs == 0 ? 0 : 1;
@@ -49,6 +50,9 @@ internal static class Program
             }
             catch (Exception) { return 1; }
         }
+        // One GUI instance per data directory: a second launch (installer reopen plus a shortcut) exits instead of doubling sensors and CLI queries.
+        using var instance = new Mutex(true, "Local\\NexoBar-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(directory).TrimEnd('\\').ToLowerInvariant())))[..16], out bool firstInstance);
+        if (!firstInstance) return 0;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.DispatcherUnhandledException += (_, e) =>
         {

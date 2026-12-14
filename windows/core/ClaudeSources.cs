@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace NexoBar.Core;
 
 // One extra Claude account: a CLAUDE_CONFIG_DIR the person logged in once in a terminal. The main account (~/.claude) is always present and is not listed.
-public sealed record ClaudeAccount(string Label, string ConfigDir, string? Folder = null)
+public sealed record ClaudeAccount(string Label, string ConfigDir, string? Folder = null, bool Detected = false)
 {
     public string Id => ClaudeSources.IdFor(ConfigDir);
 }
@@ -32,9 +32,40 @@ public static class ClaudeSources
         foreach (var account in accounts ?? [])
         {
             if (account is null || Normalize(account.ConfigDir) is not { } dir || !seen.Add(dir) || result.Count >= MaximumAccounts) continue;
-            result.Add(new(Preferences.SafeLabel(account.Label, "Claude " + (result.Count + 2)), dir, Normalize(account.Folder)));
+            result.Add(new(Preferences.SafeLabel(account.Label, "Claude " + (result.Count + 2)), dir, Normalize(account.Folder), account.Detected));
         }
         return result;
+    }
+    public const int MaximumIgnored = 32, MaximumCandidates = 64, MaximumSiblings = 200;
+    // Cheap, bounded discovery: ~/.claude*, ~/claude-*, CLAUDE_CONFIG_DIR values and the sibling folders of registered accounts. Never a disk scan.
+    // A candidate needs oauthAccount in its .claude.json plus the existence (never the content) of .credentials.json, i.e. a finished CLI login.
+    public static List<(string Dir, ClaudeIdentity Identity)> Discover(string home, IEnumerable<string> environmentDirs, IEnumerable<ClaudeAccount> registered, IEnumerable<string> ignored)
+    {
+        string main = Normalize(MainConfigDir(home)) ?? MainConfigDir(home);
+        var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { main };
+        foreach (var dir in ignored ?? []) if (Normalize(dir) is { } n) skip.Add(n);
+        var known = (registered ?? []).Select(a => Normalize(a.ConfigDir)).OfType<string>().ToList();
+        foreach (var dir in known) skip.Add(dir);
+        var seenIdentity = new HashSet<string>(StringComparer.Ordinal);
+        if (Identity(null, home) is { } mainIdentity) seenIdentity.Add(mainIdentity.Key);
+        foreach (var account in registered ?? []) if (Identity(account.ConfigDir, home) is { } known1) seenIdentity.Add(known1.Key);
+        var candidates = new List<string>();
+        void AddChildren(string parent, string pattern, int limit)
+        {
+            try { candidates.AddRange(new DirectoryInfo(parent).EnumerateDirectories(pattern).Take(limit).Select(d => d.FullName)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
+        }
+        AddChildren(home, ".claude*", MaximumCandidates); AddChildren(home, "claude-*", MaximumCandidates);
+        candidates.AddRange(environmentDirs ?? []);
+        foreach (var dir in known) if (Path.GetDirectoryName(dir) is { } parent) AddChildren(parent, "*", MaximumSiblings);
+        var found = new List<(string, ClaudeIdentity)>();
+        foreach (var candidate in candidates.Select(Normalize).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Take(MaximumCandidates * 4))
+        {
+            if (skip.Contains(candidate) || found.Count >= MaximumAccounts) continue;
+            try { if (!File.Exists(Path.Combine(candidate, ".credentials.json"))) continue; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
+            if (Identity(candidate, home) is { } identity && seenIdentity.Add(identity.Key)) found.Add((candidate, identity));
+        }
+        return found;
     }
     public static string MainConfigDir(string home) => Path.Combine(home, ".claude");
     // The CLI keeps its global config in <CLAUDE_CONFIG_DIR>/.claude.json, or in ~/.claude.json for the default directory.

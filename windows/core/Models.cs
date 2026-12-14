@@ -39,6 +39,30 @@ public sealed class Preferences
     public List<IndicatorPreference> Indicators { get; set; } = Defaults();
     // Extra Claude accounts (CLAUDE_CONFIG_DIR + label). The main account (~/.claude) is the "claude" indicator and is never listed. Factory default: none.
     public List<ClaudeAccount> ClaudeAccounts { get; set; } = [];
+    // Folders the person told NexoBar to stop offering after automatic detection.
+    public List<string> IgnoredClaudeDirs { get; set; } = [];
+    // Adds logged-in accounts found in the usual places. Runs at app start and when the options open, never per query cycle.
+    public bool DetectClaudeAccounts(string? home = null, IEnumerable<string>? environmentDirs = null)
+    {
+        home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        environmentDirs ??= new[] { EnvironmentVariableTarget.Process, EnvironmentVariableTarget.User, EnvironmentVariableTarget.Machine }
+            .Select(t => Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR", t)).OfType<string>();
+        IgnoredClaudeDirs = (IgnoredClaudeDirs ?? []).Select(ClaudeSources.Normalize).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Take(ClaudeSources.MaximumIgnored).ToList();
+        bool changed = false;
+        foreach (var (dir, _) in ClaudeSources.Discover(home, environmentDirs, ClaudeAccounts, IgnoredClaudeDirs))
+        {
+            if (ClaudeAccounts.Count >= ClaudeSources.MaximumAccounts) break;
+            ClaudeAccounts.Add(new("Claude " + (ClaudeAccounts.Count + 2), dir, null, true)); changed = true;
+        }
+        return SyncClaudeAccounts(home) | changed;
+    }
+    public bool IgnoreClaudeAccount(string configDir)
+    {
+        if (ClaudeSources.Normalize(configDir) is not { } dir) return false;
+        if (!IgnoredClaudeDirs.Contains(dir, StringComparer.OrdinalIgnoreCase) && IgnoredClaudeDirs.Count < ClaudeSources.MaximumIgnored) IgnoredClaudeDirs.Add(dir);
+        ClaudeAccounts.RemoveAll(a => string.Equals(ClaudeSources.Normalize(a.ConfigDir), dir, StringComparison.OrdinalIgnoreCase));
+        return SyncClaudeAccounts();
+    }
     public static bool IsProvider(string id) => Providers.Contains(id) || ClaudeSources.IsClaudeId(id);
     // Keeps one indicator per extra account (after the last Claude one) and drops indicators of removed accounts.
     public bool SyncClaudeAccounts(string? home = null)
@@ -100,7 +124,7 @@ public sealed class Preferences
                 .DistinctBy(x => x.Id).Select(x => x with { Label = SafeLabel(x.Label, x.Id) }).Take(128).ToList();
             foreach (var item in Defaults()) if (!result.Indicators.Any(p => p.Id == item.Id)) result.Indicators.Add(item);
             result.GpuMemory = NormalizeGpuMemory(result.GpuMemory);
-            result.ClaudeAccounts ??= [];
+            result.ClaudeAccounts ??= []; result.IgnoredClaudeDirs ??= [];
             result.SyncClaudeAccounts();
             result.Displays ??= new();
             result.Displays.Normalize();

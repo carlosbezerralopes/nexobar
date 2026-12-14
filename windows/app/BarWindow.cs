@@ -73,6 +73,7 @@ internal sealed class BarWindow : Window, IDisposable
     {
         // Create the message hooks without briefly showing a disabled bar.
         new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
+        if (preferences.DetectClaudeAccounts()) Save();
         if (preferences.Displays.BarEnabled) Show(); else Tick();
     }
     private void Tick()
@@ -251,6 +252,7 @@ internal sealed class BarWindow : Window, IDisposable
     internal void OpenSettings()
     {
         if (settings is { IsVisible: true }) { settings.Activate(); return; }
+        if (preferences.DetectClaudeAccounts()) { Save(); Tick(); }
         string? claudeFolder = preferences.ClaudeWorkingDirectory;
         string? codexFolder = preferences.CodexWorkingDirectory;
         settings = new SettingsWindow(preferences, () =>
