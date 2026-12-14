@@ -223,7 +223,7 @@ enum ClaudeUsageParser {
     }
 
     private static func resetDate(_ line: String, weekly: Bool, now: Date) -> Date? {
-        guard let parts = capture(#"^Resets (.+) \(([^()]+)\)$"#, line), parts.count == 2,
+        guard let parts = capture(#"^Resets (.+?) \(([^()]+)\)(?: · .+)?$"#, line), parts.count == 2,
               TimeZone.knownTimeZoneIdentifiers.contains(parts[1]) || parts[1] == "UTC",
               let timezone = TimeZone(identifier: parts[1]) else { return nil }
         var calendar = Calendar(identifier: .gregorian)

@@ -264,6 +264,8 @@ Check(Preferences.SafeLabel("\nRTX\t4080", "gpu") == "RTX4080", "labels strip co
 // Native /usage fixtures: no client installation, session, credential, or Windows API needed.
 string nativeWeekly = "Current week (all models)\r\n0% used\r\nResets Oct 24 at 9am (America/Fortaleza)";
 var ultraNow = new DateTimeOffset(2026, 11, 2, 12, 0, 0, TimeSpan.FromHours(-3));
+var day5 = ClaudeNativeUsage.Parse("Current week (all models)\n85% used\nResets Dec 17, 2am (America/Sao_Paulo) · day 5 of 7\nCurrent week (Fable)\n0% used\nResets Dec 17, 2am (America/Sao_Paulo)", DateTimeOffset.Parse("2026-12-14T14:00:00Z"));
+Check(day5.Windows![0].UsedPercent == 85 && day5.Windows[0].ResetsAt == DateTimeOffset.Parse("2026-12-17T05:00:00Z") && day5.Windows[1].ResetsAt == day5.Windows[0].ResetsAt, "Claude 2.1.346 reset line with the day-of-week suffix keeps its renewal");
 var ultra = ClaudeNativeUsage.Parse("Current week (all models)\n34% 34% used\nResets Nov 4, 1pm (America/Sao_Paulo)\nCurrent week (Fable)\n0% 0% used\nResets Nov 4, 1pm (America/Sao_Paulo)", ultraNow);
 Check(ultra.Windows!.All(w => w.ResetsAt == new DateTimeOffset(2026, 11, 4, 13, 0, 0, TimeSpan.FromHours(-3))) && ultra.Percent == 34, "native comma reset without at (2.1.316)");
 var native = ClaudeNativeUsage.Parse(nativeWeekly, now);

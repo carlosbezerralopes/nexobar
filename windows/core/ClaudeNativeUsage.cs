@@ -179,7 +179,7 @@ public static class ClaudeNativeUsage
     }
     private static DateTimeOffset? Reset(string line, bool weekly, DateTimeOffset now)
     {
-        var reset = Regex.Match(line, @"^Resets (.+) \(([^()]+)\)$");
+        var reset = Regex.Match(line, @"^Resets (.+?) \(([^()]+)\)(?: · .+)?$");
         if (!reset.Success) return null;
         TimeZoneInfo zone;
         try { zone = TimeZoneInfo.FindSystemTimeZoneById(reset.Groups[2].Value); }
