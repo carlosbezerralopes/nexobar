@@ -31,7 +31,7 @@ $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PortableDir
 if ($version -notmatch '^0\.7\.1([+.-]|$)') { throw "Versão portátil incompatível: $version" }
 if ((Get-Item -LiteralPath $SignedCompanion).Extension -ne '.msix') { throw 'Companion deve ser MSIX.' }
 $signature = Get-AuthenticodeSignature -LiteralPath $SignedCompanion
-if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate) { throw "Companion sem assinatura válida/confiável no ambiente de build: $($signature.Status). Não aceitar erro de cadeia como prova de integridade. Se o certificado é o publisher.cer deste repositório, confie nele nesta conta (Import-Certificate -FilePath windows/setup/publisher.cer -CertStoreLocation Cert:\CurrentUser\TrustedPeople) e repita." }
+if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate) { throw "Companion sem assinatura válida/confiável no ambiente de build: $($signature.Status). Não aceitar erro de cadeia como prova de integridade. Se o certificado é o publisher.cer deste repositório, confie nele em Cert:\LocalMachine\TrustedPeople, com PowerShell elevado (Import-Certificate -FilePath windows/setup/publisher.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople; em CurrentUser a assinatura continua UnknownError) e repita." }
 if (!$signature.TimeStamperCertificate) { throw 'Companion sem carimbo de tempo RFC 3161: a assinatura morreria com o certificado. Assine com widbar/sign.ps1.' }
 if ($signature.SignerCertificate.Subject -ne 'CN=NexoBar') { throw 'Publisher inesperado.' }
 if ($PublicCertificate) {

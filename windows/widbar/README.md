@@ -50,7 +50,7 @@ O certificado `CN=NexoBar` (autoassinado, assinatura de código, 10 anos) tem a 
 pwsh -NoProfile -File windows/widbar/sign.ps1 -Package <NexoBar-WidBar-x64-unsigned.msix> -Output <NexoBar-WidBar-x64-0.7.1-signed.msix>
 ```
 
-Sem `-PfxPath` e `-PfxPassword`, lê a chave do cofre; ela entra em `Cert:\CurrentUser\My` só durante a assinatura. Para o `setup/build.ps1` aceitar a assinatura na máquina de build, confie no `.cer` nessa conta (`Cert:\CurrentUser\TrustedPeople`). Trocar o certificado exige gerar outro `.cer` e atualizar `setup/publisher.cer`. O certificado antigo `7BA55A9A…` (vencido em 26/11/2026) pode ser removido de `LocalMachine\TrustedPeople`.
+Sem `-PfxPath` e `-PfxPassword`, lê a chave do cofre; ela entra em `Cert:\CurrentUser\My` só durante a assinatura. Para o `setup/build.ps1` aceitar a assinatura na máquina de build, confie no `.cer` em `Cert:\LocalMachine\TrustedPeople` (exige elevação; medido em 14/12/2026: em `CurrentUser\TrustedPeople` o `Get-AuthenticodeSignature` fica `UnknownError`, só em `LocalMachine` dá `Valid`). Remova essa confiança depois do build se quiser exercitar o fluxo de confiança do instalador. Trocar o certificado exige gerar outro `.cer` e atualizar `setup/publisher.cer`. O certificado antigo `7BA55A9A…` (vencido em 26/11/2026) pode ser removido de `LocalMachine\TrustedPeople`.
 
 ## Fontes e licença
 
