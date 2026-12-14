@@ -124,10 +124,19 @@ internal sealed class SettingsWindow : Window
                 Grid.SetColumn(button, move < 0 ? 3 : 4); row.Children.Add(button);
             }
             panel.Children.Add(row);
+            if (ProviderSetup.Requirement(pref.Id) is { } requirement)
+            {
+                // Shown while the indicator is on: the data appears only after the person sets up that agent in the terminal.
+                var note = Label(requirement, 11); note.Margin = new Thickness(30, 0, 0, 6); note.Opacity = .8;
+                note.Visibility = pref.Enabled ? Visibility.Visible : Visibility.Collapsed;
+                enabled.Checked += (_, _) => note.Visibility = Visibility.Visible;
+                enabled.Unchecked += (_, _) => note.Visibility = Visibility.Collapsed;
+                panel.Children.Add(note);
+            }
         }
         panel.Children.Add(Label("GPUs desconectadas mantêm nome e ordem salvos. Elas voltam à barra quando forem detectadas novamente."));
         panel.Children.Add(Label("Inicialização automática pelo menu da bandeja (Iniciar com o Windows); sem elevação. Sensores inacessíveis e cotas ausentes aparecem como indisponíveis."));
-        panel.Children.Add(Label("Claude exige o executável nativo claude.exe e uma sessão já autenticada; shims .cmd não são executados. Cursor, Grok, OpenCode Go, GLM e Antigravity não têm uma fonte segura validada no Windows."));
+        panel.Children.Add(Label("Claude exige o executável nativo claude.exe e uma sessão já autenticada; shims .cmd não são executados. Cursor, Grok, OpenCode Go e GLM não têm uma fonte segura validada no Windows."));
         settingsScroll = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         settingsScroll.Loaded += (_, _) => settingsScroll.ScrollToVerticalOffset(offset);
         root.Children.Add(settingsScroll);

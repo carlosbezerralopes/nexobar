@@ -126,11 +126,11 @@ using (var server = new DisplayBridgeServer(() => Volatile.Read(ref current), ke
     Check(got is { ShowQuotaReset:true, WidgetOptions.RowGap:0 }, "pipe reset true and negative gap normalized");
 }
 var inherited = WidgetInstanceSettings.Parse(null);
-Check(inherited.WidthOverride is null && !inherited.ShowNames && inherited.EffectiveWidth(402) == 402,
-    "instance defaults inherit real snapshot width 402 and hide names");
+Check(inherited.WidthOverride is null && inherited.ShowNames && inherited.EffectiveWidth(402) == 402 && WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":240,"showNames":false}""").ShowNames == false,
+    "instance defaults inherit real snapshot width 402 and show names; an explicit false is kept");
 var firstInstance = WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":240,"showNames":true,"future":{"keep":42}}""");
 var secondInstance = WidgetInstanceSettings.Parse(null);
-Check(firstInstance.EffectiveWidth(402) == 240 && firstInstance.ShowNames && secondInstance.EffectiveWidth(402) == 402 && !secondInstance.ShowNames,
+Check(firstInstance.EffectiveWidth(402) == 240 && firstInstance.ShowNames && secondInstance.EffectiveWidth(402) == 402 && secondInstance.ShowNames && !firstInstance.With(null, false).ShowNames,
     "plugin instances have independent overrides and names");
 var edited = firstInstance.With(550, false);
 using (var json = JsonDocument.Parse(edited.ToJson()))
@@ -139,11 +139,11 @@ using (var json = JsonDocument.Parse(edited.ToJson()))
 Check(WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":1}""").EffectiveWidth(402) == 120 &&
     WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":999}""").EffectiveWidth(402) == 600, "instance width clamps 120 to 600");
 Check(WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":"bad","showNames":{}}""").EffectiveWidth(402) == 402 &&
-    !WidgetInstanceSettings.Parse("{broken").ShowNames, "malformed instance settings fall back to inherited safe values");
+    WidgetInstanceSettings.Parse("{broken").ShowNames, "malformed instance settings fall back to inherited safe values");
 foreach (string schema in new[] { "2", "\"1\"", "null", "-1", "1.5", "{}" })
 {
     var futureSettings = WidgetInstanceSettings.Parse("{\"schemaVersion\":" + schema + ",\"widthOverride\":240,\"showNames\":true}");
-    Check(futureSettings.EffectiveWidth(402) == 402 && !futureSettings.ShowNames, "unknown or invalid settings schema inherits safely " + schema);
+    Check(futureSettings.EffectiveWidth(402) == 402 && futureSettings.ShowNames, "unknown or invalid settings schema inherits safely " + schema);
 }
 Check(WidgetInstanceSettings.Parse("""{"schemaVersion":1,"schemaVersion":2,"widthOverride":240}""").EffectiveWidth(402) == 402,
     "duplicate settings keys fall back safely");

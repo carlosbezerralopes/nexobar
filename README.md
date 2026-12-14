@@ -70,7 +70,7 @@ Os indicadores de IA são opcionais. Configure os clientes necessários fora do 
 | Codex | RPC de limites pelo `codex app-server`. | Consulta nativa Windows retornou uma janela; depende da CLI e sessão existentes. |
 | Kiro | No Mac, `_kiro/account/getUsage` pelo ACP do engine v3 (`kiro-cli acp`), com o `/usage` não interativo do v2 como fallback; no Windows, a mesma consulta ACP, com o mesmo fallback. | ACP ainda sem validação nativa no Windows; depende de versão/formato compatíveis. |
 | GitHub Copilot | Consulta pela sessão existente de `gh api`. | Cliente ausente no ambiente Windows validado; consulta pendente. |
-| Antigravity | `/usage` pela CLI no macOS. | Sem interface validada no Windows neste ciclo. |
+| Antigravity | `agy --print /usage` pela CLI. | Mesma consulta no Windows desde a 0.7.2. |
 | Cursor, Grok, OpenCode Go e GLM | Sem interface de sessão permitida validada neste modo. | Cotas indisponíveis. |
 
 Implementação não garante que uma conta ou versão específica do cliente exponha cotas. Os limites conhecidos estão na [política de sessão existente](docs/SESSION-ONLY.md) e na [matriz de paridade](docs/AI-PARITY.md).

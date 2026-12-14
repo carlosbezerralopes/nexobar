@@ -34,7 +34,8 @@ Logs e recibos locais registram builds, instalações 0.4/0.5 e verificações d
 | Plugin WidBar | 1–8 itens, customRows/preset 2+3, vetores Mac, largura global 120–600 e override por instância; WinUI/XAML/MSIX 0.5 assinado/verificado/instalado | Host 0.5 em execução e opções 2+3 revisadas; taskbar real, rotação/hover/cliques, DPI e ACL entre usuários pendentes |
 | Instalador | EXE de arquivo único/autocontido, 81 checks; payload íntegro/confiável e candidato assinado/verificado; autostart opt-in | UI/preservação de opções e bloqueio com app aberto verificados; instalação física, UAC/Store e autostart aplicado pendentes |
 | Atividade passiva de IA | Estado “não informada pela fonte” | Não implementada como observação de tarefas neste ciclo |
-| Antigravity / demais | Indisponível até interface segura validada no Windows | Sem paridade runtime para esses provedores |
+| Antigravity | `agy --print /usage` na 0.7.2 (leitura real nesta máquina: 1 limite semanal) | Parser com fixture |
+| Demais | Indisponível até interface segura validada no Windows | Sem paridade runtime para esses provedores |
 
 Os testes executados no core são um programa de fixtures sem pacotes de teste, chamado pelo build. Resultado e contagem finais ficam no log da entrega; nenhum teste executa autenticação, Keychain, Credential Manager ou processos de provedores. Não se declara paridade de 100% com macOS ou Codenotch.
 

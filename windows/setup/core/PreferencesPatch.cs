@@ -30,8 +30,8 @@ public static class PreferencesPatch
     static JsonObject Fresh()
     {
         var indicators = new JsonArray();
-        foreach (var (id, label) in new[] { ("cpu", "CPU"), ("memory", "Memória"), ("claude", "Claude"), ("codex", "Codex"), ("kiro", "Kiro"), ("copilot", "Copilot"), ("antigravity", "Antigravity"), ("cursor", "Cursor"), ("grok", "Grok"), ("opencode", "OpenCode Go"), ("glm", "GLM") })
-            indicators.Add(new JsonObject { ["Id"] = id, ["Label"] = label, ["Enabled"] = id is "cpu" or "memory", ["ShowTemperature"] = true });
+        foreach (var (id, label) in new[] { ("cpu", "CPU"), ("memory", "RAM"), ("claude", "Claude"), ("codex", "Codex"), ("kiro", "Kiro"), ("copilot", "Copilot"), ("antigravity", "Antigravity"), ("cursor", "Cursor"), ("grok", "Grok"), ("opencode", "OpenCode Go"), ("glm", "GLM") })
+            indicators.Add(new JsonObject { ["Id"] = id, ["Label"] = label, ["Enabled"] = id is "cpu" or "memory" or "claude" or "codex" or "kiro" or "antigravity", ["ShowTemperature"] = true });
         return new() { ["SchemaVersion"] = 1, ["Indicators"] = indicators,
             ["Displays"] = new JsonObject { ["BarEnabled"] = true, ["TrayEnabled"] = false, ["WidgetEnabled"] = false } };
     }

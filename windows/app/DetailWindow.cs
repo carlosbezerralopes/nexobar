@@ -47,7 +47,9 @@ internal sealed class DetailWindow : Window
         else
         {
             panel.Children.Add(Text(Presentation.Percent(reading.Percent) + " em uso", 24, true));
-            if (reading.UsedBytes is not null || reading.TotalBytes is not null)
+            if (reading.Id.StartsWith("gpu:", StringComparison.Ordinal))
+                foreach (string line in Presentation.GpuMemoryLines(reading)) panel.Children.Add(Text(line, 14));
+            else if (reading.UsedBytes is not null || reading.TotalBytes is not null)
                 panel.Children.Add(Text(Presentation.Bytes(reading.UsedBytes) + " em uso / " + Presentation.Bytes(reading.TotalBytes) + " total", 14));
             if (reading.Id != "memory") panel.Children.Add(Text(reading.Temperature is { } t ? $"Temperatura: {t:0.#} °C" : "Temperatura indisponível"));
             var samples = getHistory();

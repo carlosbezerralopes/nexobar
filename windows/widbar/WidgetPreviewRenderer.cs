@@ -113,7 +113,7 @@ internal sealed class WidgetPreviewRenderer
         (index == 0 && instance.ShowNames && !separateName ? item.Label + Presentation.Separator : "") + line;
     private static IReadOnlyList<string> Lines(DisplayIndicator item, WidgetInstanceSettings instance, DisplaySnapshot options, DateTimeOffset now)
     {
-        if (item.Reading.Unavailable is not null) return ["indisponível"];
+        if (item.Reading.Unavailable is not null) return [ProviderSetup.UnavailableText(item.Id)];
         return item.Reading.Windows is not null ? instance.PreviewQuotaLines(item.Reading, now,
             options.DetailedCountdown, options.StackedQuotas, options.ShowQuotaReset) :
             Presentation.MetricLines(item.Reading, new(item.Id, item.Label, true, item.ShowTemperature, item.ShowFreeSpace, item.ShowRates),

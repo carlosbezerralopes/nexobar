@@ -11,15 +11,19 @@ public sealed class DisplayOptions
     public double BarOpacity { get; set; } = .75;
     public bool TrayEnabled { get; set; }
     public bool WidgetEnabled { get; set; }
-    public int WidgetItemsPerPage { get; set; } = 2;
-    public string WidgetLayout { get; set; } = "horizontal";
+    public int WidgetItemsPerPage { get; set; } = 8;
+    public string WidgetLayout { get; set; } = "customRows";
     public int WidgetRotationSeconds { get; set; } = 5;
     public bool WidgetRotate { get; set; } = true;
-    public int WidgetWidth { get; set; } = 320;
+    public int WidgetWidth { get; set; } = 600;
     public int WidgetRowGap { get; set; } = 4;
     public string WidgetAlignment { get; set; } = "left";
     public bool WidgetPauseOnHover { get; set; } = true;
-    public List<WidgetPlacement> WidgetPlacements { get; set; } = [];
+    // Default layout by indicator type, never by device id: row 1 CPU · GPU · RAM · SSD, row 2 Claude · Antigravity · Kiro · Codex.
+    // GPUs and disks are placed when discovered (see EnsurePlacements); until then only the types below exist.
+    public List<WidgetPlacement> WidgetPlacements { get; set; } = DefaultPlacements();
+    public static List<WidgetPlacement> DefaultPlacements() => [new("cpu", 0, 0), new("memory", 0, 1),
+        new("claude", 1, 0), new("antigravity", 1, 1), new("kiro", 1, 2), new("codex", 1, 3)];
     public void Normalize()
     {
         BarOpacity = double.IsFinite(BarOpacity) ? Math.Clamp(BarOpacity, .1, 1) : .75;
@@ -47,9 +51,9 @@ public sealed class DisplayOptions
         foreach (string id in ids)
         {
             if (WidgetPlacements.Any(x => x.Id == id)) continue;
-            // New devices join the hardware row before RAM; anything else goes to the end of the first row.
+            // GPUs join the hardware row before RAM, disks and anything else go to the end of the first row goes to the end of the first row.
             var memory = WidgetPlacements.FirstOrDefault(x => x.Id == "memory" && x.Row == 0);
-            if (Preferences.IsDevice(id) && memory is not null)
+            if (id.StartsWith("gpu:", StringComparison.Ordinal) && memory is not null)
             {
                 WidgetPlacements = WidgetPlacements.Select(x => x.Row == 0 && x.Order >= memory.Order ? x with { Order = x.Order + 1 } : x).ToList();
                 WidgetPlacements.Add(new(id, 0, memory.Order));

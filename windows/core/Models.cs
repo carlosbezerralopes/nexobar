@@ -18,7 +18,7 @@ public sealed record Reading(string Id, string Name, DateTimeOffset CapturedAt, 
     double? Temperature = null, ulong? UsedBytes = null, ulong? TotalBytes = null,
     IReadOnlyList<QuotaWindow>? Windows = null, string Source = "", string? Unavailable = null,
     string Activity = "Atividade não informada pela fonte", GpuVendor Vendor = GpuVendor.Unknown, string? Plan = null,
-    double? ReadRate = null, double? WriteRate = null, string? HardwareName = null);
+    double? ReadRate = null, double? WriteRate = null, string? HardwareName = null, ulong? SharedUsedBytes = null);
 public sealed record IndicatorPreference(string Id, string Label, bool Enabled = true, bool ShowTemperature = true, bool ShowFreeSpace = true, bool ShowRates = false);
 public sealed class Preferences
 {
@@ -28,15 +28,15 @@ public sealed class Preferences
     public string? CodexWorkingDirectory { get; set; }
     public DisplayOptions Displays { get; set; } = new();
     public bool MemoryNominal { get; set; } = true;
-    public bool StackedQuotas { get; set; }
-    public bool DetailedCountdown { get; set; }
+    public bool StackedQuotas { get; set; } = true;
+    public bool DetailedCountdown { get; set; } = true;
     public bool ShowQuotaReset { get; set; } = true;
-    public bool ResetAlerts { get; set; }
+    public bool ResetAlerts { get; set; } = true;
     public List<IndicatorPreference> Indicators { get; set; } = Defaults();
     public static readonly string[] Providers = ["claude", "codex", "kiro", "copilot", "antigravity", "cursor", "grok", "opencode", "glm"];
     public static List<IndicatorPreference> Defaults() => [new("cpu", "CPU"), new("memory", "RAM"),
-        new("claude", "Claude"), new("codex", "Codex"), new("kiro", "Kiro"), new("copilot", "Copilot"),
-        new("antigravity", "Antigravity", false), new("cursor", "Cursor", false), new("grok", "Grok", false),
+        new("claude", "Claude"), new("codex", "Codex"), new("kiro", "Kiro"), new("copilot", "Copilot", false),
+        new("antigravity", "Antigravity"), new("cursor", "Cursor", false), new("grok", "Grok", false),
         new("opencode", "OpenCode Go", false), new("glm", "GLM", false)];
     // Missing GPUs stay in preferences, so rediscovery never loses label/order/visibility.
     // GPUs and disks are discovered devices: shown only while present in the latest reading.
@@ -155,6 +155,15 @@ public static class Presentation
             value += $"{Separator}{vramUsed / 1073741824d:0.#}/{vramTotal / 1073741824d:0} GB";
         return value;
     }
+    // GPU detail: dedicated and shared memory apart, as Task Manager shows them. The strip and the widget keep only the dedicated figure.
+    public static IReadOnlyList<string> GpuMemoryLines(Reading r)
+    {
+        List<string> lines = [];
+        if (r.UsedBytes is not null || r.TotalBytes is not null) lines.Add("Dedicada: " + Bytes1(r.UsedBytes) + " / " + Bytes1(r.TotalBytes) + " GB");
+        if (r.SharedUsedBytes is { } shared) lines.Add("Compartilhada: " + Bytes1(shared) + " GB em uso");
+        return lines;
+    }
+    private static string Bytes1(ulong? value) => value is { } v ? (v / 1073741824d).ToString("0.0", CultureInfo.CurrentCulture) : "—";
     public static IReadOnlyList<string> MetricLines(Reading r, IndicatorPreference pref, Preferences p) => [Metric(r, pref, p)];
     // One shared unit keeps the pair short: "L 1,2 E 0,4 MB/s".
     public static string Rates(double read, double write)

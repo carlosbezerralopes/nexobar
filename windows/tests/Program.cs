@@ -21,7 +21,7 @@ Check(dual.Windows is { Count: 2 } && dual.Windows[0].Id == "session", "Claude s
 Check(Presentation.QuotaLines(dual, prefs, now).Count == 2, "two real windows stacked");
 prefs.StackedQuotas = false;
 Check(Presentation.QuotaLines(dual, prefs, now).Count == 1 && Presentation.QuotaLines(dual, prefs, now)[0].Contains('|'), "two windows horizontal default");
-Check(!new Preferences().StackedQuotas && !new Preferences().DetailedCountdown && new Preferences().MemoryNominal && !new Preferences().ResetAlerts, "presentation defaults");
+Check(new Preferences().StackedQuotas && new Preferences().DetailedCountdown && new Preferences().MemoryNominal && new Preferences().ResetAlerts, "presentation defaults");
 Reject(() => QuotaParsers.Claude(Claude("2026-10-23T11:30:00Z", weekly), now), "Claude age exactly 30m refused");
 Reject(() => QuotaParsers.Claude(Claude("2026-10-23T11:29:00Z", weekly), now), "Claude stale refused");
 Reject(() => QuotaParsers.Claude(Claude("2026-10-23T12:00:01Z", weekly), now), "Claude future refused");
@@ -62,6 +62,26 @@ var kiro = QuotaParsers.Kiro("Credits\n████░░ 22% (11 of 50 covered)
 Check(kiro.Percent == 22 && kiro.Windows is { Count: 2 } && kiro.Windows[0].Limit == 50, "Kiro own usage and bonus preserved");
 Check(QuotaParsers.Kiro("░░ 0% resets on 1/2", now).Windows![0].ResetsAt?.Year == 2027, "Kiro next-year reset MM/DD");
 Reject(() => QuotaParsers.Kiro("login required ███ 20%", now), "Kiro auth failure rejected");
+var agy = QuotaParsers.Antigravity("Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-19T17:13:10Z\n", now);
+Check(agy.Id == "antigravity" && agy.Windows is [{ Label: "Semana", UsedPercent: 100 }] && agy.Windows[0].ResetsAt == new DateTimeOffset(2026, 12, 19, 17, 13, 10, TimeSpan.Zero) && agy.Percent == 100, "Antigravity agy output: remaining becomes used, weekly window with reset");
+var agyTwo = QuotaParsers.Antigravity("Quota:\n\u001b[0mGemini Models\tFive Hour Limit Remaining\t75.5%\t2026-12-14T20:00:00Z\nGemini Models\tWeekly Limit Remaining\t40%\t2026-12-19T17:00:00Z\n", now);
+Check(agyTwo.Windows!.Count == 2 && agyTwo.Windows[0].Label == "5h" && Math.Abs(agyTwo.Windows[0].UsedPercent!.Value - 24.5) < 1e-9 && agyTwo.Windows[1].UsedPercent == 60, "Antigravity two windows, optional Quota header and ANSI ignored");
+Reject(() => QuotaParsers.Antigravity("nothing useful", now), "Antigravity unrecognised output rejected");
+Reject(() => QuotaParsers.Antigravity("Please log in", now), "Antigravity login prompt rejected");
+Check(ProviderSetup.HasWindowsReader("antigravity") && !ProviderSetup.HasWindowsReader("cursor") && ProviderSetup.Requirement("claude")!.Contains("pasta") && ProviderSetup.Requirement("antigravity")!.Contains("agy") &&
+    ProviderSetup.Requirement("copilot")!.Contains("gh auth login") && ProviderSetup.Requirement("cpu") is null && Preferences.Providers.All(id => ProviderSetup.Requirement(id) is not null), "every AI indicator explains what to set up in the terminal");
+Check(ProviderSetup.UnavailableText("claude") == "indisponível · login na CLI" && ProviderSetup.UnavailableText("cursor") == "sem leitura no Windows" && ProviderSetup.UnavailableText("cpu") == "indisponível", "widget unavailable text points at the CLI login");
+// Factory defaults (the owner's layout, by indicator type, never by device id).
+var factory = new Preferences(); var factoryDisplays = factory.Displays;
+Check(factoryDisplays.WidgetLayout == "customRows" && factoryDisplays.WidgetWidth == 600 && factoryDisplays.WidgetItemsPerPage == 8 && factoryDisplays.WidgetRowGap == 4 && factoryDisplays.WidgetAlignment == "left" &&
+    factoryDisplays.WidgetRotate && factoryDisplays.WidgetRotationSeconds == 5 && factoryDisplays.WidgetPauseOnHover && factory.StackedQuotas && factory.DetailedCountdown && factory.ShowQuotaReset && factory.ResetAlerts && factory.MemoryNominal, "factory widget defaults");
+Check(factory.Indicators.Where(p => p.Enabled).Select(p => p.Id).SequenceEqual(["cpu", "memory", "claude", "codex", "kiro", "antigravity"]) && factory.Indicators.First(p => p.Id == "memory").Label == "RAM", "factory enabled indicators");
+var factoryIds = new List<string> { "cpu", "memory", "claude", "antigravity", "kiro", "codex" };
+factoryDisplays.EnsurePlacements(["gpu:/gpu-nvidia/0", "disk:0"]);
+var factoryCells = WidgetPaging.LayoutPage(["cpu", "gpu:/gpu-nvidia/0", "memory", "disk:0", "claude", "antigravity", "kiro", "codex"], x => x, 0, factoryDisplays.WidgetItemsPerPage, factoryDisplays.WidgetLayout, factoryDisplays.WidgetPlacements);
+Check(string.Join(",", factoryCells.Where(c => c.Row == 0).OrderBy(c => c.Column).Select(c => c.Item)) == "cpu,gpu:/gpu-nvidia/0,memory,disk:0" &&
+    string.Join(",", factoryCells.Where(c => c.Row == 1).OrderBy(c => c.Column).Select(c => c.Item)) == "claude,antigravity,kiro,codex", "factory layout: CPU GPU RAM SSD above Claude Antigravity Kiro Codex");
+Check(!DisplayOptions.DefaultPlacements().Any(x => Preferences.IsDevice(x.Id)), "factory placements carry no machine-specific device id");
 var sensorNow = DateTimeOffset.UtcNow;
 var sensorJson = SensorProtocol.Serialize(new(1, sensorNow, 71.5, [new(0, "ADATA SM2P41D3", 44), new(1, "\u0007HD", 900)]));
 var sensorSnapshot = SensorProtocol.Parse(sensorJson, sensorNow);
@@ -85,6 +105,9 @@ var cd = DiskReadings.Build([new(0, 214748364800, 97331703808), new(0, 178439008
 Check(cd.Count == 1 && cd[0].TotalBytes == 1999138451456 && cd[0].UsedBytes == 214748364800 - 97331703808 + 1784390086656 - 1784147296256 &&
     Presentation.Metric(cd[0], new("disk:0", "SSD"), new()).EndsWith(" TB livre") && !Presentation.Metric(cd[0], new("disk:0", "SSD"), new()).Contains(" GB livre"), "C: and D: on one physical disk are summed into one free-space figure");
 var gpuVram = new Reading("gpu:fixture", "GPU", sensorNow, 42, 65, UsedBytes: 1772093440UL, TotalBytes: 25655508992UL);
+var gpuLines = Presentation.GpuMemoryLines(gpuVram with { SharedUsedBytes = 132UL << 20 }); var decimalSep = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
+Check(gpuLines.Count == 2 && gpuLines[0] == "Dedicada: 1" + decimalSep + "7 / 23" + decimalSep + "9 GB" && gpuLines[1] == "Compartilhada: 0" + decimalSep + "1 GB em uso" && Presentation.GpuMemoryLines(gpuVram).Count == 1 &&
+    Presentation.Metric(gpuVram with { SharedUsedBytes = 132UL << 20 }, new("gpu:fixture", "GPU"), new()) == Presentation.Metric(gpuVram, new("gpu:fixture", "GPU"), new()), "GPU detail separates dedicated and shared memory; the strip text keeps only the dedicated figure");
 var vramSep = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
 Check(Presentation.Metric(gpuVram, new("gpu:fixture", "GPU"), new()) == "42%\u2009·\u200965°C\u2009·\u20091" + vramSep + "7/24 GB", "GPU shows VRAM used/total in GB like Memória");
 Check(Presentation.Metric(gpuVram with { UsedBytes = null }, new("gpu:fixture", "GPU"), new()) == "42%\u2009·\u200965°C" &&
@@ -95,9 +118,11 @@ discovered.Discover([new("gpu:/gpu-intel-integrated/1", "Intel(R) Graphics", sen
 Check(discovered.Indicators.Take(5).Select(p => p.Label).SequenceEqual(["CPU", "GPU integrada", "GPU", "SSD", "RAM"]) && !discovered.Indicators.First(p => p.Label == "GPU integrada").Enabled && discovered.Indicators.First(p => p.Label == "GPU").Enabled, "short default names in CPU · GPU · SSD · RAM order; integrated GPU off beside a discrete one");
 var placementsDefault = new DisplayOptions(); placementsDefault.UseHardwareAgentsPreset(["gpu:/gpu-nvidia/0", "disk:0"]);
 Check(placementsDefault.WidgetPlacements.Where(p => p.Row == 0).OrderBy(p => p.Order).Select(p => p.Id).SequenceEqual(["cpu", "gpu:/gpu-nvidia/0", "disk:0", "memory"]) &&
-    placementsDefault.WidgetPlacements.Where(p => p.Row == 1).OrderBy(p => p.Order).Select(p => p.Id).SequenceEqual(["claude", "codex", "kiro"]), "preset rows CPU · GPU · SSD · RAM and Claude · Codex · Kiro");
+    placementsDefault.WidgetPlacements.Where(p => p.Row == 1).OrderBy(p => p.Order).Select(p => p.Id).Take(3).SequenceEqual(["claude", "codex", "kiro"]), "preset rows CPU · GPU · SSD · RAM and Claude · Codex · Kiro");
 placementsDefault.EnsurePlacements(["disk:1"]);
-Check(placementsDefault.WidgetPlacements.Where(p => p.Row == 0).OrderBy(p => p.Order).Select(p => p.Id).SequenceEqual(["cpu", "gpu:/gpu-nvidia/0", "disk:0", "disk:1", "memory"]), "new device joins before RAM");
+Check(placementsDefault.WidgetPlacements.Where(p => p.Row == 0).OrderBy(p => p.Order).Select(p => p.Id).SequenceEqual(["cpu", "gpu:/gpu-nvidia/0", "disk:0", "memory", "disk:1"]), "new disk joins the end of the hardware row");
+placementsDefault.EnsurePlacements(["gpu:/gpu-nvidia/1"]);
+Check(placementsDefault.WidgetPlacements.Where(p => p.Row == 0).OrderBy(p => p.Order).Select(p => p.Id).SequenceEqual(["cpu", "gpu:/gpu-nvidia/0", "disk:0", "gpu:/gpu-nvidia/1", "memory", "disk:1"]), "new GPU joins before RAM");
 Check(new DisplayOptions().WidgetAlignment == "left" && WidgetPaging.NormalizeAlignment("right") == "right" && WidgetPaging.NormalizeAlignment("diagonal") == "left", "widget alignment defaults to left");
 var twoDisks = DiskReadings.Build([new(0, 100, 10), new(2, 100, 90)], new Dictionary<int, bool?> { [2] = false }, null, sensorNow);
 Check(twoDisks.Select(d => d.Name).SequenceEqual(["Disco 0", "HD 2"]) && twoDisks.All(d => d.Temperature is null), "disks without service have usage and no invented temperature");
@@ -379,13 +404,13 @@ Check(WidgetPaging.NormalizePlacements(Enumerable.Range(0, 150).Select(i => new 
 Check(WidgetPaging.NormalizePlacements([new("b", 0, 0), new("a", 0, 0)]).Select(x => x.Id).SequenceEqual(new[] { "a", "b" }),
     "placement ties use ordinal ID");
 custom.MoveWidget("codex", -1, customIds);
-Check(custom.WidgetPlacements.Where(x => x.Row == 1).Select(x => x.Id).SequenceEqual(new[] { "codex", "claude", "kiro" }),
+Check(custom.WidgetPlacements.Where(x => x.Row == 1).Select(x => x.Id).Take(3).SequenceEqual(new[] { "codex", "claude", "kiro" }),
     "custom arrow moves within row");
 custom.MoveWidget("codex", -1, customIds);
 Check(custom.WidgetPlacements.First(x => x.Row == 1).Id == "codex", "custom row boundary does not wrap");
 custom.ChangeWidgetRow("cpu", customIds);
-Check(custom.WidgetPlacements.Single(x => x.Id == "cpu") is { Row: 1, Order: 3 }, "custom change row appends and keeps ID");
-custom.WidgetPlacements.Add(new("gpu:physical-1", 1, 4)); custom.Normalize();
+Check(custom.WidgetPlacements.Single(x => x.Id == "cpu") is { Row: 1, Order: 4 }, "custom change row appends and keeps ID");
+custom.WidgetPlacements.Add(new("gpu:physical-1", 1, 5)); custom.Normalize();
 var hiddenPositions = custom.WidgetPlacements.ToArray();
 var disconnected = WidgetPaging.LayoutPage(customIds, x => x, 0, 8, "customRows", custom.WidgetPlacements);
 var reconnected = WidgetPaging.LayoutPage(customIds.Append("gpu:physical-1").ToArray(), x => x, 0, 8, "customRows", custom.WidgetPlacements);
@@ -393,7 +418,7 @@ Check(disconnected.Count == 5 && reconnected.Single(x => x.Item == "gpu:physical
     custom.WidgetPlacements.SequenceEqual(hiddenPositions), "GPU disappearance and return preserve placement identity");
 var appended = WidgetPaging.LayoutPage(new[] { "fresh", "kiro", "cpu", "unknown" }, x => x, 0, 8, "customRows", [new("cpu", 0, 0), new("kiro", 1, 0)]);
 Check(appended.Select(x => x.Item).SequenceEqual(new[] { "cpu", "fresh", "unknown", "kiro" }), "missing placements append row zero in snapshot order");
-var migratedLayout = new DisplayOptions { WidgetLayout = "twoRows", WidgetItemsPerPage = 4, WidgetWidth = 402 };
+var migratedLayout = new DisplayOptions { WidgetLayout = "twoRows", WidgetItemsPerPage = 4, WidgetWidth = 402, WidgetPlacements = [] };
 migratedLayout.UseCustomLayout(customIds);
 Check(migratedLayout.WidgetPlacements.Single(x => x.Id == "cpu").Row == 0 && migratedLayout.WidgetPlacements.Single(x => x.Id == "memory").Row == 1 &&
     migratedLayout.WidgetPlacements.Single(x => x.Id == "codex").Row == 1 && migratedLayout.WidgetWidth == 402, "first custom selection converts legacy column-first layout");

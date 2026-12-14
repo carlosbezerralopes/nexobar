@@ -11,7 +11,7 @@ internal sealed class WidgetSettingsView : UserControl
     internal WidgetSettingsView(IWidgetSettingsContext context, WidgetInstanceSettings settings,
         Func<DisplaySnapshot?> readOptions, Func<string> readMeasurement, Func<Action, Action> subscribe)
     {
-        int InheritedWidth() => readOptions()?.WidgetOptions.Width ?? 320;
+        int InheritedWidth() => readOptions()?.WidgetOptions.Width ?? 600;
         var panel = new StackPanel { Margin = new Thickness(20), Spacing = 12 };
         panel.Children.Add(new TextBlock { Text = "Opções desta instância", FontSize = 20 });
         panel.Children.Add(new TextBlock { Text = "Organize livremente as duas linhas de componentes em NexoBar → Personalizar barra → WidBar. 2+3 é um preset; o limite é de oito indicadores no total por página. Cotas empilhadas são linhas internas de cada indicador.", TextWrapping = TextWrapping.Wrap });

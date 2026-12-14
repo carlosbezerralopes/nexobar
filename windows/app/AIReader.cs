@@ -18,6 +18,7 @@ internal sealed class AIReader(Preferences preferences) : IDisposable
                 "codex" => QuotaParsers.Codex(await command.Run("codex", ["app-server"], RpcExchange.Codex, cancellation, preferences.CodexWorkingDirectory), now),
                 "kiro" => await KiroQuery.Read(() => command.Run("kiro-cli", KiroQuery.AcpArguments, RpcExchange.KiroAcp(Version), cancellation),
                     () => command.Run("kiro-cli", KiroQuery.FallbackArguments, null, cancellation), now),
+                "antigravity" => QuotaParsers.Antigravity(await command.Run("agy", ["--print", "/usage"], null, cancellation), now),
                 "copilot" => QuotaParsers.Copilot(await command.Run("gh", ["api", "--hostname", "github.com", "copilot_internal/user"], null, cancellation), now),
                 _ => Unavailable(id, now, "Interface de sessão segura não validada no Windows")
             };

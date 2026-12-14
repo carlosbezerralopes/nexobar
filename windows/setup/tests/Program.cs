@@ -57,7 +57,8 @@ var first = await Run(fresh);
 Check(first.AppInstalled && first.Complete && File.Exists(first.Executable), "fresh transaction");
 Check(!Directory.Exists(Path.GetDirectoryName(env.StartupShortcut)), "autostart untouched zero writes");
 var prefs = JsonNode.Parse(File.ReadAllBytes(env.Preferences))!;
-Check(prefs["Indicators"]!.AsArray().Where(i => i!["Id"]!.GetValue<string>() is not ("cpu" or "memory")).All(i => !i!["Enabled"]!.GetValue<bool>()), "fresh all AI off");
+Check(prefs["Indicators"]!.AsArray().Where(i => i!["Id"]!.GetValue<string>() is not ("cpu" or "memory" or "claude" or "codex" or "kiro" or "antigravity")).All(i => !i!["Enabled"]!.GetValue<bool>()) &&
+    prefs["Indicators"]!.AsArray().Where(i => i!["Id"]!.GetValue<string>() is "claude" or "codex" or "kiro" or "antigravity").All(i => i!["Enabled"]!.GetValue<bool>()), "fresh install enables the factory indicator set");
 Check(prefs["Displays"]!["BarEnabled"]!.GetValue<bool>() && !prefs["Displays"]!["TrayEnabled"]!.GetValue<bool>() && !prefs["Displays"]!["WidgetEnabled"]!.GetValue<bool>(), "fresh hardware presentation defaults");
 Check(fresh.Plan().Kind == InstallKind.Reuse, "same version reuse");
 byte[] stateBefore = File.ReadAllBytes(env.StatePath), menuBefore = File.ReadAllBytes(env.StartMenuShortcut);

@@ -274,6 +274,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         if (item is null || item.Reading is null || item.Reading.Unavailable is not null)
         {
             detail.Children.Add(new TextBlock { Text = "Indisponível. Abra o NexoBar e habilite o modo WidBar. O indicador selecionado precisa estar habilitado.", TextWrapping = TextWrapping.Wrap });
+            if (item is not null && ProviderSetup.Requirement(item.Id) is { } requirement)
+                detail.Children.Add(new TextBlock { Text = requirement, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
             return;
         }
         var reading = item.Reading;
@@ -293,7 +295,9 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         else
         {
             foreach (string line in Presentation.MetricLines(reading, new(item.Id, item.Label, true, true), PresentationOptions())) detail.Children.Add(Text(line, 20));
-            if (reading.UsedBytes is not null || reading.TotalBytes is not null)
+            if (item.Id.StartsWith("gpu:", StringComparison.Ordinal))
+                foreach (string line in Presentation.GpuMemoryLines(reading)) detail.Children.Add(Text(line));
+            else if (reading.UsedBytes is not null || reading.TotalBytes is not null)
                 detail.Children.Add(Text(Presentation.Bytes(reading.UsedBytes) + " / " + Presentation.Bytes(reading.TotalBytes)));
         }
         detail.Children.Add(Text("Leitura: " + reading.CapturedAt.ToLocalTime().ToString("T"), 10));
