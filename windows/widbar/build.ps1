@@ -72,8 +72,10 @@ Get-ChildItem $env:NUGET_PACKAGES -Recurse -File | Where-Object { $_.Name -match
 $catalog = Join-Path $PSScriptRoot 'obj/widbar/plugin.json'
 if (!(Test-Path $catalog)) { throw 'SDK não gerou plugin.json.' }
 Copy-Item $catalog (Join-Path $stage 'Public/plugin.json')
-# Same executable, three catalog widgets: the host starts one process per plugin id and the plugin reads its group from the pipe name.
-foreach ($extra in @(@('PublicHardware','com.nexobar.hardware','NexoBar · Hardware','CPU, GPU, RAM, SSD e demais sensores do NexoBar.',450), @('PublicAi','com.nexobar.ai','NexoBar · IA','Claude, Codex, Kiro, Antigravity e demais cotas do NexoBar.',450))) {
+# Same executable, three catalog widgets (generic slots): the host starts one process per plugin id and the plugin reads its catalog item from the pipe name.
+# Ids and public folders never change; only the display names and descriptions do. The SDK catalog file (Public) carries the Slot 1 text too.
+$slots = @(@('Public','com.nexobar.indicators','NexoBar · Slot 1','Mostra o Slot 1 configurado no NexoBar (de fábrica: todos os indicadores).',600), @('PublicHardware','com.nexobar.hardware','NexoBar · Slot 2','Mostra o Slot 2 configurado no NexoBar (de fábrica: CPU, GPU, RAM, SSD e demais sensores).',450), @('PublicAi','com.nexobar.ai','NexoBar · Slot 3','Mostra o Slot 3 configurado no NexoBar (de fábrica: Claude, Codex, Kiro, Antigravity e demais cotas).',450))
+foreach ($extra in $slots) {
     $folder = Join-Path $stage $extra[0]
     New-Item -ItemType Directory -Force $folder | Out-Null
     $json = (Get-Content $catalog -Raw | ConvertFrom-Json)

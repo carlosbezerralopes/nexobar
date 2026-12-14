@@ -21,9 +21,10 @@ internal sealed class WidgetPreviewRenderer
         blocks.Clear(); rows.Clear(); LineCounts = [];
     }
     internal void Build(Grid root, IReadOnlyList<WidgetCell<DisplayIndicator>> cells, WidgetInstanceSettings instance,
-        DisplaySnapshot options, DateTimeOffset now, Action<string>? tapped = null, bool demonstration = false)
+        DisplaySnapshot options, DateTimeOffset now, Action<string>? tapped = null, bool demonstration = false, string? highlight = null)
     {
         Clear();
+        bool showNames = instance.ShowNamesFor(options.WidgetOptions.ShowNames);
         root.Children.Clear(); root.RowDefinitions.Clear(); root.ColumnDefinitions.Clear();
         RowGap = Math.Clamp(options.WidgetOptions.RowGap, 0, 12);
         List<IReadOnlyList<int>> counts = [];
@@ -44,8 +45,8 @@ internal sealed class WidgetPreviewRenderer
                 var values = new StackPanel { Orientation = Orientation.Vertical, Spacing = 0,
                     Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
                 // Stacked quotas: the name gets its own column, centered beside the session (top) and weekly (bottom) lines.
-                bool stacked = lines.Count > 1 && instance.ShowNames;
-                var texts = lines.Select((line, i) => new TextBlock { Text = Prefix(line, i, item, instance, stacked), FontSize = FontSize,
+                bool stacked = lines.Count > 1 && showNames;
+                var texts = lines.Select((line, i) => new TextBlock { Text = Prefix(line, i, item, showNames, stacked), FontSize = FontSize,
                     LineHeight = LineHeight, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
                     TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center }).ToArray();
                 foreach (var text in texts) values.Children.Add(text);
@@ -68,15 +69,34 @@ internal sealed class WidgetPreviewRenderer
         }
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         LineCounts = counts;
+        if (highlight is not null) AddHighlight(root, highlight);
+    }
+    // Overlay only: it adds no row or border to the preview, so the measured height is unchanged.
+    private static void AddHighlight(Grid root, string label)
+    {
+        Windows.UI.Color color;
+        try { color = new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Accent); }
+        catch (Exception) { color = Microsoft.UI.Colors.DodgerBlue; }
+        var brush = new SolidColorBrush(color);
+        int span = Math.Max(root.RowDefinitions.Count, 1);
+        var frame = new Border { BorderBrush = brush, BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(4), IsHitTestVisible = false };
+        var tag = new Border { Background = brush, Padding = new Thickness(4, 0, 4, 0), HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false,
+            Child = new TextBlock { Text = label, FontSize = 9, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), TextTrimming = TextTrimming.CharacterEllipsis } };
+        foreach (var element in new FrameworkElement[] { frame, tag })
+        {
+            Grid.SetRow(element, 0); Grid.SetRowSpan(element, span); Canvas.SetZIndex(element, 10); root.Children.Add(element);
+        }
     }
     internal void UpdateText(WidgetInstanceSettings instance, DisplaySnapshot options, DateTimeOffset now)
     {
+        bool showNames = instance.ShowNamesFor(options.WidgetOptions.ShowNames);
         foreach (var block in blocks)
         {
             var lines = Lines(block.Item, instance, options, now);
             for (int i = 0; i < block.Texts.Length && i < lines.Count; i++)
             {
-                string value = Prefix(lines[i], i, block.Item, instance, block.Name is not null);
+                string value = Prefix(lines[i], i, block.Item, showNames, block.Name is not null);
                 if (block.Texts[i].Text != value) block.Texts[i].Text = value;
             }
             if (block.Name is not null && block.Name.Text != block.Item.Label) block.Name.Text = block.Item.Label;
@@ -109,8 +129,8 @@ internal sealed class WidgetPreviewRenderer
         }
         return (rows.Count == 0 ? 0 : top, rows.Count == 0 ? 0 : bottom, compressed);
     }
-    private static string Prefix(string line, int index, DisplayIndicator item, WidgetInstanceSettings instance, bool separateName) =>
-        (index == 0 && instance.ShowNames && !separateName ? item.Label + Presentation.Separator : "") + line;
+    private static string Prefix(string line, int index, DisplayIndicator item, bool showNames, bool separateName) =>
+        (index == 0 && showNames && !separateName ? item.Label + Presentation.Separator : "") + line;
     private static IReadOnlyList<string> Lines(DisplayIndicator item, WidgetInstanceSettings instance, DisplaySnapshot options, DateTimeOffset now)
     {
         if (item.Reading.Unavailable is not null) return [ProviderSetup.UnavailableText(item.Id)];

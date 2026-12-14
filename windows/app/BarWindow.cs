@@ -22,8 +22,9 @@ internal sealed class BarWindow : Window, IDisposable
     private readonly DispatcherTimer refresh;
     private readonly System.Windows.Forms.NotifyIcon tray;
     private readonly IndicatorTray indicatorTray;
-    private readonly DisplayBridgeServer displayBridge;
-    private DisplaySnapshot displaySnapshot;
+    // One read-only channel per slot plus the legacy one; the workers only read the immutable frame set published by UpdateDisplays.
+    private readonly Dictionary<string, DisplayBridgeServer> displayBridges = [];
+    private SlotFrameSet displayFrames;
     private readonly ResetWatcher resets = new();
     private readonly Dictionary<string, Reading> readings = [];
     private readonly HashSet<string> pending = [];
@@ -64,8 +65,11 @@ internal sealed class BarWindow : Window, IDisposable
         tray.ContextMenuStrip = trayMenu;
         tray.MouseClick += (_, e) => { if (e.Button == System.Windows.Forms.MouseButtons.Left) Dispatcher.Invoke(OpenSettings); };
         indicatorTray = new IndicatorTray(OpenDetail, OpenSettings, Reread, Quit);
-        displaySnapshot = Snapshot();
-        displayBridge = new DisplayBridgeServer(() => Volatile.Read(ref displaySnapshot), isolated ? Path.GetFullPath(directory) : null);
+        displayFrames = Frames();
+        string? isolation = isolated ? Path.GetFullPath(directory) : null;
+        displayBridges[""] = new DisplayBridgeServer(() => Volatile.Read(ref displayFrames).Legacy, isolation);
+        foreach (string slotId in WidgetSlotOps.Ids)
+            displayBridges[slotId] = new DisplayBridgeServer(() => Volatile.Read(ref displayFrames).For(slotId), isolation, slotId);
         refresh = new DispatcherTimer(TimeSpan.FromSeconds(3), DispatcherPriority.Background, (_, _) => Tick(), Dispatcher);
         refresh.Start();
     }
@@ -270,7 +274,7 @@ internal sealed class BarWindow : Window, IDisposable
             }
             Tick();
             return saveError;
-        }, () => displayBridge.HasClient, id => readings.TryGetValue(id, out var r) && r.HardwareName is { Length: > 0 } hardware ? hardware : id == "memory" ? "Memória" : null);
+        }, () => displayBridges.Values.Any(b => b.HasClient), id => readings.TryGetValue(id, out var r) && r.HardwareName is { Length: > 0 } hardware ? hardware : id == "memory" ? "Memória" : null, SlotLastRead, UpdateDisplays);
         settings.Show();
     }
     private void OpenDetail(string id)
@@ -300,23 +304,26 @@ internal sealed class BarWindow : Window, IDisposable
         var values = preferences.Indicators.Where(p => !Preferences.IsDevice(p.Id) || readings.ContainsKey(p.Id))
             .Select(p => Current(p.Id)).ToArray();
         indicatorTray.Update(preferences, values);
-        Volatile.Write(ref displaySnapshot, Snapshot());
+        Volatile.Write(ref displayFrames, Frames());
     }
-    private DisplaySnapshot Snapshot()
+    // Last time a widget read the slot's channel (null = none yet); feeds the "lido há N s" status of the options.
+    internal DateTimeOffset? SlotLastRead(string slotId)
     {
-        var options = preferences.Displays;
-        var indicators = options.WidgetEnabled ? preferences.Indicators.Where(p => p.Enabled &&
+        DateTimeOffset? own = displayBridges.TryGetValue(slotId, out var bridge) ? bridge.LastClientAt : null;
+        // A companion that predates slots reads the legacy channel, which carries Slot 1's identity: count it for slot "1".
+        DateTimeOffset? legacy = slotId == "1" && displayBridges.TryGetValue("", out var old) ? old.LastClientAt : null;
+        return own is { } a && legacy is { } b ? (a > b ? a : b) : own ?? legacy;
+    }
+    // Built on the UI thread: slots are mutable and edited there. Nothing leaves the app while the WidBar display is off.
+    private SlotFrameSet Frames()
+    {
+        var indicators = preferences.Displays.WidgetEnabled ? preferences.Indicators.Where(p => p.Enabled &&
             (!Preferences.IsDevice(p.Id) || readings.ContainsKey(p.Id))).Select(p =>
         {
             var reading = Current(p.Id);
-            return new DisplayIndicator(p.Id, Presentation.Name(p.Label, reading), reading with { Source = "", Activity = "Atividade não informada pela fonte",
-                Unavailable = reading.Unavailable is null ? null : "Fonte indisponível" }, p.ShowTemperature, p.ShowFreeSpace, p.ShowRates);
+            return SlotSnapshots.Indicator(p, reading, Presentation.Name(p.Label, reading));
         }).ToArray() : [];
-        return new DisplaySnapshot(1, DateTimeOffset.UtcNow, options.WidgetEnabled,
-            new DisplayWidgetOptions(options.WidgetItemsPerPage, options.WidgetLayout, options.WidgetRotationSeconds,
-                options.WidgetRotate, options.WidgetWidth, options.WidgetPauseOnHover,
-                WidgetPaging.NormalizePlacements(options.WidgetPlacements), options.WidgetRowGap, options.WidgetAlignment), Array.AsReadOnly(indicators),
-            preferences.MemoryNominal, preferences.StackedQuotas, preferences.DetailedCountdown, preferences.ShowQuotaReset, preferences.GpuMemory);
+        return SlotSnapshots.BuildAll(preferences, indicators, DateTimeOffset.UtcNow);
     }
     private void OnClosing(object? sender, CancelEventArgs e)
     {
@@ -338,7 +345,7 @@ internal sealed class BarWindow : Window, IDisposable
     public void Dispose()
     {
         if (disposed) return;
-        disposed = true; refresh.Stop(); lifetime.Cancel(); ai.Dispose(); docking?.Dispose(); displayBridge.Dispose(); indicatorTray.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
+        disposed = true; refresh.Stop(); lifetime.Cancel(); ai.Dispose(); docking?.Dispose(); foreach (var bridge in displayBridges.Values) bridge.Dispose(); indicatorTray.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
         // Sensor update owns the hardware lock; disposal runs off-dispatcher and cannot freeze shutdown.
         _ = Task.Run(hardware.Dispose);
         detail?.Close(); settings?.Close();

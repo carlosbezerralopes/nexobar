@@ -126,28 +126,28 @@ using (var server = new DisplayBridgeServer(() => Volatile.Read(ref current), ke
     Check(got is { ShowQuotaReset:true, WidgetOptions.RowGap:0 }, "pipe reset true and negative gap normalized");
 }
 var inherited = WidgetInstanceSettings.Parse(null);
-Check(inherited.WidthOverride is null && inherited.ShowNames && inherited.EffectiveWidth(402) == 402 && WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":240,"showNames":false}""").ShowNames == false,
+Check(inherited.WidthOverride is null && inherited.ShowNamesFor(null) && inherited.EffectiveWidth(402) == 402 && WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":240,"showNames":false}""").ShowNamesFor(null) == false,
     "instance defaults inherit real snapshot width 402 and show names; an explicit false is kept");
 var firstInstance = WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":240,"showNames":true,"future":{"keep":42}}""");
 var secondInstance = WidgetInstanceSettings.Parse(null);
-Check(firstInstance.EffectiveWidth(402) == 240 && firstInstance.ShowNames && secondInstance.EffectiveWidth(402) == 402 && secondInstance.ShowNames && !firstInstance.With(null, false).ShowNames,
+Check(firstInstance.EffectiveWidth(402) == 240 && firstInstance.ShowNamesFor(null) && secondInstance.EffectiveWidth(402) == 402 && secondInstance.ShowNamesFor(null) && !firstInstance.With(null, null, false).ShowNamesFor(null),
     "plugin instances have independent overrides and names");
-var edited = firstInstance.With(550, false);
+var edited = firstInstance.With(null, 550, false);
 using (var json = JsonDocument.Parse(edited.ToJson()))
     Check(json.RootElement.GetProperty("future").GetProperty("keep").GetInt32() == 42 &&
-        json.RootElement.GetProperty("schemaVersion").GetInt32() == 1, "instance settings preserve unknown fields when editing");
+        json.RootElement.GetProperty("schemaVersion").GetInt32() == 2, "instance settings preserve unknown fields when editing and write schema 2");
 Check(WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":1}""").EffectiveWidth(402) == 120 &&
     WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":999}""").EffectiveWidth(402) == 600, "instance width clamps 120 to 600");
 Check(WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":"bad","showNames":{}}""").EffectiveWidth(402) == 402 &&
-    WidgetInstanceSettings.Parse("{broken").ShowNames, "malformed instance settings fall back to inherited safe values");
-foreach (string schema in new[] { "2", "\"1\"", "null", "-1", "1.5", "{}" })
+    WidgetInstanceSettings.Parse("{broken").ShowNamesFor(null), "malformed instance settings fall back to inherited safe values");
+foreach (string schema in new[] { "3", "\"1\"", "null", "-1", "1.5", "{}" })
 {
     var futureSettings = WidgetInstanceSettings.Parse("{\"schemaVersion\":" + schema + ",\"widthOverride\":240,\"showNames\":true}");
-    Check(futureSettings.EffectiveWidth(402) == 402 && futureSettings.ShowNames, "unknown or invalid settings schema inherits safely " + schema);
+    Check(futureSettings.EffectiveWidth(402) == 402 && futureSettings.ShowNamesFor(null) && futureSettings.Slot == "auto", "unknown or invalid settings schema inherits safely " + schema);
 }
 Check(WidgetInstanceSettings.Parse("""{"schemaVersion":1,"schemaVersion":2,"widthOverride":240}""").EffectiveWidth(402) == 402,
     "duplicate settings keys fall back safely");
-Check(edited.With(null, false).EffectiveWidth(402) == 402, "restore inherited width clears instance override");
+Check(edited.With(null, null, false).EffectiveWidth(402) == 402, "restore inherited width clears instance override");
 var previewNow = DateTimeOffset.Parse("2026-10-23T12:00:00Z");
 var weeklyOnly = new Reading("claude", "Claude", previewNow, Windows:
     [new("week", "Semana", 38, previewNow.AddDays(2))]);
@@ -157,7 +157,7 @@ foreach (bool names in new[] {false, true})
 foreach (bool reset in new[] {false, true})
 foreach (bool stacked in new[] {false, true})
 {
-    var instance = inherited.With(null, names);
+    var instance = inherited.With(null, null, names);
     string[] expected = ["12%" + (reset ? "\u2009·\u20093h0m" : ""), "38%" + (reset ? "\u2009·\u20092d0h" : "")];
     Check(instance.PreviewQuotaLines(twoWindows, previewNow, true, stacked, reset)
         .SequenceEqual(stacked ? expected : [string.Join("  |  ", expected)]),
@@ -173,10 +173,10 @@ Check(inherited.PreviewQuotaLines(twoWindows with { Unavailable = "sem fonte" },
     "failed quota remains unavailable");
 string committedJson = firstInstance.ToJson();
 var activeDraft = WidgetInstanceSettings.Parse(edited.ToJson());
-Check(activeDraft.EffectiveWidth(402) == 550 && !activeDraft.ShowNames && firstInstance.EffectiveWidth(402) == 240,
+Check(activeDraft.EffectiveWidth(402) == 550 && !activeDraft.ShowNamesFor(null) && firstInstance.EffectiveWidth(402) == 240,
     "live draft reparse does not mutate original settings");
 activeDraft = WidgetInstanceSettings.Parse(committedJson);
-Check(activeDraft.EffectiveWidth(402) == 240 && activeDraft.ShowNames, "cancel reparse restores original width and names");
+Check(activeDraft.EffectiveWidth(402) == 240 && activeDraft.ShowNamesFor(null), "cancel reparse restores original width and names");
 Check(ProviderIconPaths.All.Count == 9 && ProviderIconPaths.All.Keys.Order().SequenceEqual(Preferences.Providers.Order()),
     "all nine provider IDs have vector outlines");
 Check(ProviderIconPaths.All.Values.All(loops => loops.Length > 0 && loops.All(loop => loop.Length >= 3 &&
@@ -273,4 +273,196 @@ Check(Measure(43).Invalidate().Caption(false).Contains("insuficiente na mediçã
     }
     else Check(true, "package manifest not reachable from this run (checked by build.ps1 and setup/build.ps1)");
 }
+// Slots: um canal por slot, frames so com os itens do slot, legado igual ao Slot 1.
+{
+    DisplayIndicator Ind(string id, double percent = 10) => new(id, id, new(id, id, DateTimeOffset.UtcNow, Percent: percent), true);
+    var now = DateTimeOffset.UtcNow;
+    var prefs = new Preferences(); prefs.Displays.WidgetEnabled = true;
+    string[] pool = ["cpu", "gpu:x", "memory", "disk:0", "claude", "claude:abcd1234", "antigravity", "kiro", "codex"];
+    var present = pool.Select(i => Ind(i)).ToArray();
+    prefs.Displays.WidgetSlots = WidgetSlotOps.Normalize([
+        new WidgetSlot { Id = "1", Name = "Principal", Rows = 2, Items = [new("codex", 1, 0), new("cpu", 0, 1), new("claude", 0, 0), new("ghost", 1, 1)] },
+        new WidgetSlot { Id = "2", Name = "Hardware", Rows = 1, Enabled = false, Items = [new("cpu", 0, 0), new("memory", 0, 1)] },
+        new WidgetSlot { Id = "3", Name = "IA", Rows = 2, Width = 300, ShowNames = false, Alignment = "right", RowGap = 8, Items = [new("kiro", 1, 0), new("antigravity", 1, 1)] }]);
+    var set = SlotSnapshots.BuildAll(prefs, present, now);
+    var s1 = set.For("1"); var s2 = set.For("2"); var s3 = set.For("3");
+    Check(s1.Indicators.Select(i => i.Id).SequenceEqual(["claude", "cpu", "codex"]) && s1.WidgetOptions.Placements!.Select(p => (p.Id, p.Row, p.Order)).SequenceEqual([("claude", 0, 0), ("cpu", 0, 1), ("codex", 1, 0)]),
+        "slot frame has only its present items, in slot order (row, position); an absent id is skipped");
+    Check(s3.Indicators.Select(i => i.Id).SequenceEqual(["kiro", "antigravity"]) && s3.WidgetOptions.Placements!.All(p => p.Row == 0) && s3.WidgetOptions is { Width: 300, RowGap: 8, Alignment: "right", ShowNames: false, SlotId: "3", SlotName: "IA", Layout: "customRows", Rotate: false, ItemsPerPage: 2 },
+        "slot frame carries layout, width, alignment, gap, names and identity; an empty first row is compacted");
+    Check(s1.WidgetOptions.Width == 300 && s1.WidgetOptions.ItemsPerPage == 3 && set.Slots.Count == 3 && set.Slots.Select(s => s.WidgetOptions.SlotId).SequenceEqual(["1", "2", "3"]),
+        "automatic width follows the widest present row; one frame per slot");
+    Check(s1.Slots!.Select(s => (s.Id, s.Name, s.Enabled, s.Count)).SequenceEqual([("1", "Principal", true, 3), ("2", "Hardware", false, 2), ("3", "IA", true, 2)]) && DisplayBridge.IsFresh(s1, now),
+        "frame lists a light summary of the three slots and passes the freshness check");
+    Check(!s2.WidgetEnabled && s2.Indicators.Count == 0 && s2.WidgetOptions.Placements!.Count == 2 && s2.Slots!.Count == 3,
+        "disabled slot frame has no numbers even before the server clears them");
+    Check(set.Legacy is { WidgetEnabled: true } && set.Legacy.WidgetOptions is { Rotate: false, SlotId: "1", ItemsPerPage: 5, Width: 300 } &&
+        set.Legacy.Indicators.Select(i => i.Id).SequenceEqual(["cpu", "claude", "codex", "kiro", "antigravity"]) &&
+        set.Legacy.WidgetOptions.Placements!.Select(p => (p.Id, p.Row, p.Order)).SequenceEqual([("cpu", 0, 0), ("claude", 1, 0), ("codex", 1, 1), ("kiro", 1, 2), ("antigravity", 1, 3)]),
+        "legacy frame is the union of the enabled slots (hardware row 0, agents row 1), keeps Slot 1's id and does not rotate up to 8 items");
+    {
+        var all = pool.Select(i => Ind(i)).ToArray();
+        var twoPrefs = new Preferences(); twoPrefs.Displays.WidgetEnabled = true; twoPrefs.Displays.WidgetSlots = WidgetSlotOps.Preset("two", pool);
+        var twoSet = SlotSnapshots.BuildAll(twoPrefs, all, now);
+        Check(!twoSet.For("1").WidgetEnabled && twoSet.Legacy.WidgetEnabled && twoSet.Legacy.Indicators.Count == 9 && twoSet.Legacy.WidgetOptions is { Rotate: true, ItemsPerPage: 8, SlotId: "1", HighlightUntil: null },
+            "model 'two' (Slot 1 off): the legacy frame still carries Hardware and IA, paged by 8 and rotating like the old companion");
+        var lg = twoSet.Legacy;
+        var pages = Enumerable.Range(0, 2).SelectMany(page => WidgetPaging.LayoutPage(lg.Indicators, x => x.Id, page, lg.WidgetOptions.ItemsPerPage, lg.WidgetOptions.Layout, lg.WidgetOptions.Placements).Select(c => c.Item.Id)).ToArray();
+        Check(pages.Length == 9 && pages.Distinct().Count() == 9 && pages.Contains("codex"), "old companion paging of the legacy frame (pages 0 and 1) shows all 9 indicators, Codex included");
+        var fewer = SlotSnapshots.BuildAll(twoPrefs, all.Where(i => i.Id != "codex").ToArray(), now).Legacy;
+        Check(fewer.Indicators.Count == 8 && fewer.WidgetOptions is { Rotate: false, ItemsPerPage: 8 }, "legacy frame with 8 items fits one page and does not rotate");
+        twoPrefs.Displays.WidgetEnabled = false;
+        Check(!SlotSnapshots.BuildAll(twoPrefs, [], now).Legacy.WidgetEnabled, "legacy frame is off when the WidBar display is off");
+    }
+    prefs.Displays.WidgetEnabled = false;
+    var off = SlotSnapshots.BuildAll(prefs, [], now);
+    Check(off.Slots.All(s => !s.WidgetEnabled && s.Indicators.Count == 0) && !off.Legacy.WidgetEnabled, "display off: every frame is disabled and empty");
+    prefs.Displays.WidgetEnabled = true;
+    prefs.Displays.WidgetSlots![2].HighlightUntil = now.AddSeconds(5);
+    Check(SlotSnapshots.Build(prefs, present, "3", now).WidgetOptions.HighlightUntil == now.AddSeconds(5) && SlotSnapshots.Build(prefs, present, "3", now.AddSeconds(6)).WidgetOptions.HighlightUntil is null &&
+        SlotSnapshots.Build(prefs, present, "1", now).WidgetOptions.HighlightUntil is null, "highlight reaches only its slot and only until its deadline");
+    prefs.Displays.WidgetSlots = null;
+    var unmigrated = SlotSnapshots.BuildAll(prefs, present, now);
+    Check(unmigrated.Slots.Count == 3 && unmigrated.For("2").Indicators.Select(i => i.Id).SequenceEqual(["cpu", "gpu:x", "memory", "disk:0"]) && unmigrated.For("3").Indicators.Count == 5,
+        "profile without slots shows the factory slots instead of empty ones");
+    var reading = new Reading("claude", "Claude", now, 5, Source: @"C:\Users\x\.claude", Unavailable: "token abc", Activity: "prompt text");
+    var clean = SlotSnapshots.Indicator(new("claude", "Claude"), reading, "Claude").Reading;
+    Check(clean.Source == "" && clean.Unavailable == "Fonte indisponível" && clean.Activity == "Atividade não informada pela fonte", "bridge indicator carries no source path, activity text or failure detail");
+
+    // Cliente antigo: record local com a forma anterior do frame; o JSON novo continua legivel.
+    string json = JsonSerializer.Serialize(s1);
+    var old = JsonSerializer.Deserialize<OldSnapshot>(json);
+    Check(old is { SchemaVersion: 1, WidgetEnabled: true } && old.WidgetOptions.Placements!.Count == 3 && old.WidgetOptions.Layout == "customRows" && old.WidgetOptions.Width == 300 && old.Indicators.Count == 3,
+        "an older client still deserializes the new frame (additive fields ignored)");
+
+    // Canais reais: um por slot, legado inalterado, LastClientAt por slot, slot desligado sem numeros.
+    string channel = "slots-" + Guid.NewGuid();
+    var names = new[] { DisplayBridge.PipeName(channel), DisplayBridge.PipeName(channel, "1"), DisplayBridge.PipeName(channel, "2"), DisplayBridge.PipeName(channel, "3") };
+    Check(names.Distinct().Count() == 4 && DisplayBridge.PipeName(channel, null) == DisplayBridge.PipeName(channel), "each slot has its own pipe and the legacy name is unchanged");
+    var frames = set;
+    var servers = new Dictionary<string, DisplayBridgeServer> { [""] = new(() => frames.Legacy, channel) };
+    foreach (string id in WidgetSlotOps.Ids) { string captured = id; servers[id] = new(() => frames.For(captured), channel, captured); }
+    try
+    {
+        Check(servers.Values.All(s => s.LastClientAt is null), "no slot channel reports a reader before any connection");
+        var got2 = await DisplayBridge.ReadAsync(isolationKey: channel, slotId: "2");
+        Check(got2 is { WidgetEnabled: false, Indicators.Count: 0 } && got2.WidgetOptions.SlotId == "2" && got2.Slots!.Count == 3, "disabled slot over the real pipe has no numbers");
+        Check(servers["2"].LastClientAt is not null && servers["1"].LastClientAt is null && servers["3"].LastClientAt is null && servers[""].LastClientAt is null, "LastClientAt is per slot: only the slot that was read reports a client");
+        var got3 = await DisplayBridge.ReadAsync(isolationKey: channel, slotId: "3");
+        var gotLegacy = await DisplayBridge.ReadAsync(isolationKey: channel);
+        Check(got3?.Indicators.Select(i => i.Id).SequenceEqual(["kiro", "antigravity"]) == true && gotLegacy?.WidgetOptions.SlotId == "1" && gotLegacy.Indicators.Count == 5 && servers["3"].LastClientAt is not null && servers[""].LastClientAt is not null,
+            "each channel serves its own frame; the legacy channel serves the union of the enabled slots");
+    }
+    finally { foreach (var server in servers.Values) server.Dispose(); }
+
+    // Pior caso: 3 slots x 12 itens, cada um com janelas de cota realistas, abaixo do limite do quadro.
+    var big = new Preferences(); big.Displays.WidgetEnabled = true;
+    var ids = Enumerable.Range(0, 12).Select(n => "claude:" + n.ToString("x8")).ToArray();
+    big.Displays.WidgetSlots = WidgetSlotOps.Normalize(WidgetSlotOps.Ids.Select(id => new WidgetSlot { Id = id, Rows = 2, Items = ids.Select((x, n) => new WidgetPlacement(x, n % 2, n / 2)).ToList() }));
+    var windows = Enumerable.Range(0, 4).Select(n => new QuotaWindow("w" + n, "Janela de cota " + n + " " + new string('x', 40), 50 + n, now.AddHours(n + 1))).ToArray();
+    var heavy = ids.Select(x => new DisplayIndicator(x, "Conta " + x, new(x, "Claude " + x, now, 40, Windows: windows, Plan: "Max 20x", HardwareName: new string('h', 60)), false)).ToArray();
+    var bigSet = SlotSnapshots.BuildAll(big, heavy, now);
+    int largest = bigSet.Slots.Append(bigSet.Legacy).Max(f => JsonSerializer.SerializeToUtf8Bytes(f).Length);
+    Check(bigSet.Slots.All(f => f.Indicators.Count == 12 && f.WidgetOptions.ItemsPerPage == 12) && largest < DisplayBridge.MaximumFrameBytes / 4 && bigSet.Slots.All(f => DisplayBridge.IsFresh(f, now)),
+        "a 3 x 12 item frame stays far below the 256 KiB bridge limit");
+}
+// Instancia: slot, largura propria e nomes (schema 2 da instancia; o 1 continua legivel).
+{
+    var v1 = WidgetInstanceSettings.Parse("""{"schemaVersion":1,"widthOverride":240,"showNames":true,"future":{"keep":7}}""");
+    var v1Hidden = WidgetInstanceSettings.Parse("""{"schemaVersion":1,"showNames":false}""");
+    Check(v1.Slot == "auto" && v1.WidthOverride == 240 && v1.ShowNamesOverride is null && v1Hidden.ShowNamesOverride == false && v1Hidden.WidthOverride is null,
+        "instance schema 1 reads as schema 2: slot auto, width kept, names true inherits, names false is kept");
+    using (var up = JsonDocument.Parse(v1.ToJson()))
+    {
+        var root = up.RootElement;
+        Check(root.GetProperty("schemaVersion").GetInt32() == 2 && root.GetProperty("slot").GetString() == "auto" && root.GetProperty("widthOverride").GetInt32() == 240 &&
+            root.GetProperty("showNames").ValueKind == JsonValueKind.Null && root.GetProperty("future").GetProperty("keep").GetInt32() == 7,
+            "instance schema 1 is rewritten as schema 2 and keeps unknown fields");
+    }
+    var v2 = WidgetInstanceSettings.Parse("""{"schemaVersion":2,"slot":"3","widthOverride":300,"showNames":true,"future":{"keep":9}}""");
+    Check(v2.Slot == "3" && v2.WidthOverride == 300 && v2.ShowNamesOverride == true, "instance schema 2 keeps slot, width and names");
+    var again = WidgetInstanceSettings.Parse(v2.With("2", 500, null).ToJson());
+    using (var round = JsonDocument.Parse(again.ToJson()))
+        Check(again.Slot == "2" && again.WidthOverride == 500 && again.ShowNamesOverride is null && round.RootElement.GetProperty("future").GetProperty("keep").GetInt32() == 9,
+            "instance schema 2 round trip preserves unknown fields");
+    foreach (string bad in new[] { "\"9\"", "\"auto2\"", "3", "null", "{}" })
+        Check(WidgetInstanceSettings.Parse("{\"schemaVersion\":2,\"slot\":" + bad + "}").Slot == "auto", "invalid slot becomes auto " + bad);
+    Check(WidgetInstanceSettings.Parse("""{"schemaVersion":2,"widthOverride":9999}""").WidthOverride == WidgetLimits.MaxWidth &&
+        WidgetInstanceSettings.Parse("""{"schemaVersion":2,"widthOverride":3}""").WidthOverride == WidgetLimits.MinWidth &&
+        WidgetInstanceSettings.Parse("""{"schemaVersion":2,"showNames":"x"}""").ShowNamesOverride is null, "schema 2 width clamps to the NexoBar limits and bad names inherit");
+    // Names: the instance wins, then the slot, then shown.
+    var show = WidgetInstanceSettings.Parse("""{"schemaVersion":2,"showNames":true}"""); var hide = WidgetInstanceSettings.Parse("""{"schemaVersion":2,"showNames":false}""");
+    var inherit = WidgetInstanceSettings.Parse("""{"schemaVersion":2,"showNames":null}""");
+    Check(show.ShowNamesFor(false) && !hide.ShowNamesFor(true) && !inherit.ShowNamesFor(false) && inherit.ShowNamesFor(true) && inherit.ShowNamesFor(null), "names are tri-state: instance, then slot, then shown");
+    // Slot: automatic follows the catalog item (the plugin id read from the host pipe name); an explicit choice wins.
+    var auto = WidgetInstanceSettings.Parse(null);
+    WidgetGroup Item(string id) => WidgetGroups.FromCommandLine(["--widbar-pipe=widbar." + id + ".abc"]);
+    Check(auto.ResolvedSlot(Item("com.nexobar.indicators")) == "1" && auto.ResolvedSlot(Item("com.nexobar.hardware")) == "2" && auto.ResolvedSlot(Item("com.nexobar.ai")) == "3" &&
+        auto.ResolvedSlot(WidgetGroups.FromCommandLine(null)) == "1" && v2.ResolvedSlot(Item("com.nexobar.hardware")) == "3" && v2.With("1", null, null).ResolvedSlot(Item("com.nexobar.ai")) == "1",
+        "slot auto resolves by catalog item id; an instance choice overrides it");
+    // Width: inherited from the slot, or the instance's own.
+    Check(auto.EffectiveWidth(450) == 450 && v1.EffectiveWidth(450) == 240 && auto.EffectiveWidth(null) == WidgetLimits.MaxWidth && auto.With(null, 5000, null).EffectiveWidth(450) == WidgetLimits.MaxWidth &&
+        auto.With(null, null, null).EffectiveWidth(9999) == WidgetLimits.MaxWidth, "width inherits from the slot or uses the instance override, always inside the limits");
+}
+// Quadros: escolha por slot, app antigo, destaque e slot vazio.
+{
+    var now = DateTimeOffset.UtcNow;
+    DisplayIndicator Ind(string id) => new(id, id, new(id, id, now, Percent: 10), true);
+    DisplaySlotSummary[] summaries = [new("1", "Principal", true, 3), new("2", "Hardware", true, 2), new("3", "IA", false, 0)];
+    DisplaySnapshot Slot(string id, bool enabled = true, string[]? items = null, DateTimeOffset? until = null) => new(1, now, enabled,
+        new(2, "customRows", Width: 450, SlotId: id, SlotName: "Hardware", HighlightUntil: until, Placements: (items ?? ["cpu", "memory"]).Select((x, n) => new WidgetPlacement(x, 0, n)).ToArray()),
+        enabled ? (items ?? ["cpu", "memory"]).Select(Ind).ToArray() : [], true, false, false, Slots: summaries);
+    var two = Slot("2");
+    Check(WidgetFrames.Accepts(two, "2") && !WidgetFrames.Accepts(two, "3") && !WidgetFrames.Accepts(null, "2") && !WidgetFrames.Accepts(Slot("2") with { WidgetOptions = two.WidgetOptions with { SlotId = null } }, "2"),
+        "a frame is accepted only for the slot id it carries; a frame without id is never a slot frame");
+    Check(WidgetFrames.SlotLabel(two, "2") == "Slot 2 · Hardware" && WidgetFrames.SlotLabel(two, "3") == "Slot 3 · IA" && WidgetFrames.SlotLabel(null, "1") == "Slot 1 · Principal" && WidgetFrames.SlotLabel(null, "2") == "Slot 2 · Hardware",
+        "slot labels use the frame summaries and fall back to the factory names offline");
+    // An app that predates slots answers only on the legacy channel, with every item and possibly rotating.
+    string[] ids = ["cpu", "gpu:x", "memory", "disk:0", "claude", "claude:abcd1234", "antigravity", "kiro", "codex"];
+    var legacy = new DisplaySnapshot(1, now, true, new DisplayWidgetOptions(ItemsPerPage: 8, Layout: "customRows", Rotate: true, Width: 600,
+        Placements: ids.Select((x, n) => new WidgetPlacement(x, n < 4 ? 0 : 1, n < 4 ? n : n - 4)).ToArray()), ids.Select(Ind).ToArray(), true, false, false);
+    var oldHardware = WidgetFrames.FromLegacy(legacy, WidgetGroup.Hardware)!; var oldAi = WidgetFrames.FromLegacy(legacy, WidgetGroup.Ai)!;
+    Check(oldHardware.Indicators.Select(i => i.Id).SequenceEqual(["cpu", "gpu:x", "memory", "disk:0"]) && oldAi.Indicators.Select(i => i.Id).SequenceEqual(["claude", "claude:abcd1234", "antigravity", "kiro", "codex"]) &&
+        !oldHardware.WidgetOptions.Rotate && !oldAi.WidgetOptions.Rotate && oldHardware.WidgetOptions.Width == 600 && WidgetFrames.FromLegacy(legacy, WidgetGroup.All)!.Indicators.Count == 9,
+        "an app without slots is shown by catalog item group, first page only and never rotating");
+    Check(WidgetFrames.FromLegacy(two, WidgetGroup.Ai) is null && WidgetFrames.FromLegacy(legacy with { WidgetOptions = legacy.WidgetOptions with { SlotId = "1" } }, WidgetGroup.Hardware) is null && WidgetFrames.FromLegacy(null, WidgetGroup.All) is null,
+        "a legacy channel frame that carries a slot id (a newer app) is not used as the fallback");
+    Check(WidgetFrames.HighlightLabel(Slot("2", until: now.AddSeconds(5)), now) == "Slot 2 · Hardware" && WidgetFrames.HighlightLabel(Slot("2", until: now.AddSeconds(-1)), now) is null &&
+        WidgetFrames.HighlightLabel(Slot("2"), now) is null && WidgetFrames.HighlightLabel(Slot("2", false, until: now.AddSeconds(5)), now) is null && WidgetFrames.HighlightLabel(null, now) is null,
+        "identify highlight shows only while its deadline is in the future and the slot is on");
+    Check(WidgetFrames.EmptyText(Slot("2", items: [])) == "Slot 2 vazio · configure no NexoBar" && WidgetFrames.EmptyText(two) is null && WidgetFrames.EmptyText(Slot("2", false)) is null &&
+        WidgetFrames.EmptyText(legacy with { Indicators = [] }) is null, "an enabled slot without indicators explains itself; a disabled slot or an old frame does not");
+    // The highlight and slot name travel through the real pipe.
+    string slotKey = "instance-" + Guid.NewGuid();
+    var served = Slot("2", until: now.AddSeconds(5));
+    using (var server = new DisplayBridgeServer(() => served, slotKey, "2"))
+    {
+        var got = await DisplayBridge.ReadAsync(isolationKey: slotKey, slotId: "2");
+        Check(WidgetFrames.Accepts(got, "2") && WidgetFrames.HighlightLabel(got, now) == "Slot 2 · Hardware" && got!.Slots!.Count == 3, "slot frame with highlight and summaries crosses the real pipe");
+        Check(!WidgetFrames.Accepts(await DisplayBridge.ReadAsync(isolationKey: slotKey, slotId: "3"), "3") && await DisplayBridge.ReadAsync(isolationKey: slotKey) is null, "other channels of the same app stay empty");
+    }
+}
+// Catalogo: nomes genericos "NexoBar · Slot N" com ids e pastas publicas inalterados.
+{
+    string? dir = new[] { Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", "windows", "widbar") }.Concat(Enumerable.Range(0, 8).Select(n => Path.Combine(Enumerable.Repeat("..", n).Prepend(AppContext.BaseDirectory).ToArray()) + "/windows/widbar"))
+        .FirstOrDefault(d => File.Exists(Path.Combine(d, "Package.appxmanifest")));
+    if (dir is not null)
+    {
+        var ext = System.Xml.Linq.XDocument.Load(Path.Combine(dir, "Package.appxmanifest")).Descendants().Where(e => e.Name.LocalName == "AppExtension").ToArray();
+        (string Id, string Folder, string Plugin, string Name)[] expected = [("nexobar", "Public", "com.nexobar.indicators", "NexoBar · Slot 1"), ("nexobar-hardware", "PublicHardware", "com.nexobar.hardware", "NexoBar · Slot 2"), ("nexobar-ia", "PublicAi", "com.nexobar.ai", "NexoBar · Slot 3")];
+        Check(ext.Length == 3 && expected.All(x => ext.Any(e => (string?)e.Attribute("Id") == x.Id && (string?)e.Attribute("PublicFolder") == x.Folder && (string?)e.Attribute("DisplayName") == x.Name &&
+            ((string?)e.Attribute("Description"))!.StartsWith("Mostra o " + x.Name[^6..] + " configurado no NexoBar") && e.Descendants().Any(p => p.Name.LocalName == "WidBarPluginId" && p.Value == x.Plugin))),
+            "package manifest names the catalog items Slot 1, Slot 2 and Slot 3 and keeps their ids, folders and plugin ids");
+        string build = File.ReadAllText(Path.Combine(dir, "build.ps1")); string plugin = File.ReadAllText(Path.Combine(dir, "MainPlugin.cs"));
+        Check(expected.All(x => build.Contains("'" + x.Folder + "','" + x.Plugin + "','" + x.Name + "'")) && plugin.Contains("\"NexoBar · Slot \" + WidgetGroups.DefaultSlot(group)"),
+            "build script and plugin name agree with the manifest catalog names");
+        Check(!new[] { "Rotat", "PauseOnHover", "lastRotation", "hover" }.Any(word => plugin.Contains(word, StringComparison.OrdinalIgnoreCase)), "the widget plugin no longer rotates pages or pauses on hover");
+    }
+    else Check(true, "widbar sources not reachable from this run (checked by build.ps1 and setup/build.ps1)");
+}
 Console.WriteLine($"{passed} bridge checks passed; same-user roundtrip only, cross-user ACL needs Windows native validation.");
+
+// Forma anterior do quadro (sem os campos de slot): o cliente antigo ignora o que nao conhece.
+sealed record OldOptions(int ItemsPerPage, string Layout, int RotationSeconds, bool Rotate, int Width, bool PauseOnHover, IReadOnlyList<WidgetPlacement>? Placements, int RowGap, string Alignment);
+sealed record OldSnapshot(int SchemaVersion, DateTimeOffset CapturedAt, bool WidgetEnabled, OldOptions WidgetOptions, IReadOnlyList<DisplayIndicator> Indicators,
+    bool MemoryNominal, bool StackedQuotas, bool DetailedCountdown, bool ShowQuotaReset, string GpuMemory);

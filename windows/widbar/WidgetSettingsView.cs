@@ -6,50 +6,94 @@ using WidBar.SDK;
 
 namespace NexoBar.Widget;
 
+// Options of one catalog instance: which slot it shows, its own width and names. Indicators are chosen in the NexoBar app.
 internal sealed class WidgetSettingsView : UserControl
 {
-    internal WidgetSettingsView(IWidgetSettingsContext context, WidgetInstanceSettings settings,
-        Func<DisplaySnapshot?> readOptions, Func<string> readMeasurement, Func<Action, Action> subscribe)
+    internal WidgetSettingsView(IWidgetSettingsContext context, WidgetInstanceSettings settings, WidgetGroup group,
+        Func<DisplaySnapshot?> readOptions, Func<string, Task<DisplaySnapshot?>> readSlot,
+        Func<string> readMeasurement, Func<Action, Action> subscribe)
     {
-        int InheritedWidth() => readOptions()?.WidgetOptions.Width ?? 600;
+        string slotChoice = settings.Slot;
+        var frames = new Dictionary<string, DisplaySnapshot>();
+        var requested = new HashSet<string>();
+        string Resolved() => WidgetGroups.ResolveSlot(group, slotChoice);
+        // The live frame is the one of the slot this instance polls; any other slot is read once through its own channel.
+        DisplaySnapshot? Frame(string id) => WidgetFrames.Accepts(readOptions(), id) ? readOptions() : frames.GetValueOrDefault(id);
         var panel = new StackPanel { Margin = new Thickness(20), Spacing = 12 };
-        panel.Children.Add(new TextBlock { Text = "Opções desta instância", FontSize = 20 });
-        panel.Children.Add(new TextBlock { Text = "Organize livremente as duas linhas de componentes em NexoBar → Personalizar barra → WidBar. 2+3 é um preset; o limite é de oito indicadores no total por página. Cotas empilhadas são linhas internas de cada indicador.", TextWrapping = TextWrapping.Wrap });
-        var inherit = new CheckBox { Content = $"Herdar largura do NexoBar ({InheritedWidth()} px)", IsChecked = settings.WidthOverride is null };
-        var width = new Slider { Minimum = 120, Maximum = 600, StepFrequency = 1,
-            Value = settings.EffectiveWidth(InheritedWidth()), IsEnabled = settings.WidthOverride is not null };
+        var title = new TextBlock { FontSize = 20, TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(title);
+        var slotLabel = new TextBlock { Text = "Slot mostrado por este widget" };
+        var slotBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        for (int n = 0; n < 4; n++) slotBox.Items.Add(new ComboBoxItem());
+        slotBox.SelectedIndex = slotChoice == WidgetInstanceSettings.AutoSlot ? 0 : int.Parse(slotChoice);
+        var inherit = new CheckBox { IsChecked = settings.WidthOverride is null };
+        var width = new Slider { Minimum = WidgetLimits.MinWidth, Maximum = WidgetLimits.MaxWidth, StepFrequency = 1,
+            Value = settings.EffectiveWidth(null), IsEnabled = settings.WidthOverride is not null };
         var caption = new TextBlock();
-        var names = new CheckBox { Content = "Mostrar nomes", IsChecked = settings.ShowNames };
+        var namesLabel = new TextBlock { Text = "Nomes dos indicadores" };
+        var namesBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        for (int n = 0; n < 3; n++) namesBox.Items.Add(new ComboBoxItem());
+        namesBox.SelectedIndex = settings.ShowNamesOverride switch { null => 0, true => 1, false => 2 };
         var measurement = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var example = new Border { HorizontalAlignment = HorizontalAlignment.Left, BorderThickness = new Thickness(1), Padding = new Thickness(3) };
         example.SetBinding(Border.BorderBrushProperty, new Binding { Source = caption, Path = new PropertyPath("Foreground"), Mode = BindingMode.OneWay });
-        panel.Children.Add(inherit); panel.Children.Add(caption); panel.Children.Add(width); panel.Children.Add(names);
-        panel.Children.Add(new TextBlock { Text = "O host pode limitar a largura e a altura do preview. A prévia abaixo usa valores demonstrativos; a medida é somente do preview hospedado. Renovação e cotas empilhadas: NexoBar → Personalizar barra. Espaço entre linhas: NexoBar → Personalizar barra → WidBar.", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(slotLabel); panel.Children.Add(slotBox);
+        panel.Children.Add(inherit); panel.Children.Add(caption); panel.Children.Add(width);
+        panel.Children.Add(namesLabel); panel.Children.Add(namesBox);
+        panel.Children.Add(new TextBlock { Text = "Para escolher os indicadores, abra NexoBar → Personalizar → Widgets do WidBar.", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = "O host pode limitar a largura e a altura do preview. A prévia abaixo usa valores demonstrativos do slot escolhido; a medida é somente do preview hospedado.", TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(measurement);
         panel.Children.Add(new ScrollViewer { Content = example, HorizontalScrollMode = ScrollMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
         bool refreshing = false;
         string? demoShape = null;
+        // The closed combo box keeps the text it had when the item was selected, so a changed label reselects its item.
+        static void SetLabel(ComboBox box, int index, string text)
+        {
+            var item = (ComboBoxItem)box.Items[index];
+            if (item.Content as string == text) return;
+            item.Content = text;
+            if (box.SelectedIndex == index) { box.SelectedIndex = -1; box.SelectedIndex = index; }
+        }
+        bool? NamesChoice() => namesBox.SelectedIndex switch { 1 => true, 2 => false, _ => null };
+        async Task LoadAsync(string id)
+        {
+            try { if (await readSlot(id) is { } frame) frames[id] = frame; }
+            catch (Exception) { }
+            Refresh(false);
+        }
         void Refresh(bool save)
         {
             if (refreshing) return;
             refreshing = true;
             try
             {
-                int inheritedWidth = InheritedWidth();
+                string resolved = Resolved();
+                var live = readOptions();
+                var frame = Frame(resolved);
+                if (frame is null && requested.Add(resolved)) _ = LoadAsync(resolved);
+                // The summary list is the same in every frame, so any recent frame names the three slots.
+                var names = live ?? frame;
+                title.Text = "Este widget mostra o " + WidgetFrames.SlotLabel(names, resolved);
+                for (int n = 0; n < 4; n++) SetLabel(slotBox, n, n == 0 ? "Automático (" + WidgetFrames.SlotLabel(names, WidgetGroups.DefaultSlot(group)) + ")" : WidgetFrames.SlotLabel(names, n.ToString()));
+                int inheritedWidth = frame?.WidgetOptions.Width ?? WidgetLimits.MaxWidth;
+                // Unchecking "inherit" starts the slider at the inherited width, not at the limit.
+                if (inherit.IsChecked == true && (int)Math.Round(width.Value) != inheritedWidth) width.Value = inheritedWidth;
                 int effective = inherit.IsChecked == true ? inheritedWidth : (int)Math.Round(width.Value);
-                inherit.Content = $"Herdar largura do NexoBar ({inheritedWidth} px)";
+                inherit.Content = $"Herdar largura do slot ({inheritedWidth} px)";
                 caption.Text = inherit.IsChecked == true ? $"Largura herdada: {effective} px" : $"Largura própria: {effective} px";
                 width.IsEnabled = inherit.IsChecked != true;
                 example.Width = effective;
+                bool slotNames = frame?.WidgetOptions.ShowNames ?? true;
+                SetLabel(namesBox, 0, "Herdar do slot (" + (slotNames ? "mostrar" : "ocultar") + ")");
+                SetLabel(namesBox, 1, "Mostrar"); SetLabel(namesBox, 2, "Ocultar");
                 measurement.Text = readMeasurement();
-                var current = readOptions();
                 // Offline settings retain a labelled default demo, never a measurement of the host.
-                var options = current ?? new DisplaySnapshot(1, PresentationDemo.ReferenceTime, true,
+                var options = frame ?? new DisplaySnapshot(1, PresentationDemo.ReferenceTime, true,
                     new(5, "customRows", Placements: [new("cpu", 0, 0), new("memory", 0, 1),
                         new("claude", 1, 0), new("codex", 1, 1), new("kiro", 1, 2)]), [], true, false, false);
-                var demoItems = (current?.Indicators ?? new[] {
+                var demoItems = (frame?.Indicators ?? new[] {
                     new DisplayIndicator("cpu", "CPU", PresentationDemo.Reading("cpu", "CPU"), true),
                     new DisplayIndicator("memory", "Memória", PresentationDemo.Reading("memory", "Memória"), true),
                     new DisplayIndicator("claude", "Claude", PresentationDemo.Reading("claude", "Claude"), true),
@@ -58,24 +102,37 @@ internal sealed class WidgetSettingsView : UserControl
                 }).Select(item => item with { Reading = PresentationDemo.Reading(item.Id, item.Label) }).ToArray();
                 string shape = System.Text.Json.JsonSerializer.Serialize(new { options.WidgetOptions,
                     options.MemoryNominal, options.StackedQuotas, options.DetailedCountdown, options.ShowQuotaReset, options.GpuMemory,
-                    Names = names.IsChecked, Width = effective,
+                    Names = NamesChoice(), Width = effective, Resolved = resolved, frame?.WidgetEnabled,
                     Items = demoItems.Select(item => new { item.Id, item.Label, item.ShowTemperature }) });
                 if (demoShape != shape)
                 {
-                    var demo = new Grid();
-                    var cells = WidgetPaging.LayoutPage(demoItems, item => item.Id, 0, options.WidgetOptions.ItemsPerPage,
+                    var chosen = settings.With(slotChoice, inherit.IsChecked == true ? null : effective, NamesChoice());
+                    var cells = WidgetPaging.LayoutPage(demoItems, item => item.Id, 0, Math.Max(options.WidgetOptions.ItemsPerPage, demoItems.Length),
                         options.WidgetOptions.Layout, options.WidgetOptions.Placements);
-                    new WidgetPreviewRenderer().Build(demo, cells, settings.With(inherit.IsChecked == true ? null : effective,
-                        names.IsChecked == true), options, PresentationDemo.ReferenceTime, demonstration: true);
-                    example.Child = demo; demoShape = shape;
+                    if (cells.Count == 0)
+                        example.Child = new TextBlock { Text = frame?.WidgetEnabled == false ? "Slot desligado no NexoBar." : "Slot sem indicadores." };
+                    else
+                    {
+                        var demo = new Grid();
+                        new WidgetPreviewRenderer().Build(demo, cells, chosen, options, PresentationDemo.ReferenceTime, demonstration: true);
+                        example.Child = demo;
+                    }
+                    demoShape = shape;
                 }
-                if (save) context.SaveSettings(settings.With(inherit.IsChecked == true ? null : effective, names.IsChecked == true).ToJson());
+                if (save) context.SaveSettings(settings.With(slotChoice, inherit.IsChecked == true ? null : effective, NamesChoice()).ToJson());
             }
             finally { refreshing = false; }
         }
+        // Handlers come last: the initial selections above must not save.
+        slotBox.SelectionChanged += (_, _) =>
+        {
+            if (refreshing || slotBox.SelectedIndex < 0) return;
+            slotChoice = slotBox.SelectedIndex == 0 ? WidgetInstanceSettings.AutoSlot : slotBox.SelectedIndex.ToString();
+            Refresh(true);
+        };
+        namesBox.SelectionChanged += (_, _) => { if (!refreshing && namesBox.SelectedIndex >= 0) Refresh(true); };
         inherit.Checked += (_, _) => Refresh(true); inherit.Unchecked += (_, _) => Refresh(true);
         width.ValueChanged += (_, _) => Refresh(true);
-        names.Checked += (_, _) => Refresh(true); names.Unchecked += (_, _) => Refresh(true);
         var reset = new Button { Content = "Restaurar largura herdada" };
         reset.Click += (_, _) => { inherit.IsChecked = true; Refresh(true); };
         panel.Children.Add(reset);

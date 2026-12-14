@@ -27,17 +27,17 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private readonly DispatcherTimer renderTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private CancellationTokenSource? polling;
     private Task? pollTask;
-    private bool hover, flyoutOpen, disposed;
-    private int page;
+    private bool flyoutOpen, disposed, highlightShown;
     private string? selectedId;
-    private DateTimeOffset lastRotation = DateTimeOffset.UtcNow;
     private readonly WidgetGroup group;
+    private string slotId;
     public MainPlugin() : this(WidgetGroup.All) { }
-    public MainPlugin(WidgetGroup group) { this.group = group; }
+    public MainPlugin(WidgetGroup group) { this.group = group; slotId = instanceSettings.ResolvedSlot(group); }
     public override string Id => WidgetGroups.PluginId(group);
-    public override string Name => WidgetGroups.DisplayName(group);
+    // Catalog items are generic slots; the content comes from the NexoBar app.
+    public override string Name => "NexoBar · Slot " + WidgetGroups.DefaultSlot(group);
     public override string Version => "0.7.2";
-    public override int PreviewLogicalWidth => instanceSettings.EffectiveWidth(group == WidgetGroup.All ? snapshot?.WidgetOptions.Width ?? settingsVisualOptions?.WidgetOptions.Width : WidgetGroups.DefaultWidth(snapshot ?? settingsVisualOptions, group));
+    public override int PreviewLogicalWidth => instanceSettings.EffectiveWidth(snapshot?.WidgetOptions.Width ?? settingsVisualOptions?.WidgetOptions.Width);
     public override int FlyoutWidth => 390;
     public override int FlyoutHeight => 420;
     // Offline is visible with an explanation. Explicitly disabled releases the slot.
@@ -46,6 +46,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     public override async Task InitializeAsync(IWidgetContext context)
     {
         instanceSettings = WidgetInstanceSettings.Parse(context.SettingsJson);
+        slotId = instanceSettings.ResolvedSlot(group);
         await base.InitializeAsync(context);
         context.PreviewVisibilityChanged += VisibilityChanged;
         renderTimer.Tick += RenderTick;
@@ -58,9 +59,6 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         preview = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         preview.Loaded += PreviewLoaded; preview.Unloaded += PreviewUnloaded;
         preview.SizeChanged += PreviewSizeChanged; preview.LayoutUpdated += PreviewLayoutUpdated;
-        hover = false;
-        preview.PointerEntered += PreviewPointerEntered;
-        preview.PointerExited += PreviewPointerExited;
         Render();
         return preview;
     }
@@ -71,12 +69,15 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         return new ScrollViewer { Content = detail, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     }
     public UIElement? CreateSettingsContent(IWidgetSettingsContext context) => new WidgetSettingsView(context,
-        WidgetInstanceSettings.Parse(context.SettingsJson), () => settingsVisualOptions, ReadMeasurement,
+        WidgetInstanceSettings.Parse(context.SettingsJson), group, () => settingsVisualOptions,
+        slot => DisplayBridge.ReadAsync(slotId: slot), ReadMeasurement,
         listener => { PreviewChanged += listener; return () => PreviewChanged -= listener; });
     public override void OnSettingsDraftChanged(string settingsJson)
     {
         // WidBar also calls this with the original JSON on Cancel. Never persist from this callback.
         instanceSettings = WidgetInstanceSettings.Parse(settingsJson);
+        string next = instanceSettings.ResolvedSlot(group);
+        if (next != slotId) ChangeSlot(next);
         Render(); Context?.RequestPreviewRefresh();
     }
     public void OnFlyoutShown()
@@ -90,7 +91,6 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     {
         flyoutOpen = false;
         selectedId = null;
-        lastRotation = DateTimeOffset.UtcNow;
         SetActive(Context?.IsPreviewVisible ?? false);
     }
     private void VisibilityChanged(object? sender, bool visible)
@@ -110,9 +110,6 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private void PreviewLoaded(object sender, RoutedEventArgs e) => measurementDirty = true;
     private void PreviewUnloaded(object sender, RoutedEventArgs e) => InvalidateMeasurement();
     private void PreviewSizeChanged(object sender, SizeChangedEventArgs e) => measurementDirty = true;
-    private void PreviewPointerEntered(object sender, PointerRoutedEventArgs e) => hover = true;
-    private void PreviewPointerExited(object sender, PointerRoutedEventArgs e)
-    { hover = false; lastRotation = DateTimeOffset.UtcNow; }
     private void PreviewLayoutUpdated(object? sender, object e)
     {
         if (!measurementDirty || preview is null) return;
@@ -136,7 +133,6 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         if (preview is null) return;
         preview.Loaded -= PreviewLoaded; preview.Unloaded -= PreviewUnloaded;
         preview.SizeChanged -= PreviewSizeChanged; preview.LayoutUpdated -= PreviewLayoutUpdated;
-        preview.PointerEntered -= PreviewPointerEntered; preview.PointerExited -= PreviewPointerExited;
         renderer.Clear();
         InvalidateMeasurement();
     }
@@ -150,7 +146,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         {
             if (polling is not null) return;
             polling = new CancellationTokenSource();
-            pollTask = PollAsync(polling.Token);
+            pollTask = PollAsync(polling.Token, slotId);
         }
         else
         {
@@ -166,23 +162,36 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             detailCountdowns.Clear();
         }
     }
-    private async Task PollAsync(CancellationToken token)
+    // The poll task owns one slot; a slot change restarts it so a late frame of the old slot is never shown.
+    private void ChangeSlot(string next)
+    {
+        slotId = next;
+        snapshot = null; settingsVisualOptions = null;
+        if (polling is null) return;
+        polling.Cancel(); polling.Dispose();
+        polling = new CancellationTokenSource();
+        pollTask = PollAsync(polling.Token, slotId);
+    }
+    private async Task<DisplaySnapshot?> ReadFrameAsync(string slot, CancellationToken token)
+    {
+        // Ephemeral, read-only connections. Never launches the main app or an AI client.
+        var frame = await DisplayBridge.ReadAsync(token, slotId: slot).ConfigureAwait(false);
+        if (WidgetFrames.Accepts(frame, slot) || token.IsCancellationRequested) return WidgetFrames.Accepts(frame, slot) ? frame : null;
+        // Only an app without slots answers on the legacy channel without a slot id; a slot-aware app is simply offline for this slot.
+        return WidgetFrames.FromLegacy(await DisplayBridge.ReadAsync(token).ConfigureAwait(false), group);
+    }
+    private async Task PollAsync(CancellationToken token, string slot)
     {
         try
         {
             while (!token.IsCancellationRequested)
             {
-                // Ephemeral, read-only connection. Never launches the main app or an AI client.
-                var next = await DisplayBridge.ReadAsync(token).ConfigureAwait(false);
+                var next = await ReadFrameAsync(slot, token).ConfigureAwait(false);
                 if (token.IsCancellationRequested) break;
                 dispatcher.TryEnqueue(() => {
                     if (disposed || token.IsCancellationRequested) return;
-                    next = WidgetGroups.Filter(next, group);
                     int previousWidth = PreviewLogicalWidth;
                     bool previousVisibility = IsPreviewVisible;
-                    if (snapshot?.WidgetOptions.Layout != next?.WidgetOptions.Layout ||
-                        snapshot?.WidgetOptions.ItemsPerPage != next?.WidgetOptions.ItemsPerPage)
-                    { page = 0; lastRotation = DateTimeOffset.UtcNow; }
                     snapshot = next;
                     if (next is not null) settingsVisualOptions = next with { Indicators = next.Indicators.Select(item =>
                         item with { Reading = PresentationDemo.Reading(item.Id, item.Label) }).ToArray() };
@@ -209,13 +218,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             changed = true;
             if (width != PreviewLogicalWidth) Context?.RequestPreviewRefresh();
         }
-        if (snapshot is { WidgetEnabled: true } value && value.WidgetOptions.Rotate && !flyoutOpen &&
-            !(hover && value.WidgetOptions.PauseOnHover) && now - lastRotation >= TimeSpan.FromSeconds(value.WidgetOptions.RotationSeconds))
-        {
-            page++;
-            changed = true;
-            lastRotation = now;
-        }
+        if ((WidgetFrames.HighlightLabel(snapshot, now) is not null) != highlightShown) changed = true;
         if (changed) Render();
         else
         {
@@ -229,7 +232,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     }
     private IReadOnlyList<WidgetCell<DisplayIndicator>> VisibleCells() => snapshot is { WidgetEnabled: true } value &&
         DisplayBridge.IsFresh(value, DateTimeOffset.UtcNow) ?
-        WidgetPaging.LayoutPage(value.Indicators, x => x.Id, page, value.WidgetOptions.ItemsPerPage,
+        WidgetPaging.LayoutPage(value.Indicators, x => x.Id, 0, value.WidgetOptions.ItemsPerPage,
             value.WidgetOptions.Layout, value.WidgetOptions.Placements) : [];
     private IReadOnlyList<DisplayIndicator> VisibleItems() => VisibleCells().Select(x => x.Item).ToArray();
     private static TextBlock Text(string value, double fontSize = 12) => new() {
@@ -242,21 +245,24 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         {
             var cells = VisibleCells();
             string shape = System.Text.Json.JsonSerializer.Serialize(new {
-                Options = snapshot?.WidgetOptions, snapshot?.MemoryNominal, snapshot?.StackedQuotas,
-                snapshot?.DetailedCountdown, snapshot?.ShowQuotaReset, snapshot?.GpuMemory, instanceSettings.ShowNames,
-                Width = PreviewLogicalWidth, Page = page,
+                Options = snapshot is null ? null : snapshot.WidgetOptions with { HighlightUntil = null }, snapshot?.MemoryNominal, snapshot?.StackedQuotas,
+                snapshot?.DetailedCountdown, snapshot?.ShowQuotaReset, snapshot?.GpuMemory, ShowNames = instanceSettings.ShowNamesFor(snapshot?.WidgetOptions.ShowNames),
+                Width = PreviewLogicalWidth,
                 Cells = cells.Select(cell => new { cell.Row, cell.Column, cell.Item.Id, cell.Item.ShowTemperature,
                     Lines = cell.Item.Reading.Windows?.Count(window => window.AccountWindow) ?? 1 }) });
             if (layoutShape != shape) { layoutRevision++; layoutShape = shape; InvalidateMeasurement(); }
             measurementCurrent = false;
+            var now = DateTimeOffset.UtcNow;
+            string? highlight = WidgetFrames.HighlightLabel(snapshot, now);
+            highlightShown = highlight is not null;
             if (IsPreviewVisible && snapshot is { WidgetEnabled: true } value && cells.Count > 0)
-                renderer.Build(preview, cells, instanceSettings, value, DateTimeOffset.UtcNow,
-                    id => { selectedId = id; RenderDetail(); Context?.RequestOpenFlyout(); });
+                renderer.Build(preview, cells, instanceSettings, value, now,
+                    id => { selectedId = id; RenderDetail(); Context?.RequestOpenFlyout(); }, highlight: highlight);
             else
             {
                 renderer.Clear();
                 preview.Children.Clear(); preview.RowDefinitions.Clear(); preview.ColumnDefinitions.Clear();
-                if (IsPreviewVisible) preview.Children.Add(Text("NexoBar · indisponível"));
+                if (IsPreviewVisible) preview.Children.Add(Text(DisplayBridge.IsFresh(snapshot, now) ? WidgetFrames.EmptyText(snapshot) ?? "NexoBar · indisponível" : "NexoBar · indisponível"));
                 InvalidateMeasurement();
             }
             measurementDirty = true;
@@ -280,6 +286,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             detail.Children.Add(new TextBlock { Text = "Indisponível. Abra o NexoBar e habilite o modo WidBar. O indicador selecionado precisa estar habilitado.", TextWrapping = TextWrapping.Wrap });
             if (item is not null && ProviderSetup.Requirement(item.Id) is { } requirement)
                 detail.Children.Add(new TextBlock { Text = requirement, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
+            AddSlotFooter();
             return;
         }
         var reading = item.Reading;
@@ -305,6 +312,11 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 detail.Children.Add(Text(Presentation.Bytes(reading.UsedBytes) + " / " + Presentation.Bytes(reading.TotalBytes)));
         }
         detail.Children.Add(Text("Leitura: " + reading.CapturedAt.ToLocalTime().ToString("T"), 10));
+        AddSlotFooter();
+    }
+    private void AddSlotFooter()
+    {
+        if (snapshot?.WidgetOptions.SlotId is { } id) detail!.Children.Add(Text(WidgetFrames.SlotLabel(snapshot, id), 10));
     }
     private static string ResetDetail(DateTimeOffset reset, DateTimeOffset now) =>
         "Renovação: " + reset.ToLocalTime().ToString("g") + " · " + Presentation.Countdown(reset, now, true);

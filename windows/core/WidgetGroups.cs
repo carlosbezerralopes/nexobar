@@ -7,9 +7,8 @@ public enum WidgetGroup { All, Hardware, Ai }
 public static class WidgetGroups
 {
     public const string AllId = "com.nexobar.indicators", HardwareId = "com.nexobar.hardware", AiId = "com.nexobar.ai";
-    public const int ColumnWidth = 150;
+    public const int ColumnWidth = WidgetLimits.ColumnWidth;
     public static string PluginId(WidgetGroup group) => group switch { WidgetGroup.Hardware => HardwareId, WidgetGroup.Ai => AiId, _ => AllId };
-    public static string DisplayName(WidgetGroup group) => group switch { WidgetGroup.Hardware => "NexoBar · Hardware", WidgetGroup.Ai => "NexoBar · IA", _ => "NexoBar" };
     public static WidgetGroup FromPluginId(string? id) => id switch { HardwareId => WidgetGroup.Hardware, AiId => WidgetGroup.Ai, _ => WidgetGroup.All };
     // "--widbar-pipe=widbar.com.nexobar.ai.<hash>": the plugin id sits between the "widbar." prefix and the last dot.
     public static WidgetGroup FromCommandLine(IEnumerable<string>? arguments)
@@ -20,6 +19,12 @@ public static class WidgetGroups
         string rest = pipe[prefix.Length..]; int dot = rest.LastIndexOf('.');
         return dot > 0 ? FromPluginId(rest[..dot]) : WidgetGroup.All;
     }
+    // Catalog item -> factory slot (Slot 1 · Slot 2 · Slot 3); the instance may choose another one.
+    public static string DefaultSlot(WidgetGroup group) => group switch { WidgetGroup.Hardware => "2", WidgetGroup.Ai => "3", _ => "1" };
+    public static string ResolveSlot(WidgetGroup group, string? instanceSlot) => instanceSlot is "1" or "2" or "3" ? instanceSlot : DefaultSlot(group);
+    // The instance's own width wins; otherwise the slot's width. Always inside the NexoBar limits.
+    public static int EffectiveWidth(int? instanceOverride, int slotWidth) =>
+        Math.Clamp(instanceOverride ?? slotWidth, WidgetLimits.MinWidth, WidgetLimits.MaxWidth);
     // Agents and quota sources belong to IA; everything else (CPU, GPU, RAM, disks, future sensors) is hardware.
     public static bool Contains(WidgetGroup group, string id) => group switch
     {
@@ -43,10 +48,10 @@ public static class WidgetGroups
     // Default width of a group widget: as many 150 px columns as its widest row, never above the NexoBar width.
     public static int DefaultWidth(DisplaySnapshot? filtered, WidgetGroup group)
     {
-        int limit = Math.Clamp(filtered?.WidgetOptions.Width ?? 600, 120, 600);
+        int limit = Math.Clamp(filtered?.WidgetOptions.Width ?? WidgetLimits.MaxWidth, WidgetLimits.MinWidth, WidgetLimits.MaxWidth);
         if (group == WidgetGroup.All || filtered is null) return limit;
         var placed = filtered.WidgetOptions.Placements ?? [];
         int columns = placed.Count > 0 ? placed.GroupBy(p => p.Row).Max(g => g.Count()) : Math.Min(filtered.Indicators.Count, 4);
-        return Math.Clamp(Math.Max(columns, 1) * ColumnWidth, 150, limit);
+        return Math.Clamp(Math.Max(columns, 1) * ColumnWidth, WidgetLimits.ColumnWidth, limit);
     }
 }

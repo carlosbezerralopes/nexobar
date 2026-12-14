@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using NexoBar.Core;
 
 int count = 0;
@@ -607,6 +608,162 @@ foreach (var (input, expected) in new[] { (-1,0), (0,0), (4,4), (12,12), (13,12)
     Check(!ClaudeAccountHelper.CanDeleteFolder(home, second) && !ClaudeAccountHelper.CanDeleteFolder(home, Path.Combine(home, ".claude")) && !ClaudeAccountHelper.CanDeleteFolder(home, Path.GetTempPath()) && ClaudeAccountHelper.CanDeleteFolder(home, removable) && ClaudeAccountHelper.DeleteFolder(home, removable) && !Directory.Exists(removable) && !ClaudeAccountHelper.DeleteFolder(home, second) && Directory.Exists(second),
         "claude helper: only helper-style ~/.claude-* folders can be deleted; others are refused and kept");
     Directory.Delete(home, true);
+}
+// ---- Widget slots (S1): model, operations, migration and bridge contract ----
+{
+    string[] RowOf(WidgetSlot s, int row) => WidgetSlotOps.RowIds(s, row).ToArray();
+    string slotDir = Path.Combine(directory, "slots"); Directory.CreateDirectory(slotDir);
+    Check(WidgetLimits.SlotCount == 3 && WidgetLimits.MaxItemsPerSlot == 12 && WidgetLimits.MaxRows == 2 && WidgetLimits.ColumnWidth == 150 && WidgetLimits.MinWidth == 120 && WidgetLimits.MaxWidth == 600, "slots: limits are 3 slots, 12 items, 2 rows, 150 px columns, 120 to 600 px");
+
+    // Fresh profile: factory slots.
+    string freshPath = Path.Combine(slotDir, "fresh.json");
+    var fresh = Preferences.Load(freshPath);
+    var f1 = fresh.Displays.WidgetSlots![0]; var f2 = fresh.Displays.WidgetSlots[1]; var f3 = fresh.Displays.WidgetSlots[2];
+    Check(fresh.Displays.WidgetSlots.Count == 3 && fresh.Displays.WidgetSlots.Select(s => s.Id).SequenceEqual(["1", "2", "3"]) && f1.Name == "Principal" && f2.Name == "Hardware" && f3.Name == "IA" &&
+        f1.Rows == 2 && f2.Rows == 1 && f3.Rows == 2 && f1.AutoAdd == "all" && f2.AutoAdd == "hardware" && f3.AutoAdd == "ai" && fresh.Displays.WidgetSlots.All(s => s.Enabled && s.Width is null && s.ShowNames && s.Alignment == "left" && s.RowGap == 4), "slots: fresh profile gets the factory slots (Principal, Hardware, IA)");
+    Check(RowOf(f1, 0).SequenceEqual(["cpu", "memory"]) && RowOf(f1, 1).SequenceEqual(["claude", "antigravity", "kiro", "codex"]) && RowOf(f2, 0).SequenceEqual(["cpu", "memory"]) && RowOf(f3, 0).SequenceEqual(["claude"]) && RowOf(f3, 1).SequenceEqual(["antigravity", "kiro", "codex"]), "slots: factory content skips disabled providers and splits Claude from the other agents in the IA slot");
+    Check(fresh.SchemaVersion == 1 && !fresh.Displays.WidgetRotate && fresh.SettingsTheme == "dark" && fresh.Displays.WidgetKnownIds.Contains("copilot") && fresh.Displays.WidgetKnownIds.Contains("cpu") && Preferences.Load(freshPath).Displays.WidgetSlots!.Count == 3, "slots: fresh profile keeps schema 1, rotation off, dark settings theme and knows every current indicator");
+    var factoryHw = WidgetSlotOps.Factory(["claude:ab12cd34", "disk:0", "kiro", "gpu:a", "memory", "claude", "cpu", "antigravity", "codex"]);
+    Check(RowOf(factoryHw[0], 0).SequenceEqual(["cpu", "gpu:a", "memory", "disk:0"]) && RowOf(factoryHw[0], 1).SequenceEqual(["claude:ab12cd34", "claude", "antigravity", "kiro", "codex"]) && RowOf(factoryHw[2], 0).SequenceEqual(["claude:ab12cd34", "claude"]), "slots: factory order is CPU, GPUs, RAM, disks and Claude accounts before the other agents");
+
+    // Migration of the real profile shape: 9 items, rotation on, 8 per page, width 600.
+    string home = Path.Combine(slotDir, "home"); string accountDir = Path.Combine(home, ".claude-desktop"); Directory.CreateDirectory(accountDir);
+    string accountId = ClaudeSources.IdFor(accountDir);
+    var legacy = new Preferences { ClaudeAccounts = [new("Claude Desktop", accountDir)] };
+    legacy.Indicators = [new("cpu", "CPU"), new("gpu:x", "GPU"), new("memory", "RAM"), new("disk:0", "SSD"), new("claude", "Claude"), new(accountId, "Claude Desktop"),
+        new("antigravity", "Antigravity"), new("kiro", "Kiro"), new("codex", "Codex"), new("copilot", "Copilot", false)];
+    legacy.Displays = new DisplayOptions { WidgetRotate = true, WidgetItemsPerPage = 8, WidgetWidth = 600, WidgetLayout = "customRows", WidgetEnabled = true, WidgetRowGap = 6, WidgetAlignment = "center",
+        WidgetPlacements = [new("cpu", 0, 0), new("gpu:x", 0, 1), new("memory", 0, 2), new("disk:0", 0, 3), new("claude", 1, 0), new(accountId, 1, 1), new("antigravity", 1, 2), new("kiro", 1, 3), new("codex", 1, 4)] };
+    string legacyPath = Path.Combine(slotDir, "legacy.json"); legacy.Save(legacyPath);
+    var legacyJson = JsonNode.Parse(File.ReadAllText(legacyPath))!;
+    Check(legacyJson["Displays"]!["WidgetSlots"] is null && legacyJson["Displays"]!["WidgetRotate"]!.GetValue<bool>(), "slots: legacy fixture has no slots and rotation on");
+    var migrated = Preferences.Load(legacyPath);
+    var m1 = migrated.Displays.WidgetSlots![0]; var m2 = migrated.Displays.WidgetSlots[1]; var m3 = migrated.Displays.WidgetSlots[2];
+    Check(RowOf(m1, 0).SequenceEqual(["cpu", "gpu:x", "memory", "disk:0"]) && RowOf(m1, 1).SequenceEqual(["claude", accountId, "antigravity", "kiro", "codex"]) && m1.Rows == 2 && m1.Width == 600 && m1.Name == "Principal" && m1.AutoAdd == "all", "slots: migration keeps all 9 items of the real profile in Slot 1, 2 rows, width 600");
+    Check(RowOf(m2, 0).SequenceEqual(["cpu", "gpu:x", "memory", "disk:0"]) && m2.Rows == 1 && m2.Width is null && m2.AutoAdd == "hardware", "slots: migration Slot 2 is the hardware in one row with automatic width");
+    Check(RowOf(m3, 0).SequenceEqual(["claude", accountId, "antigravity", "kiro", "codex"]) && m3.Rows == 1 && m3.Items.All(x => x.Row == 0) && m3.Width is null && m3.AutoAdd == "ai", "slots: migration Slot 3 compacts the agents into one row of 5");
+    Check(migrated.Displays.WidgetSlots.All(s => s.Alignment == "center" && s.RowGap == 6 && s.Enabled && s.ShowNames) && !migrated.Displays.WidgetRotate && migrated.Displays.WidgetMigrationDropped == 0 && migrated.Displays.WidgetKnownIds.Contains("copilot") && migrated.Displays.WidgetKnownIds.Contains(accountId), "slots: migration keeps alignment and gap, turns rotation off and records every indicator as known");
+    var enabledMigrated = migrated.EnabledIds();
+    Check(WidgetSlotOps.EffectiveWidth(m1, enabledMigrated) == 600 && WidgetSlotOps.EffectiveWidth(m2, enabledMigrated) == 600 && WidgetSlotOps.EffectiveWidth(m3, enabledMigrated) == 600, "slots: effective widths of the migrated profile are 600 px");
+    // Idempotence, schema 1 and old fields intact.
+    string savedPath = Path.Combine(slotDir, "migrated.json"); migrated.Save(savedPath);
+    var savedJson = JsonNode.Parse(File.ReadAllText(savedPath))!;
+    string[] touched = ["WidgetRotate", "WidgetSlots", "WidgetKnownIds", "WidgetMigrationDropped", "WidgetMigratedAt"];
+    bool oldIntact = legacyJson["Displays"]!.AsObject().Where(p => !touched.Contains(p.Key)).All(p => savedJson["Displays"]![p.Key]?.ToJsonString() == p.Value?.ToJsonString());
+    Check(migrated.Displays.WidgetMigratedAt is not null && Preferences.Load(Path.Combine(directory, "nonexistent-profile.json")).Displays.WidgetMigratedAt is null, "slots: migration records its date for the overview notice; a fresh profile has none");
+    Check(oldIntact && savedJson["SchemaVersion"]!.GetValue<int>() == 1 && savedJson["Displays"]!["WidgetSlots"]!.AsArray().Count == 3 && !savedJson["Displays"]!["WidgetRotate"]!.GetValue<bool>() && savedJson["ClaudeAccounts"]![0]!["Id"]!.GetValue<string>() == accountId, "slots: migration leaves schema 1 and every old field in the JSON, only rotation changes");
+    var again = Preferences.Load(savedPath); string again1 = JsonSerializer.Serialize(again.Displays.WidgetSlots);
+    Check(again1 == JsonSerializer.Serialize(migrated.Displays.WidgetSlots) && !WidgetSlotOps.Migrate(again.Displays, again.EnabledIds(), again.Indicators.Select(p => p.Id).ToList()) && JsonSerializer.Serialize(again.Displays.WidgetSlots) == again1, "slots: migration is idempotent and round-trips");
+    Check(!again1.Contains("HighlightUntil"), "slots: Identificar highlight is never persisted");
+    // Horizontal and twoRows layouts, and more than 12 items.
+    var hz = new DisplayOptions { WidgetLayout = "horizontal", WidgetWidth = 402 }; WidgetSlotOps.Migrate(hz, ["cpu", "claude", "kiro"], ["cpu", "claude", "kiro"]);
+    Check(hz.WidgetSlots![0].Rows == 1 && RowOf(hz.WidgetSlots[0], 0).SequenceEqual(["cpu", "claude", "kiro"]) && hz.WidgetSlots[0].Width == 402 && RowOf(hz.WidgetSlots[2], 0).SequenceEqual(["claude", "kiro"]), "slots: horizontal layout migrates to one row");
+    var tr = new DisplayOptions { WidgetLayout = "twoRows" }; WidgetSlotOps.Migrate(tr, ["cpu", "memory", "claude", "kiro"], ["cpu", "memory", "claude", "kiro"]);
+    Check(RowOf(tr.WidgetSlots![0], 0).SequenceEqual(["cpu", "claude"]) && RowOf(tr.WidgetSlots[0], 1).SequenceEqual(["memory", "kiro"]), "slots: twoRows layout alternates rows like the old pages");
+    string[] many = Enumerable.Range(0, 14).Select(n => "disk:" + n).ToArray(); var big = new DisplayOptions(); WidgetSlotOps.Migrate(big, many, many);
+    Check(big.WidgetSlots![0].Items.Count == 12 && big.WidgetSlots[1].Items.Count == 12 && big.WidgetMigrationDropped == 2 && big.WidgetSlots[0].Items.Select(x => x.Id).SequenceEqual(many.Take(12)), "slots: migration caps Slot 1 at 12 items and records how many were left out");
+
+    // Normalization.
+    var junk = new List<WidgetSlot>
+    {
+        new() { Id = "1", Name = "  \u0007Bad\nName that is far too long for a slot label  ", Rows = 5, Width = 9999, Alignment = "nope", RowGap = 99, AutoAdd = "weird",
+            Items = Enumerable.Range(0, 20).Select(n => new WidgetPlacement("id" + n, n % 2 + 3, 20 - n)).Append(new("id0", 0, 0)).Append(new("", 0, 0)).ToList() },
+        new() { Id = "1", Name = "Dup" }, new() { Id = "7", Name = "Seven" },
+        new() { Id = "3", Rows = 0, Width = 5, Items = [new("cpu", 1, 4), new("cpu", 0, 0), new("kiro", 0, 2)] },
+    };
+    var normal = WidgetSlotOps.Normalize(junk);
+    Check(normal.Select(s => s.Id).SequenceEqual(["1", "2", "3"]) && normal[0].Name.Length <= 32 && !normal[0].Name.Any(char.IsControl) && normal[0].Rows == 2 && normal[0].Width == 600 && normal[0].Alignment == "left" && normal[0].RowGap == 12 && normal[0].AutoAdd == "all" &&
+        normal[1].Name == "Hardware" && normal[1].Rows == 1 && normal[1].Items.Count == 0, "slots: normalize forces three slots with valid names, rows, width, alignment, gap and mode");
+    Check(normal[0].Items.Count == 12 && normal[0].Items.Select(x => x.Id).Distinct().Count() == 12 && normal[0].Items.All(x => x.Row is 0 or 1) && normal[0].Items.GroupBy(x => x.Row).All(g => g.Select(x => x.Order).SequenceEqual(Enumerable.Range(0, g.Count()))), "slots: normalize drops duplicates and invalid ids, caps 12 items, clamps rows and compacts order");
+    Check(normal[2].Rows == 1 && normal[2].Width == 120 && normal[2].Items.Select(x => x.Id).SequenceEqual(["kiro", "cpu"]) && normal[2].Items.All(x => x.Row == 0), "slots: normalize keeps the first repeat, folds rows to the slot's row count and enforces the minimum width");
+    Check(WidgetSlotOps.Normalize(null).Count == 3 && WidgetSlotOps.Normalize([]).All(s => s.Items.Count == 0), "slots: normalize completes a missing list with the factory slots");
+
+    // Operations.
+    var ops = WidgetSlotOps.Clone(WidgetSlotOps.Factory(["cpu", "memory", "claude", "kiro"]));
+    Check(WidgetSlotOps.Add(ops[1], "disk:0", 0, 1) && RowOf(ops[1], 0).SequenceEqual(["cpu", "disk:0", "memory"]) && !WidgetSlotOps.Add(ops[1], "cpu", 0, 0) && !WidgetSlotOps.Add(ops[1], "", 0, 0) && WidgetSlotOps.SlotsWith(ops, "cpu") == 2, "slots: Add inserts at an index and refuses repeats and invalid ids");
+    Check(WidgetSlotOps.Move(ops[1], "memory", 0, 0) && RowOf(ops[1], 0).SequenceEqual(["memory", "cpu", "disk:0"]) && WidgetSlotOps.Move(ops[1], "memory", 0, 2) && RowOf(ops[1], 0).SequenceEqual(["cpu", "disk:0", "memory"]) && !WidgetSlotOps.Move(ops[1], "ghost", 0, 0), "slots: Move reorders inside a slot (index counts the row after removal)");
+    Check(WidgetSlotOps.Move(ops, "kiro", "1", "2", 0, 0) && !WidgetSlotOps.Contains(ops[0], "kiro") && RowOf(ops[1], 0)[0] == "kiro" && WidgetSlotOps.Move(ops, "cpu", "2", "1", 1, 0) && !WidgetSlotOps.Contains(ops[1], "cpu") && RowOf(ops[0], 0).SequenceEqual(["cpu", "memory"]), "slots: Move works between slots; a target that already shows the indicator only loses it from the source");
+    var packed = WidgetSlotOps.Clone(WidgetSlotOps.Factory(["cpu"])); for (int n = 0; n < 11; n++) WidgetSlotOps.Add(packed[1], "disk:" + n, 0, 99);
+    WidgetSlotOps.Add(packed[0], "zz", 0, 0); string[] packedBefore = packed[1].Items.Select(x => x.Id).ToArray();
+    Check(packed[1].Items.Count == 12 && !WidgetSlotOps.Add(packed[1], "extra", 0, 0) && !WidgetSlotOps.Move(packed, "zz", "1", "2", 0, 0) && WidgetSlotOps.Contains(packed[0], "zz") && packed[1].Items.Select(x => x.Id).SequenceEqual(packedBefore), "slots: a full slot refuses Add and cross-slot Move, changing nothing");
+    var rows = WidgetSlotOps.Clone(WidgetSlotOps.Factory(["cpu", "memory", "claude", "kiro"]))[0];
+    WidgetSlotOps.SetRows(rows, 1);
+    Check(rows.Rows == 1 && RowOf(rows, 0).SequenceEqual(["cpu", "memory", "claude", "kiro"]) && rows.Items.All(x => x.Row == 0), "slots: SetRows 2 to 1 appends the second row to the first");
+    WidgetSlotOps.SetRows(rows, 2); Check(rows.Rows == 2 && RowOf(rows, 1).Length == 0 && WidgetSlotOps.Move(new[] { rows }, "kiro", "1", "1", 1, 0) && RowOf(rows, 1).SequenceEqual(["kiro"]), "slots: SetRows 1 to 2 adds an empty row to drag into");
+    Check(WidgetSlotOps.Remove(rows, "kiro") && !WidgetSlotOps.Contains(rows, "kiro") && !WidgetSlotOps.Remove(rows, "kiro"), "slots: Remove takes an item out once");
+
+    // Presets with undo.
+    var presetOptions = new DisplayOptions(); string[] ids = ["cpu", "gpu:a", "memory", "claude", "claude:ab12cd34", "antigravity", "kiro", "codex"];
+    presetOptions.WidgetSlots = WidgetSlotOps.Factory(ids); string beforePreset = JsonSerializer.Serialize(presetOptions.WidgetSlots);
+    var undo = WidgetSlotOps.ApplyPreset(presetOptions, "two", ids); var two = presetOptions.WidgetSlots!;
+    Check(!two[0].Enabled && two[1].Enabled && two[2].Enabled && two[1].Rows == 1 && two[2].Rows == 2 && RowOf(two[1], 0).SequenceEqual(["cpu", "gpu:a", "memory"]) && RowOf(two[2], 0).SequenceEqual(["claude", "claude:ab12cd34"]) && RowOf(two[2], 1).SequenceEqual(["antigravity", "kiro", "codex"]), "slots: preset Dois widgets turns Slot 1 off and keeps Hardware in 1 row and IA in 2");
+    presetOptions.WidgetSlots = undo; Check(JsonSerializer.Serialize(presetOptions.WidgetSlots) == beforePreset, "slots: the previous slots returned by a preset restore exactly (Desfazer)");
+    var three = WidgetSlotOps.Preset("three", ids); var one = WidgetSlotOps.Preset("one", ids); var factoryAgain = WidgetSlotOps.Preset("factory", ids);
+    Check(three.Select(s => s.Name).SequenceEqual(["Hardware", "Claude", "Outras IAs"]) && three.All(s => s.Enabled && s.Rows == 1) && RowOf(three[1], 0).SequenceEqual(["claude", "claude:ab12cd34"]) && RowOf(three[2], 0).SequenceEqual(["antigravity", "kiro", "codex"]), "slots: preset Tres widgets splits Hardware, Claude and the other agents");
+    Check(one[0].Enabled && !one[1].Enabled && !one[2].Enabled && one[0].Rows == 2 && one[0].Items.Count == 8 && JsonSerializer.Serialize(factoryAgain) == beforePreset && WidgetSlotOps.PresetNames.Length == 4, "slots: preset Um widget keeps everything in Slot 1 and the factory preset equals the factory slots");
+
+    // New indicators.
+    var auto = new DisplayOptions(); string[] known = ["cpu", "memory", "claude", "kiro"]; auto.WidgetSlots = WidgetSlotOps.Factory(known); auto.WidgetKnownIds = known.ToList();
+    string[] current = ["cpu", "memory", "claude", "kiro", "gpu:new", "claude:11112222", "disk:0"];
+    Check(WidgetSlotOps.AutoAddNew(auto, current, current) && RowOf(auto.WidgetSlots[0], 0).SequenceEqual(["cpu", "gpu:new", "memory", "disk:0"]) && RowOf(auto.WidgetSlots[0], 1).SequenceEqual(["claude", "claude:11112222", "kiro"]) &&
+        RowOf(auto.WidgetSlots[1], 0).SequenceEqual(["cpu", "gpu:new", "memory", "disk:0"]) && RowOf(auto.WidgetSlots[2], 0).SequenceEqual(["claude", "claude:11112222"]) && RowOf(auto.WidgetSlots[2], 1).SequenceEqual(["kiro"]), "slots: a new GPU goes before RAM, a new Claude account after the last Claude, by the slot's accepted category");
+    WidgetSlotOps.Remove(auto.WidgetSlots[1], "gpu:new");
+    Check(!WidgetSlotOps.AutoAddNew(auto, current, current) && !WidgetSlotOps.Contains(auto.WidgetSlots[1], "gpu:new") && auto.WidgetKnownIds.Contains("gpu:new"), "slots: an item the person removed never comes back");
+    string[] later = [.. current, "gpu:late"]; auto.WidgetSlots[0].AutoAdd = "none"; auto.WidgetSlots[2].Enabled = false;
+    Check(WidgetSlotOps.AutoAddNew(auto, later, later) && !WidgetSlotOps.Contains(auto.WidgetSlots[0], "gpu:late") && WidgetSlotOps.Contains(auto.WidgetSlots[1], "gpu:late") && !WidgetSlotOps.Contains(auto.WidgetSlots[2], "gpu:late"), "slots: AutoAdd none and disabled slots ignore new indicators");
+    var roomy = new DisplayOptions { WidgetSlots = WidgetSlotOps.Factory(["cpu"]), WidgetKnownIds = ["cpu"] };
+    for (int n = 0; n < 11; n++) WidgetSlotOps.Add(roomy.WidgetSlots[1], "disk:" + n, 0, 99);
+    WidgetSlotOps.AutoAddNew(roomy, ["cpu", "gpu:z"], ["cpu", "gpu:z"]);
+    Check(roomy.WidgetSlots[1].Items.Count == 12 && !WidgetSlotOps.Contains(roomy.WidgetSlots[1], "gpu:z") && WidgetSlotOps.Contains(roomy.WidgetSlots[0], "gpu:z") && !WidgetSlotOps.AutoAddNew(new DisplayOptions(), ["cpu"], ["cpu"]), "slots: a slot without room is skipped and an unmigrated profile is untouched");
+    var disabledNew = new DisplayOptions { WidgetSlots = WidgetSlotOps.Factory(["cpu"]), WidgetKnownIds = ["cpu"] };
+    WidgetSlotOps.AutoAddNew(disabledNew, ["cpu"], ["cpu", "gpu:igpu"]);
+    Check(!WidgetSlotOps.Contains(disabledNew.WidgetSlots[0], "gpu:igpu") && disabledNew.WidgetKnownIds.Contains("gpu:igpu"), "slots: a new indicator that is off becomes known but is not placed");
+    // Glue in Preferences: Discover and account sync.
+    var glue = Preferences.Load(Path.Combine(slotDir, "glue.json")); glue.Indicators = [new("cpu", "CPU"), new("memory", "RAM"), new("claude", "Claude")]; glue.Displays.WidgetSlots = WidgetSlotOps.Factory(glue.EnabledIds()); glue.Displays.WidgetKnownIds = ["cpu", "memory", "claude"];
+    var gpuReading = new Reading("gpu:0", "NVIDIA", now);
+    bool glueFound = glue.Discover([gpuReading]); bool discoveredAgain = glue.Discover([gpuReading]);
+    Check(glueFound && !discoveredAgain && RowOf(glue.Displays.WidgetSlots![1], 0).SequenceEqual(["cpu", "gpu:0", "memory"]) && glue.Displays.WidgetSlots[0].Items.Count(x => x.Id == "gpu:0") == 1, "slots: Discover places a new GPU once");
+    string extra = Path.Combine(home, ".claude-extra"); Directory.CreateDirectory(extra); string extraId = ClaudeSources.IdFor(extra);
+    glue.ClaudeAccounts = [new("Extra", extra)]; bool synced = glue.SyncClaudeAccounts(home);
+    Check(synced && WidgetSlotOps.Contains(glue.Displays.WidgetSlots[2], extraId) && glue.Displays.WidgetKnownIds.Contains(extraId), "slots: a new Claude account joins the slots that accept IA");
+    glue.ClaudeAccounts = []; glue.SyncClaudeAccounts(home);
+    Check(glue.Displays.WidgetSlots.All(s => !WidgetSlotOps.Contains(s, extraId)) && !glue.Displays.WidgetKnownIds.Contains(extraId), "slots: a removed Claude account leaves the slots and the known list");
+
+    var threeOptions = new DisplayOptions { WidgetSlots = WidgetSlotOps.Preset("three", ids), WidgetKnownIds = ids.ToList() };
+    string[] withNew = [.. ids, "claude:99998888"];
+    WidgetSlotOps.AutoAddNew(threeOptions, withNew, withNew);
+    Check(WidgetSlotOps.Contains(threeOptions.WidgetSlots[1], "claude:99998888") && !WidgetSlotOps.Contains(threeOptions.WidgetSlots[2], "claude:99998888") && !WidgetSlotOps.Contains(threeOptions.WidgetSlots[0], "claude:99998888"), "slots: after the Tres widgets preset a new Claude account joins the Claude slot");
+
+    // Instance resolution and widths.
+    Check(WidgetGroups.DefaultSlot(WidgetGroup.All) == "1" && WidgetGroups.DefaultSlot(WidgetGroup.Hardware) == "2" && WidgetGroups.DefaultSlot(WidgetGroup.Ai) == "3" &&
+        WidgetGroups.ResolveSlot(WidgetGroup.Hardware, "auto") == "2" && WidgetGroups.ResolveSlot(WidgetGroup.Hardware, null) == "2" && WidgetGroups.ResolveSlot(WidgetGroup.Hardware, "3") == "3" && WidgetGroups.ResolveSlot(WidgetGroup.Ai, "9") == "3" && WidgetGroups.ResolveSlot(WidgetGroup.All, "") == "1", "slots: ResolveSlot uses the catalog item for auto and the instance choice otherwise");
+    Check(WidgetGroups.EffectiveWidth(null, 450) == 450 && WidgetGroups.EffectiveWidth(300, 450) == 300 && WidgetGroups.EffectiveWidth(9999, 450) == 600 && WidgetGroups.EffectiveWidth(5, 450) == 120 && WidgetGroups.EffectiveWidth(null, 9999) == 600, "slots: instance width wins over the slot width and both stay in 120 to 600");
+    var autoWidth = WidgetSlotOps.Factory(["cpu", "memory", "claude"])[1]; var widthIds = new[] { "cpu", "memory" };
+    Check(WidgetSlotOps.EffectiveWidth(autoWidth, widthIds) == 300 && WidgetSlotOps.EffectiveWidth(autoWidth, new[] { "cpu" }) == 150 && WidgetSlotOps.EffectiveWidth(new WidgetSlot { Width = 420 }, widthIds) == 420 && WidgetSlotOps.EffectiveWidth(new WidgetSlot { Items = Enumerable.Range(0, 6).Select(n => new WidgetPlacement("a" + n, 0, n)).ToList() }, Enumerable.Range(0, 6).Select(n => "a" + n).ToArray()) == 600, "slots: automatic width is 150 px per column of the widest enabled row, within 150 to 600");
+
+    // Bridge contract.
+    string key = "slot-test";
+    string legacyIdentity = Environment.UserDomainName + "\\" + Environment.UserName + "\n" + key;
+    string independent = "NexoBar.Display.v1." + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(legacyIdentity)))[..24];
+    string independentDefault = "NexoBar.Display.v1." + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.UserDomainName + "\\" + Environment.UserName + "\ndefault")))[..24];
+    Check(DisplayBridge.PipeName(key) == independent && DisplayBridge.PipeName() == independentDefault && DisplayBridge.PipeName(key, null) == independent, "slots: the legacy pipe name is unchanged");
+    var slotPipes = new[] { "1", "2", "3" }.Select(id => DisplayBridge.PipeName(key, id)).ToArray();
+    Check(slotPipes.Append(independent).Distinct().Count() == 4 && slotPipes.All(p => p.StartsWith("NexoBar.Display.v1.") && p.Length == independent.Length) && DisplayBridge.PipeName(key, "2") == slotPipes[1], "slots: each slot has its own stable pipe, distinct from the legacy one");
+    var optionsNew = new DisplayWidgetOptions(ItemsPerPage: 99, Layout: "customRows", Width: 9999, SlotId: "2", SlotName: "  Meu\u0007 Slot  ", ShowNames: false, HighlightUntil: now.AddSeconds(5)).Normalize();
+    Check(optionsNew.ItemsPerPage == 12 && optionsNew.Width == 600 && optionsNew.SlotId == "2" && optionsNew.SlotName == "Meu Slot" && optionsNew.ShowNames == false && optionsNew.HighlightUntil == now.AddSeconds(5) && new DisplayWidgetOptions(SlotId: "9", SlotName: "x").Normalize() is { SlotId: null, SlotName: null } && new DisplayWidgetOptions(ItemsPerPage: -3).Normalize().ItemsPerPage == 1, "slots: frame options allow 12 items and clean the slot id and name");
+    string[] twelve = Enumerable.Range(0, 12).Select(n => "id" + n).ToArray();
+    Check(WidgetPaging.PageCount(12, 12) == 1 && WidgetPaging.Page(twelve, 0, 12).Count == 12 && WidgetPaging.PageCount(14, 8) == 2 && WidgetPaging.LayoutPage(twelve, x => x, 0, 12, "customRows", twelve.Select((id, i) => new WidgetPlacement(id, i / 6, i % 6))).Count == 12, "slots: layout pages hold up to 12 items while the old 8-per-page pages still count the same");
+    var frame = new DisplaySnapshot(1, DateTimeOffset.UtcNow, true, new DisplayWidgetOptions(SlotId: "1", SlotName: "Principal"), [], true, true, true, Slots: [new("1", "Principal", true, 9), new("2", "Hardware", false, 0), new("3", "IA", true, 5)]);
+    var oldReader = JsonSerializer.Deserialize<DisplaySnapshot>(JsonSerializer.SerializeToUtf8Bytes(frame));
+    string oldShapeJson = """{"SchemaVersion":1,"CapturedAt":"2026-01-01T00:00:00Z","WidgetEnabled":true,"WidgetOptions":{"ItemsPerPage":5,"Layout":"customRows","Width":402},"Indicators":[],"MemoryNominal":true,"StackedQuotas":false,"DetailedCountdown":false}""";
+    var oldFrame = JsonSerializer.Deserialize<DisplaySnapshot>(oldShapeJson)!;
+    Check(DisplayBridge.IsFresh(frame, DateTimeOffset.UtcNow) && oldReader!.Slots!.Count == 3 && oldReader.WidgetOptions.SlotName == "Principal" && oldFrame.Slots is null && oldFrame.WidgetOptions.SlotId is null && oldFrame.WidgetOptions.ShowNames is null && !DisplayBridge.IsFresh(frame with { Slots = Enumerable.Range(0, 4).Select(n => new DisplaySlotSummary("1", "x", true, 0)).ToArray() }, DateTimeOffset.UtcNow), "slots: the frame carries a slot summary additively; a frame without the new fields still parses and a long summary is refused");
+
+    // Settings theme and corrupt values.
+    Check(Preferences.NormalizeSettingsTheme("system") == "system" && Preferences.NormalizeSettingsTheme("light") == "dark" && Preferences.NormalizeSettingsTheme(null) == "dark", "slots: the settings theme is dark or system");
+    string corruptPath = Path.Combine(slotDir, "corrupt.json"); File.WriteAllText(corruptPath, """{"SchemaVersion":1,"SettingsTheme":"neon","Indicators":[{"Id":"cpu","Label":"CPU"}],"Displays":{"WidgetSlots":[{"Id":"2","Name":"X","Rows":9,"Items":[{"Id":"cpu","Row":4,"Order":-1}]}],"WidgetKnownIds":["a","a","",null]}}""");
+    var corrupt = Preferences.Load(corruptPath);
+    Check(corrupt.SettingsTheme == "dark" && corrupt.Displays.WidgetSlots!.Count == 3 && corrupt.Displays.WidgetSlots[1].Rows == 2 && corrupt.Displays.WidgetSlots[1].Items[0] is { Row: 1, Order: 0 } && corrupt.Displays.WidgetKnownIds.Contains("a") && corrupt.Displays.WidgetKnownIds.Count(x => x == "a") == 1, "slots: corrupt slot data loads normalized instead of failing");
 }
 Console.WriteLine($"SUCCESS {count} checks; no authenticated CLI or native Windows calls executed.");
 sealed class FakeTerminal : IClaudeTerminal { public List<(string? Dir, string Work, string Script)> Opened = []; public bool Open(string? configDir, string workingDirectory, string script) { Opened.Add((configDir, workingDirectory, script)); return true; } }

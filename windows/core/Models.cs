@@ -32,6 +32,9 @@ public sealed class Preferences
     public bool DetailedCountdown { get; set; } = true;
     public bool ShowQuotaReset { get; set; } = true;
     public bool ResetAlerts { get; set; } = true;
+    // Theme of the options window only: "dark" (factory) or "system". Strip, tray and detail follow the system as before.
+    public string SettingsTheme { get; set; } = "dark";
+    public static string NormalizeSettingsTheme(string? theme) => theme == "system" ? "system" : "dark";
     // GPU memory shown on the strip, tray and widget: "dedicated" (factory), "shared" or "both". Absent or unknown = dedicated.
     // Shared use is read from the D3D counters; its limit and a combined total are not exposed by the sensor backend, so "total" is not offered.
     public string GpuMemory { get; set; } = "dedicated";
@@ -105,7 +108,7 @@ public sealed class Preferences
             Indicators.Insert(Indicators.FindLastIndex(p => ClaudeSources.IsClaudeId(p.Id)) + 1, new(account.Id, account.Label));
             changed = true;
         }
-        return changed;
+        return SyncWidgetSlots() | changed;
     }
     public static readonly string[] Providers = ["claude", "codex", "kiro", "copilot", "antigravity", "cursor", "grok", "opencode", "glm"];
     public static List<IndicatorPreference> Defaults() => [new("cpu", "CPU"), new("memory", "RAM"),
@@ -131,9 +134,29 @@ public sealed class Preferences
                 Indicators.Insert(index, new(reading.Id, label, enabled));
                 changed = true;
             }
-        return changed;
+        return SyncWidgetSlots() | changed;
     }
     static bool IsIntegrated(string id) => id.Contains("integrated", StringComparison.OrdinalIgnoreCase);
+    // Ids of the enabled indicators in preference order (what the slots can show) and of all indicators.
+    public List<string> EnabledIds() => Indicators.Where(p => p.Enabled).Select(p => p.Id).ToList();
+    // Fresh profile: three factory slots from the enabled indicators; every current indicator is already known.
+    public void EnsureWidgetSlots()
+    {
+        Displays ??= new();
+        if (Displays.WidgetSlots is not null) return;
+        Displays.WidgetSlots = WidgetSlotOps.Factory(EnabledIds());
+        Displays.WidgetKnownIds = WidgetSlotOps.NormalizeKnownIds(Indicators.Select(p => p.Id));
+        Displays.WidgetRotate = false;
+        Displays.Normalize();
+    }
+    // Keeps the slots in step with the indicators: new ones join slots that accept them, removed Claude accounts leave. No-op before migration.
+    public bool SyncWidgetSlots()
+    {
+        if (Displays?.WidgetSlots is null) return false;
+        var all = Indicators.Select(p => p.Id).ToList();
+        bool changed = WidgetSlotOps.Forget(Displays, all);
+        return WidgetSlotOps.AutoAddNew(Displays, EnabledIds(), all) | changed;
+    }
     public static string DefaultLabel(string id) => Defaults().FirstOrDefault(p => p.Id == id)?.Label ?? id;
     public void Move(string id, int direction)
     {
@@ -144,21 +167,28 @@ public sealed class Preferences
     {
         try
         {
-            if (!File.Exists(path) || new FileInfo(path).Length > 128 * 1024) return new();
+            if (!File.Exists(path) || new FileInfo(path).Length > 128 * 1024) return Fresh();
             var result = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(path));
-            if (result is null || result.SchemaVersion != 1 || result.Indicators is null) return new();
+            if (result is null || result.SchemaVersion != 1 || result.Indicators is null) return Fresh();
             result.Indicators = result.Indicators.Where(x => x is not null && !string.IsNullOrWhiteSpace(x.Id))
                 .DistinctBy(x => x.Id).Select(x => x with { Label = SafeLabel(x.Label, x.Id) }).Take(128).ToList();
             foreach (var item in Defaults()) if (!result.Indicators.Any(p => p.Id == item.Id)) result.Indicators.Add(item);
             result.GpuMemory = NormalizeGpuMemory(result.GpuMemory);
             result.ClaudeAccounts ??= []; result.IgnoredClaudeDirs ??= []; result.DesktopMarkedIds ??= [];
-            result.SyncClaudeAccounts();
+            // Displays is cleaned before the sync so the slot sync never meets corrupt data (and never re-normalizes on the sensor tick).
             result.Displays ??= new();
+            result.Displays.Normalize();
+            result.SyncClaudeAccounts();
+            result.SettingsTheme = NormalizeSettingsTheme(result.SettingsTheme);
+            // Once, after the accounts are synced: three slots from the old global layout. SchemaVersion stays 1 so an older version still loads the file.
+            if (result.Displays.WidgetSlots is null) WidgetSlotOps.Migrate(result.Displays, result.EnabledIds(), result.Indicators.Select(p => p.Id).ToList());
+            else result.SyncWidgetSlots();
             result.Displays.Normalize();
             return result;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return new(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return Fresh(); }
     }
+    static Preferences Fresh() { var fresh = new Preferences(); fresh.EnsureWidgetSlots(); return fresh; }
     public void Save(string path)
     {
         Displays ??= new();
