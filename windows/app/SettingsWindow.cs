@@ -90,7 +90,7 @@ internal sealed class SettingsWindow : Window
         AddFolder(panel, "Codex (opcional)", preferences.CodexWorkingDirectory, value => preferences.CodexWorkingDirectory = value);
         panel.Children.Add(Label("Claude: consulta temporária a cada 5min ou por Atualizar Claude; sem terminal aberto entre consultas."));
         panel.Children.Add(Label("Contas do Claude", 17));
-        panel.Children.Add(Label("A conta principal (~/.claude) sempre existe. Para outra conta, entre uma vez no terminal com CLAUDE_CONFIG_DIR apontando para uma pasta própria (rode: $env:CLAUDE_CONFIG_DIR='D:\\agentes\\claude-conta2'; claude, depois /login) e cadastre a pasta abaixo. Cada conta vira um indicador com o próprio nome; contas repetidas são detectadas e não duplicam. As consultas rodam uma por vez, no mesmo intervalo de 5min."));
+        panel.Children.Add(Label("A conta principal (~/.claude) sempre existe. Para outra conta, entre uma vez no terminal com CLAUDE_CONFIG_DIR apontando para uma pasta própria (rode: $env:CLAUDE_CONFIG_DIR='D:\\agentes\\claude-conta2'; claude, depois /login), rode `claude` uma vez na pasta de trabalho acima e aceite a confiança nessa conta (a confiança é por conta) e cadastre a pasta abaixo. Cada conta vira um indicador com o próprio nome; contas repetidas são detectadas e não duplicam. As consultas rodam uma por vez, no mesmo intervalo de 5min."));
         foreach (var account in preferences.ClaudeAccounts.ToArray())
         {
             var line = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
