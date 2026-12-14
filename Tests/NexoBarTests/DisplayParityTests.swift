@@ -153,6 +153,16 @@ final class DisplayParityTests: XCTestCase {
         }
     }
 
+    func testCustomLabelAllowsFortyCharacters() async {
+        let folder = directory(); defer { try? FileManager.default.removeItem(at: folder) }
+        await MainActor.run {
+            let store = Dashboard(directory: folder)
+            var claude = store.items.first { $0.id == .claude }!
+            claude.label = String(repeating: "a", count: 60); store.update(claude)
+            XCTAssertEqual(store.items.first { $0.id == .claude }?.label.count, 40)
+        }
+    }
+
     func testSSDTemperatureKeysOnlyForAppleSilicon() {
         XCTAssertEqual(HardwareSensorDecoding.ssdTemperatureKeys(model: "Apple M5 Pro"), ["TH0x", "TH0a", "TH0b"])
         XCTAssertEqual(HardwareSensorDecoding.ssdTemperatureKeys(model: "Intel(R) Core(TM) i7"), [])
