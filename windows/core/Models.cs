@@ -18,7 +18,7 @@ public sealed record Reading(string Id, string Name, DateTimeOffset CapturedAt, 
     double? Temperature = null, ulong? UsedBytes = null, ulong? TotalBytes = null,
     IReadOnlyList<QuotaWindow>? Windows = null, string Source = "", string? Unavailable = null,
     string Activity = "Atividade não informada pela fonte", GpuVendor Vendor = GpuVendor.Unknown, string? Plan = null,
-    double? ReadRate = null, double? WriteRate = null, string? HardwareName = null, ulong? SharedUsedBytes = null);
+    double? ReadRate = null, double? WriteRate = null, string? HardwareName = null, ulong? SharedUsedBytes = null, string? DuplicateOf = null);
 public sealed record IndicatorPreference(string Id, string Label, bool Enabled = true, bool ShowTemperature = true, bool ShowFreeSpace = true, bool ShowRates = false);
 public sealed class Preferences
 {
@@ -37,6 +37,25 @@ public sealed class Preferences
     public string GpuMemory { get; set; } = "dedicated";
     public static string NormalizeGpuMemory(string? mode) => mode is "shared" or "both" ? mode : "dedicated";
     public List<IndicatorPreference> Indicators { get; set; } = Defaults();
+    // Extra Claude accounts (CLAUDE_CONFIG_DIR + label). The main account (~/.claude) is the "claude" indicator and is never listed. Factory default: none.
+    public List<ClaudeAccount> ClaudeAccounts { get; set; } = [];
+    public static bool IsProvider(string id) => Providers.Contains(id) || ClaudeSources.IsClaudeId(id);
+    // Keeps one indicator per extra account (after the last Claude one) and drops indicators of removed accounts.
+    public bool SyncClaudeAccounts(string? home = null)
+    {
+        home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var clean = ClaudeSources.Sanitize(ClaudeAccounts, ClaudeSources.MainConfigDir(home));
+        bool changed = !clean.SequenceEqual(ClaudeAccounts ?? []);
+        ClaudeAccounts = clean;
+        var ids = clean.Select(a => a.Id).ToHashSet();
+        changed |= Indicators.RemoveAll(p => p.Id.StartsWith("claude:", StringComparison.Ordinal) && !ids.Contains(p.Id)) > 0;
+        foreach (var account in clean.Where(a => !Indicators.Any(p => p.Id == a.Id)))
+        {
+            Indicators.Insert(Indicators.FindLastIndex(p => ClaudeSources.IsClaudeId(p.Id)) + 1, new(account.Id, account.Label));
+            changed = true;
+        }
+        return changed;
+    }
     public static readonly string[] Providers = ["claude", "codex", "kiro", "copilot", "antigravity", "cursor", "grok", "opencode", "glm"];
     public static List<IndicatorPreference> Defaults() => [new("cpu", "CPU"), new("memory", "RAM"),
         new("claude", "Claude"), new("codex", "Codex"), new("kiro", "Kiro"), new("copilot", "Copilot", false),
@@ -81,6 +100,8 @@ public sealed class Preferences
                 .DistinctBy(x => x.Id).Select(x => x with { Label = SafeLabel(x.Label, x.Id) }).Take(128).ToList();
             foreach (var item in Defaults()) if (!result.Indicators.Any(p => p.Id == item.Id)) result.Indicators.Add(item);
             result.GpuMemory = NormalizeGpuMemory(result.GpuMemory);
+            result.ClaudeAccounts ??= [];
+            result.SyncClaudeAccounts();
             result.Displays ??= new();
             result.Displays.Normalize();
             return result;

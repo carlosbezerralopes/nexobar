@@ -58,6 +58,11 @@ public sealed class DisplayOptions
                 WidgetPlacements = WidgetPlacements.Select(x => x.Row == 0 && x.Order >= memory.Order ? x with { Order = x.Order + 1 } : x).ToList();
                 WidgetPlacements.Add(new(id, 0, memory.Order));
             }
+            else if (id.StartsWith("claude:", StringComparison.Ordinal) && WidgetPlacements.Where(x => ClaudeSources.IsClaudeId(x.Id)).MaxBy(x => (x.Row, x.Order)) is { } last)
+            {
+                WidgetPlacements = WidgetPlacements.Select(x => x.Row == last.Row && x.Order > last.Order ? x with { Order = x.Order + 1 } : x).ToList();
+                WidgetPlacements.Add(new(id, last.Row, last.Order + 1));
+            }
             else WidgetPlacements.Add(new(id, 0, WidgetPlacements.Where(x => x.Row == 0).Select(x => x.Order + 1).DefaultIfEmpty(0).Max()));
         }
         Normalize();

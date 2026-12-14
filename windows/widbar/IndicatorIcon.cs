@@ -11,7 +11,7 @@ internal static class IndicatorIcon
     internal static UIElement Create(string id, TextBlock foregroundSource)
     {
         var geometry = new PathGeometry { FillRule = FillRule.EvenOdd };
-        if (ProviderIconPaths.All.TryGetValue(id, out var loops))
+        if (ProviderIconPaths.All.TryGetValue(NexoBar.Core.ClaudeSources.IsClaudeId(id) ? "claude" : id, out var loops))
         {
             // Some original outlines extend outside 0..1; fit the complete bounding box without clipping.
             double minX = loops.SelectMany(x => x).Min(p => p.X), minY = loops.SelectMany(x => x).Min(p => p.Y);

@@ -23,9 +23,14 @@ internal static class Program
             int output = Array.IndexOf(args, "--output");
             if (output < 0 || output + 1 >= args.Length || !Path.IsPathFullyQualified(args[output + 1])) return 2;
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            using var reader = new AIReader(Preferences.Load(Path.Combine(directory, "indicators.json")));
-            var reading = Task.Run(() => reader.Read("claude", CancellationToken.None)).GetAwaiter().GetResult();
-            File.WriteAllText(args[output + 1], JsonSerializer.Serialize(new { result = reading.Unavailable ?? "ok", durationSeconds = watch.Elapsed.TotalSeconds,
+            var diagnosed = Preferences.Load(Path.Combine(directory, "indicators.json"));
+            int accountIndex = Array.IndexOf(args, "--claude-id");
+            string claudeId = accountIndex >= 0 && accountIndex + 1 < args.Length && ClaudeSources.IsClaudeId(args[accountIndex + 1]) ? args[accountIndex + 1] : ClaudeSources.MainId;
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var identity = ClaudeSources.Identity(diagnosed.ClaudeAccounts.FirstOrDefault(a => a.Id == claudeId)?.ConfigDir, home);
+            using var reader = new AIReader(diagnosed);
+            var reading = Task.Run(() => reader.Read(claudeId, CancellationToken.None)).GetAwaiter().GetResult();
+            File.WriteAllText(args[output + 1], JsonSerializer.Serialize(new { claudeId, account = identity?.Masked, result = reading.Unavailable ?? "ok", duplicateOf = reading.DuplicateOf, durationSeconds = watch.Elapsed.TotalSeconds,
                 ownedJobsAfterCompletion = reader.ActiveClaudeJobs, windows = reading.Windows?.Select(w => new { w.Id, w.UsedPercent, w.ResetsAt }),
                 transport = "ConPTY; execução opt-in" }, new JsonSerializerOptions { WriteIndented = true }));
             return reading.Unavailable is null && reader.ActiveClaudeJobs == 0 ? 0 : 1;

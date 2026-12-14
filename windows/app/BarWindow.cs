@@ -84,11 +84,11 @@ internal sealed class BarWindow : Window, IDisposable
             sensorsPending = true;
             _ = ReadSensors();
         }
-        foreach (var pref in preferences.Indicators.Where(p => p.Enabled && Preferences.Providers.Contains(p.Id)).ToArray())
+        foreach (var pref in preferences.Indicators.Where(p => p.Enabled && Preferences.IsProvider(p.Id)).ToArray())
         {
             if (pending.Contains(pref.Id) || nextPoll.GetValueOrDefault(pref.Id) > DateTimeOffset.UtcNow) continue;
             pending.Add(pref.Id);
-            nextPoll[pref.Id] = DateTimeOffset.UtcNow.AddMinutes(pref.Id == "claude" ? 5 : 1);
+            nextPoll[pref.Id] = DateTimeOffset.UtcNow.AddMinutes(ClaudeSources.IsClaudeId(pref.Id) ? 5 : 1);
             _ = ReadAI(pref.Id);
         }
         UpdateDisplays();
@@ -110,15 +110,18 @@ internal sealed class BarWindow : Window, IDisposable
         catch (Exception) { readings["cpu"] = new("cpu", "CPU", DateTimeOffset.UtcNow, Unavailable: "Falha ao ler sensores"); }
         finally { sensorsPending = false; if (!disposed) { Render(); detail?.Refresh(); } }
     }
+    private string? FolderFor(string id) => id == ClaudeSources.MainId ? preferences.ClaudeWorkingDirectory :
+        ClaudeSources.IsClaudeId(id) ? (preferences.ClaudeAccounts.FirstOrDefault(a => a.Id == id) is { } account ? (account.Folder ?? preferences.ClaudeWorkingDirectory) + "|" + account.ConfigDir : null) :
+        id == "codex" ? preferences.CodexWorkingDirectory : null;
     private async Task ReadAI(string id)
     {
-        string? folder = id == "claude" ? preferences.ClaudeWorkingDirectory : id == "codex" ? preferences.CodexWorkingDirectory : null;
+        string? folder = FolderFor(id);
         // Process/pipe operations start on a worker; CLI activity never blocks the WPF dispatcher.
         var value = await Task.Run(() => ai.Read(id, lifetime.Token), lifetime.Token).ContinueWith(t =>
             t.Status == TaskStatus.RanToCompletion ? t.Result : AIReader.Unavailable(id, DateTimeOffset.UtcNow, "Consulta cancelada"), TaskScheduler.Default);
         if (disposed) return;
         pending.Remove(id);
-        string? currentFolder = id == "claude" ? preferences.ClaudeWorkingDirectory : id == "codex" ? preferences.CodexWorkingDirectory : null;
+        string? currentFolder = FolderFor(id);
         if (folder != currentFolder) { readings.Remove(id); nextPoll.Remove(id); Tick(); return; }
         readings[id] = value;
         var renewed = resets.Observe(value);
@@ -130,13 +133,14 @@ internal sealed class BarWindow : Window, IDisposable
     {
         if (readings.TryGetValue(id, out var reading))
         {
+            if (reading.DuplicateOf is not null) return reading;
             var now = DateTimeOffset.UtcNow;
-            if (!Preferences.Providers.Contains(id) && now - reading.CapturedAt > TimeSpan.FromSeconds(15))
+            if (!Preferences.IsProvider(id) && now - reading.CapturedAt > TimeSpan.FromSeconds(15))
                 return new(id, reading.Name, now, Source: reading.Source, Unavailable: "A leitura do sensor não responde há mais de 15s", Vendor: reading.Vendor);
-            if (id != "claude" && Preferences.Providers.Contains(id) && now - reading.CapturedAt >= TimeSpan.FromMinutes(2))
+            if (!ClaudeSources.IsClaudeId(id) && Preferences.IsProvider(id) && now - reading.CapturedAt >= TimeSpan.FromMinutes(2))
                 return AIReader.Unavailable(id, now, "A consulta da CLI não entregou uma leitura recente");
-            if (reading.Id == "claude" && now - reading.CapturedAt >= TimeSpan.FromMinutes(6)) return AIReader.Unavailable(id, now, "A consulta Claude não entregou cotas recentes");
-            if (reading.Id == "claude" && reading.Windows is { Count: > 0 } windows)
+            if (reading.DuplicateOf is null && ClaudeSources.IsClaudeId(reading.Id) && now - reading.CapturedAt >= TimeSpan.FromMinutes(6)) return AIReader.Unavailable(id, now, "A consulta Claude não entregou cotas recentes");
+            if (ClaudeSources.IsClaudeId(reading.Id) && reading.Windows is { Count: > 0 } windows)
             {
                 var fresh = windows.Where(w => w.ResetsAt is null || w.ResetsAt > now).ToArray();
                 var headline = fresh.FirstOrDefault(w => w.AccountWindow);
@@ -204,7 +208,7 @@ internal sealed class BarWindow : Window, IDisposable
     private Button IndicatorButton(IndicatorPreference pref, Reading reading)
     {
         var lines = new StackPanel { Orientation = Orientation.Vertical };
-        var strings = Preferences.Providers.Contains(pref.Id) ? Presentation.QuotaLines(reading, preferences, DateTimeOffset.UtcNow) : Presentation.MetricLines(reading, pref, preferences);
+        var strings = Preferences.IsProvider(pref.Id) ? Presentation.QuotaLines(reading, preferences, DateTimeOffset.UtcNow) : Presentation.MetricLines(reading, pref, preferences);
         foreach (string text in strings) lines.Children.Add(new TextBlock { Text = text, FontSize = 11, TextTrimming = TextTrimming.None });
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         if (reading.Id.StartsWith("gpu:", StringComparison.Ordinal)) row.Children.Add(GpuBrandMark.Create(reading, Foreground, compact: true));
@@ -254,7 +258,7 @@ internal sealed class BarWindow : Window, IDisposable
             Save();
             if (claudeFolder != preferences.ClaudeWorkingDirectory)
             {
-                readings.Remove("claude"); nextPoll.Remove("claude");
+                foreach (string id in readings.Keys.Where(ClaudeSources.IsClaudeId).ToArray()) { readings.Remove(id); nextPoll.Remove(id); }
                 claudeFolder = preferences.ClaudeWorkingDirectory;
             }
             if (codexFolder != preferences.CodexWorkingDirectory)
@@ -279,7 +283,7 @@ internal sealed class BarWindow : Window, IDisposable
         try { preferences.Save(preferencesPath); saveError = null; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { saveError = "Não foi possível salvar as preferências nesta pasta."; }
     }
-    private void RefreshClaude() { nextPoll.Remove("claude"); Tick(); }
+    private void RefreshClaude() { foreach (string id in nextPoll.Keys.Where(ClaudeSources.IsClaudeId).ToArray()) nextPoll.Remove(id); Tick(); }
     private void Reread() { nextPoll.Clear(); hardware.Rediscover(); Tick(); }
     private void Recover() { preferences.Displays.BarEnabled = true; Save(); Tick(); }
     private void ToggleDisplay(string mode)

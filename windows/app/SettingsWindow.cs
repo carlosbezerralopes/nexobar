@@ -89,6 +89,56 @@ internal sealed class SettingsWindow : Window
         AddFolder(panel, "Claude (obrigatória quando habilitado)", preferences.ClaudeWorkingDirectory, value => preferences.ClaudeWorkingDirectory = value);
         AddFolder(panel, "Codex (opcional)", preferences.CodexWorkingDirectory, value => preferences.CodexWorkingDirectory = value);
         panel.Children.Add(Label("Claude: consulta temporária a cada 5min ou por Atualizar Claude; sem terminal aberto entre consultas."));
+        panel.Children.Add(Label("Contas do Claude", 17));
+        panel.Children.Add(Label("A conta principal (~/.claude) sempre existe. Para outra conta, entre uma vez no terminal com CLAUDE_CONFIG_DIR apontando para uma pasta própria (rode: $env:CLAUDE_CONFIG_DIR='D:\\agentes\\claude-conta2'; claude, depois /login) e cadastre a pasta abaixo. Cada conta vira um indicador com o próprio nome; contas repetidas são detectadas e não duplicam. As consultas rodam uma por vez, no mesmo intervalo de 5min."));
+        foreach (var account in preferences.ClaudeAccounts.ToArray())
+        {
+            var line = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+            var remove = new Button { Content = "Remover", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(10, 4, 10, 4) };
+            DockPanel.SetDock(remove, Dock.Right); line.Children.Add(remove);
+            var choose = new Button { Content = "Escolher…", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(10, 4, 10, 4) };
+            DockPanel.SetDock(choose, Dock.Right); line.Children.Add(choose);
+            var label = new TextBox { Text = account.Label, MaxLength = 64, Width = 120, Margin = new Thickness(0, 0, 8, 0), ToolTip = "Nome do indicador" };
+            DockPanel.SetDock(label, Dock.Left); line.Children.Add(label);
+            var dir = new TextBox { Text = account.ConfigDir, MinWidth = 220, MaxLength = 260, ToolTip = "Pasta CLAUDE_CONFIG_DIR" };
+            line.Children.Add(dir);
+            string current = account.ConfigDir;
+            label.TextChanged += (_, _) =>
+            {
+                int at = preferences.ClaudeAccounts.FindIndex(x => x.ConfigDir == current); if (at < 0) return;
+                string text = Preferences.SafeLabel(label.Text, "Claude");
+                preferences.ClaudeAccounts[at] = preferences.ClaudeAccounts[at] with { Label = text };
+                Replace(preferences.ClaudeAccounts[at].Id, x => x with { Label = text });
+            };
+            // A new folder is a new account id: swap it on commit (lost focus), never per keystroke.
+            dir.LostFocus += (_, _) =>
+            {
+                string? normalized = ClaudeSources.Normalize(dir.Text);
+                if (normalized is null || string.Equals(normalized, current, StringComparison.OrdinalIgnoreCase)) { dir.Text = current; return; }
+                int at = preferences.ClaudeAccounts.FindIndex(x => x.ConfigDir == current); if (at < 0) return;
+                preferences.ClaudeAccounts[at] = preferences.ClaudeAccounts[at] with { ConfigDir = normalized };
+                preferences.SyncClaudeAccounts(); Render();
+            };
+            choose.Click += (_, _) =>
+            {
+                var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Escolha a pasta CLAUDE_CONFIG_DIR da conta", Multiselect = false };
+                if (dialog.ShowDialog(this) == true) { dir.Text = dialog.FolderName; dir.Focus(); label.Focus(); }
+            };
+            remove.Click += (_, _) => { preferences.ClaudeAccounts.RemoveAll(x => x.ConfigDir == current); preferences.SyncClaudeAccounts(); Render(); };
+            panel.Children.Add(line);
+        }
+        var addAccount = new Button { Content = "Adicionar conta do Claude…", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 8), Padding = new Thickness(10, 4, 10, 4),
+            IsEnabled = preferences.ClaudeAccounts.Count < ClaudeSources.MaximumAccounts };
+        addAccount.Click += (_, _) =>
+        {
+            var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Escolha a pasta CLAUDE_CONFIG_DIR da conta (entre uma vez nela com /login)", Multiselect = false };
+            if (dialog.ShowDialog(this) != true || ClaudeSources.Normalize(dialog.FolderName) is not { } folder) return;
+            preferences.ClaudeAccounts.Add(new("Claude " + (preferences.ClaudeAccounts.Count + 2), folder));
+            preferences.SyncClaudeAccounts();
+            if (preferences.ClaudeAccounts.LastOrDefault() is { } added) Replace(added.Id, x => x with { Enabled = true });
+            Render();
+        };
+        panel.Children.Add(addAccount);
         panel.Children.Add(Label("Indicadores · mostrar, nome, temperatura e ordem", 17));
         foreach (var pref in preferences.Indicators.ToArray())
         {
@@ -286,7 +336,7 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(slider);
     }
     private string? ValidateFolders() => CLIWorkingDirectories.Validate(preferences.ClaudeWorkingDirectory,
-        preferences.Indicators.Any(p => p.Id == "claude" && p.Enabled), "Claude") ?? CLIWorkingDirectories.Validate(preferences.CodexWorkingDirectory, false, "Codex");
+        preferences.Indicators.Any(p => ClaudeSources.IsClaudeId(p.Id) && p.Enabled), "Claude") ?? CLIWorkingDirectories.Validate(preferences.CodexWorkingDirectory, false, "Codex");
     private void AddFolder(StackPanel panel, string label, string? value, Action<string?> set)
     {
         panel.Children.Add(Label(label));

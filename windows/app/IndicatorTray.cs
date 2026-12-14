@@ -56,7 +56,7 @@ internal sealed class IndicatorTray(Action<string> detail, Action settings, Acti
     }
     private static string Tooltip(IndicatorPreference pref, Reading reading, Preferences preferences)
     {
-        string value = reading.Unavailable ?? (Preferences.Providers.Contains(pref.Id) ?
+        string value = reading.Unavailable ?? (Preferences.IsProvider(pref.Id) ?
             string.Join(" | ", Presentation.QuotaLines(reading, preferences, DateTimeOffset.UtcNow)) : string.Join(" · ", Presentation.MetricLines(reading, pref, preferences)));
         string label = Presentation.Name(pref.Label, reading);
         if (pref.Id.StartsWith("gpu:", StringComparison.Ordinal) && GpuBrand.Wordmark(reading.Vendor) is { } brand &&

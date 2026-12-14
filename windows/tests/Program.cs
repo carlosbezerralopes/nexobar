@@ -502,4 +502,42 @@ foreach (var (input, expected) in new[] { (-1,0), (0,0), (4,4), (12,12), (13,12)
     Check(gapOptions.WidgetRowGap == expected && new DisplayWidgetOptions(RowGap:input).Normalize().RowGap == expected,
         "row gap clamps equally preferences and bridge " + input);
 }
+// Contas do Claude: identidade, dedupe, migracao e ids estaveis (fixtures sinteticas; nenhum token).
+{
+    string home = Path.Combine(Path.GetTempPath(), "nexobar-claude-accounts-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(home);
+    string second = Path.Combine(home, "conta2"), same = Path.Combine(home, "copia"), anon = Path.Combine(home, "semlogin");
+    foreach (var d in new[] { second, same, anon }) Directory.CreateDirectory(d);
+    // Main config has duplicate-case project keys, as the real CLI writes on Windows.
+    File.WriteAllText(Path.Combine(home, ".claude.json"), "{\"projects\":{\"D:/w\":{},\"d:/w\":{}},\"oauthAccount\":{\"accountUuid\":\"aaaaaaaa-1\",\"organizationUuid\":\"org-1\",\"emailAddress\":\"main@example.test\"}}");
+    File.WriteAllText(Path.Combine(second, ".claude.json"), "{\"oauthAccount\":{\"accountUuid\":\"bbbbbbbb-2\",\"organizationUuid\":\"org-2\",\"emailAddress\":\"other@example.test\"}}");
+    File.WriteAllText(Path.Combine(same, ".claude.json"), "{\"oauthAccount\":{\"accountUuid\":\"aaaaaaaa-1\",\"organizationUuid\":\"org-1\",\"emailAddress\":\"main@example.test\"}}");
+    File.WriteAllText(Path.Combine(anon, ".claude.json"), "{\"hasCompletedOnboarding\":true}");
+    var idMain = ClaudeSources.Identity(null, home); var id2 = ClaudeSources.Identity(second, home);
+    Check(idMain is not null && id2 is not null && idMain.Key != id2.Key && idMain.Masked == "m***@example.test" && !idMain.Masked.Contains("main@") && !id2.Masked.Contains("bbbbbbbb"),
+        "claude accounts: distinct identities and masked label, even with duplicate-case JSON keys");
+    Check(ClaudeSources.Identity(anon, home) is null && ClaudeSources.Identity(Path.Combine(home, "ausente"), home) is null, "claude accounts: no identity without oauthAccount or file");
+    var dup = ClaudeSources.Duplicates([("claude", "Claude", idMain), ("claude:x", "Claude 2", id2), ("claude:y", "Cópia", ClaudeSources.Identity(same, home)), ("claude:z", "Sem login", null), ("claude:w", "Sem login 2", null)]);
+    Check(dup.Count == 1 && dup["claude:y"] == "Claude", "claude accounts: same account/org is flagged once; sources without identity are never merged");
+    Check(ClaudeSources.IdFor(second) == ClaudeSources.IdFor(second.ToUpperInvariant() + "\\") && ClaudeSources.IdFor(second) != ClaudeSources.IdFor(same) && ClaudeSources.IdFor(second).StartsWith("claude:") && ClaudeSources.IdFor(second).Length == 15,
+        "claude accounts: id is stable per folder (case/trailing slash) and carries no path");
+    var clean = ClaudeSources.Sanitize([new("A", second), new("B", second + "\\"), new("C", "relativo"), new("D", Path.Combine(home, ".claude")), new("E", same)], Path.Combine(home, ".claude"));
+    Check(clean.Count == 2 && clean[0].ConfigDir == second && clean[1].ConfigDir == same, "claude accounts: sanitize drops repeated, relative and the main folder");
+    var fresh = new Preferences();
+    Check(fresh.ClaudeAccounts.Count == 0 && fresh.Indicators.Count(p => ClaudeSources.IsClaudeId(p.Id)) == 1, "claude accounts: factory default is one Claude");
+    string prefsPath = Path.Combine(home, "indicators.json");
+    fresh.ClaudeAccounts = [new("Claude Pessoal", second)]; fresh.SyncClaudeAccounts(home); fresh.Save(prefsPath);
+    var reloaded = Preferences.Load(prefsPath);
+    int claudeAt = reloaded.Indicators.FindIndex(p => p.Id == "claude"), extraAt = reloaded.Indicators.FindIndex(p => p.Id == ClaudeSources.IdFor(second));
+    Check(reloaded.ClaudeAccounts.Count == 1 && extraAt == claudeAt + 1 && reloaded.Indicators[extraAt].Label == "Claude Pessoal" && reloaded.Indicators[extraAt].Enabled,
+        "claude accounts: roundtrip keeps the account and its indicator right after Claude");
+    reloaded.ClaudeAccounts.Clear(); reloaded.SyncClaudeAccounts(home);
+    Check(!reloaded.Indicators.Any(p => p.Id.StartsWith("claude:")) && reloaded.Indicators.Any(p => p.Id == "claude"), "claude accounts: removing the account removes only its indicator");
+    var old = Preferences.Load(Path.Combine(home, "nao-existe.json"));
+    Check(old.ClaudeAccounts.Count == 0 && Preferences.IsProvider("claude:abcd1234") && ProviderSetup.UnavailableText("claude:abcd1234") == ProviderSetup.UnavailableText("claude"), "claude accounts: profiles without the field load with none; account ids behave as providers");
+    var options = new DisplayOptions(); options.EnsurePlacements(["cpu", "memory", "claude", "antigravity", "claude:abcd1234"]);
+    var claudePlace = options.WidgetPlacements.First(x => x.Id == "claude"); var extraPlace = options.WidgetPlacements.First(x => x.Id == "claude:abcd1234");
+    Check(extraPlace.Row == claudePlace.Row && extraPlace.Order == claudePlace.Order + 1 && options.WidgetPlacements.First(x => x.Id == "antigravity").Order == extraPlace.Order + 1,
+        "claude accounts: widget places the extra account right after Claude, pushing the next indicator");
+    Directory.Delete(home, true);
+}
 Console.WriteLine($"SUCCESS {count} checks; no authenticated CLI or native Windows calls executed.");
