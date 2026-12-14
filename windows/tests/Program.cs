@@ -249,10 +249,10 @@ Check(watcher.Observe(oldReading with { Windows = [new("session", "Sessão", 80,
 Check(watcher.Observe(oldReading with { Windows = [new("session", "Sessão", 1, now.AddHours(10))] }).Count == 1, "new reset and reduced usage confirmed");
 Check(watcher.Observe(oldReading with { Unavailable = "CLI error" }).Count == 0, "failed quota no alert");
 string directory = args.Length > 0 ? args[0] : throw new ArgumentException("Pass isolated test directory");
+Directory.CreateDirectory(directory);
 var gpuModePath = Path.Combine(directory, "gpu-mode.json"); File.WriteAllText(gpuModePath, """{"SchemaVersion":1,"GpuMemory":"nonsense","Indicators":[]}""");
 var gpuModeSaved = new Preferences { GpuMemory = "both" }; gpuModeSaved.Save(Path.Combine(directory, "gpu-mode2.json"));
 Check(Preferences.Load(gpuModePath).GpuMemory == "dedicated" && Preferences.Load(Path.Combine(directory, "gpu-mode2.json")).GpuMemory == "both", "GPU memory option persists; unknown or absent value migrates to dedicated");
-Directory.CreateDirectory(directory);
 string path = Path.Combine(directory, "preferences.json");
 gpuPrefs.Save(path);
 var loaded = Preferences.Load(path);
