@@ -62,6 +62,8 @@ var kiro = QuotaParsers.Kiro("Credits\n████░░ 22% (11 of 50 covered)
 Check(kiro.Percent == 22 && kiro.Windows is { Count: 2 } && kiro.Windows[0].Limit == 50, "Kiro own usage and bonus preserved");
 Check(QuotaParsers.Kiro("░░ 0% resets on 1/2", now).Windows![0].ResetsAt?.Year == 2027, "Kiro next-year reset MM/DD");
 Reject(() => QuotaParsers.Kiro("login required ███ 20%", now), "Kiro auth failure rejected");
+Reject(() => ClaudeNativeUsage.RejectBlocked("Welcome to Claude Code\nLet's get started.\nChoose the text style that looks best with your terminal"), "Claude first-run theme screen refused without answering");
+try { ClaudeNativeUsage.RejectBlocked("Choose the text style"); } catch (FormatException e) { Check(e.Message.Contains("configuração inicial"), "first-run message tells the person to finish setup in the terminal"); }
 var agy = QuotaParsers.Antigravity("Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-19T17:13:10Z\n", now);
 Check(agy.Id == "antigravity" && agy.Windows is [{ Label: "Semana", UsedPercent: 100 }] && agy.Windows[0].ResetsAt == new DateTimeOffset(2026, 12, 19, 17, 13, 10, TimeSpan.Zero) && agy.Percent == 100, "Antigravity agy output: remaining becomes used, weekly window with reset");
 var agyTwo = QuotaParsers.Antigravity("Quota:\n\u001b[0mGemini Models\tFive Hour Limit Remaining\t75.5%\t2026-12-14T20:00:00Z\nGemini Models\tWeekly Limit Remaining\t40%\t2026-12-19T17:00:00Z\n", now);

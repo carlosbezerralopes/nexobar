@@ -113,6 +113,9 @@ public static class ClaudeNativeUsage
             throw new FormatException("Claude Code exige login; abra o cliente");
         if (lower.Contains("permission required"))
             throw new FormatException("Claude Code aguarda uma escolha de permissão; abra o cliente e responda");
+        // First-run screen: the client shows it until ~/.claude.json has hasCompletedOnboarding (measured on 2.1.346; a theme in settings does not skip it).
+        if (new[] { "choose the text style", "choose a theme", "select a theme", "let’s get started", "let's get started" }.Any(lower.Contains))
+            throw new FormatException("Claude Code ainda não concluiu a configuração inicial (escolha de tema); rode claude uma vez no terminal e conclua");
         if (new[] { "do you trust", "trust this", "trust the files", "trust folder", "choose the text style", "choose a theme", "select a theme", "let’s get started", "let's get started" }.Any(lower.Contains))
             throw new FormatException("Claude Code exige configuração ou confiança na pasta; abra o cliente");
         if (new[] { "failed to load", "error loading usage", "unable to load usage", "error fetching" }.Any(lower.Contains))

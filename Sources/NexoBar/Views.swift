@@ -268,7 +268,7 @@ extension IndicatorID {
     /// What each AI indicator needs before it shows data, matching what the collectors really run (AISessionPolicy, ClaudePTY).
     var setupNote: String? {
         switch self {
-        case .claude: return "Só mostra dados depois de você instalar o Claude Code e entrar na conta pelo terminal, e de escolher acima uma pasta já confiável nele. O NexoBar apenas lê o /usage; não faz login nem aceita confiança. Se continuar indisponível, rode `claude --safe-mode` uma vez no terminal, nessa pasta, e conclua a configuração inicial (tema) que ele pedir."
+        case .claude: return "Só mostra dados depois de você fazer login no Claude Code pelo terminal uma vez (rode `claude`, escolha o tema e use /login); o login do Claude Desktop não conta. Depois, escolha acima uma pasta já confiável nele. O NexoBar apenas lê o /usage; não faz login nem aceita confiança. Se aparecer a escolha de tema, rode `claude` uma vez no terminal e conclua a configuração inicial."
         case .codex: return "Só mostra dados depois de você instalar a CLI codex e entrar na conta pelo terminal. A pasta é opcional. O NexoBar apenas lê os limites de uso; não faz login."
         case .kiro: return "Só mostra dados depois de você instalar a kiro-cli e entrar na conta pelo terminal. O NexoBar apenas lê o uso; não faz login."
         case .copilot: return "Só mostra dados depois de você instalar o GitHub CLI (gh) e entrar com `gh auth login` numa conta com Copilot. O NexoBar usa a sessão do gh; não lê nem exporta o token."
