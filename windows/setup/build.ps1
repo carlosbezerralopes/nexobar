@@ -50,6 +50,19 @@ try {
     $identity = $appx.Package.Identity
     if ($identity.Name -ne 'NexoBar.Widget' -or $identity.Publisher -ne 'CN=NexoBar' -or $identity.Version -notmatch '^0\.7\.2\.\d+$' -or $identity.ProcessorArchitecture -ne 'x64') { throw 'Identidade/versão/arquitetura do companion incompatível.' }
     $companionVersion = [string]$identity.Version
+    # The companion offers three catalog widgets: each AppExtension needs its plugin.json (same id, same executable) in its public folder.
+    $expected = @{ 'com.nexobar.indicators'='Public'; 'com.nexobar.hardware'='PublicHardware'; 'com.nexobar.ai'='PublicAi' }
+    $extensions = @($appx.Package.Applications.Application.Extensions.Extension | Where-Object { $_.Category -eq 'windows.appExtension' } | ForEach-Object { $_.AppExtension })
+    if ($extensions.Count -ne 3) { throw "Companion deve declarar 3 widgets WidBar; encontrados $($extensions.Count)." }
+    foreach ($id in $expected.Keys) {
+        $extension = $extensions | Where-Object { $_.Properties.WidBarPluginId -eq $id }
+        if (!$extension -or $extension.Name -ne 'com.widbar.widget' -or $extension.PublicFolder -ne $expected[$id]) { throw "AppExtension do widget $id ausente ou com pasta pública errada." }
+        $entry = $archive.GetEntry("$($expected[$id])/plugin.json")
+        if (!$entry) { throw "plugin.json de $id ausente em $($expected[$id])/." }
+        $jsonReader = [IO.StreamReader]::new($entry.Open())
+        try { $plugin = $jsonReader.ReadToEnd().TrimStart([char]0xFEFF) | ConvertFrom-Json } finally { $jsonReader.Dispose() }
+        if ($plugin.id -ne $id -or $plugin.executable -ne 'NexoBar.Widget.exe') { throw "plugin.json de $id inconsistente." }
+    }
 } finally { $archive.Dispose() }
 $context = Join-Path $ArtifactsDirectory ('payload-' + [Guid]::NewGuid().ToString('N'))
 Write-Host 'Preparando payload interno com documentação/licenças e hashes…'

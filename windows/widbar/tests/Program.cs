@@ -235,4 +235,42 @@ Check(priorMeasurement.Caption(false).Contains("conteúdo: 44 px") && priorMeasu
     priorMeasurement.Caption(false).Contains(priorMeasurement.MeasuredAt.ToLocalTime().ToString("HH:mm:ss")) &&
     priorMeasurement.Caption(false).Contains("Aguardando medir este ajuste"), "previous measurement caption retains requirement result time and pending draft");
 Check(Measure(43).Invalidate().Caption(false).Contains("insuficiente na medição"), "previous insufficient measurement retains classification");
+// Tres widgets no catalogo: grupo vem do pipe do host, filtro, linhas compactadas e largura por conteudo.
+{
+    DisplayIndicator Ind(string id) => new(id, id, new(id, id, DateTimeOffset.UtcNow, Percent: 10), true);
+    string[] ids = ["cpu", "gpu:x", "memory", "disk:0", "claude", "claude:abcd1234", "antigravity", "kiro", "codex"];
+    var placements = new WidgetPlacement[] { new("cpu",0,0), new("gpu:x",0,1), new("memory",0,2), new("disk:0",0,3), new("claude",1,0), new("claude:abcd1234",1,1), new("antigravity",1,2), new("kiro",1,3), new("codex",1,4) };
+    var all = new DisplaySnapshot(1, DateTimeOffset.UtcNow, true, new DisplayWidgetOptions(ItemsPerPage: 8, Layout: "customRows", Placements: placements, Width: 600), ids.Select(Ind).ToArray(), true, false, false);
+    Check(WidgetGroups.FromCommandLine(["x.exe", "--widbar-pipe=widbar.com.nexobar.ai.657aced4823a4804b55efc4ef956ecc7"]) == WidgetGroup.Ai &&
+        WidgetGroups.FromCommandLine(["--widbar-pipe=widbar.com.nexobar.hardware.abc"]) == WidgetGroup.Hardware &&
+        WidgetGroups.FromCommandLine(["--widbar-pipe=widbar.com.nexobar.indicators.abc"]) == WidgetGroup.All &&
+        WidgetGroups.FromCommandLine(["--widbar-pipe=widbar.com.outro.abc"]) == WidgetGroup.All && WidgetGroups.FromCommandLine(null) == WidgetGroup.All && WidgetGroups.FromCommandLine(["--sem-pipe"]) == WidgetGroup.All,
+        "widget group is read from the host pipe name; unknown or absent means the full widget");
+    var hardware = WidgetGroups.Filter(all, WidgetGroup.Hardware)!; var ai = WidgetGroups.Filter(all, WidgetGroup.Ai)!;
+    Check(hardware.Indicators.Select(i => i.Id).SequenceEqual(["cpu", "gpu:x", "memory", "disk:0"]) && ai.Indicators.Select(i => i.Id).SequenceEqual(["claude", "claude:abcd1234", "antigravity", "kiro", "codex"]) && ReferenceEquals(WidgetGroups.Filter(all, WidgetGroup.All), all) && WidgetGroups.Filter(null, WidgetGroup.Ai) is null,
+        "group filter keeps hardware and AI apart (Claude accounts included in AI), and the full widget keeps all");
+    Check(ai.WidgetOptions.Placements!.All(p => p.Row == 0) && hardware.WidgetOptions.Placements!.All(p => p.Row == 0) && ai.WidgetOptions.Placements!.Select(p => p.Order).SequenceEqual([0, 1, 2, 3, 4]), "group filter compacts rows so the first non-empty row starts at 0");
+    Check(WidgetGroups.DefaultWidth(hardware, WidgetGroup.Hardware) == 600 && WidgetGroups.DefaultWidth(ai, WidgetGroup.Ai) == 600 && WidgetGroups.DefaultWidth(all, WidgetGroup.All) == 600 &&
+        WidgetGroups.DefaultWidth(WidgetGroups.Filter(all with { Indicators = all.Indicators.Take(2).ToArray(), WidgetOptions = all.WidgetOptions with { Placements = placements.Take(2).ToArray() } }, WidgetGroup.Hardware), WidgetGroup.Hardware) == 300 && WidgetGroups.DefaultWidth(null, WidgetGroup.Ai) == 600,
+        "default width follows the widest row (150 px per column), capped by the NexoBar width");
+    var paged = WidgetPaging.LayoutPage(ai.Indicators, x => x.Id, 0, ai.WidgetOptions.ItemsPerPage, ai.WidgetOptions.Layout, ai.WidgetOptions.Placements);
+    Check(paged.Count == 5 && WidgetPaging.PageCount(ai.Indicators.Count, ai.WidgetOptions.ItemsPerPage) == 1 && !new DisplayWidgetOptions().Rotate && !new DisplayOptions().WidgetRotate, "everything that fits is one page and rotation is off by default");
+    var tinyAi = WidgetGroups.Filter(all with { WidgetOptions = all.WidgetOptions with { ItemsPerPage = 2 } }, WidgetGroup.Ai)!;
+    Check(tinyAi.WidgetOptions.ItemsPerPage == 5, "a page that fits the group's items is never split");
+    var wide = WidgetGroups.Filter(all with { Indicators = [.. all.Indicators, .. Enumerable.Range(0, 6).Select(n => Ind("disk:" + (n + 1)))], WidgetOptions = all.WidgetOptions with { ItemsPerPage = 3 } }, WidgetGroup.Hardware)!;
+    Check(wide.WidgetOptions.ItemsPerPage == 8 && WidgetPaging.PageCount(wide.Indicators.Count, wide.WidgetOptions.ItemsPerPage) == 2, "more than eight items still split into pages (rotation stays optional)");
+    // O pacote declara os tres widgets com plugin.json proprio e o mesmo executavel.
+    string manifestPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", "windows", "widbar", "Package.appxmanifest");
+    string? found = new[] { manifestPath }.Concat(Enumerable.Range(0, 8).Select(n => Path.Combine(Enumerable.Repeat("..", n).Prepend(AppContext.BaseDirectory).ToArray()) + "/windows/widbar/Package.appxmanifest")).FirstOrDefault(File.Exists);
+    if (found is not null)
+    {
+        var doc = System.Xml.Linq.XDocument.Load(found);
+        var ext = doc.Descendants().Where(e => e.Name.LocalName == "AppExtension").ToArray();
+        string?[] pluginIds = ext.Select(e => e.Descendants().FirstOrDefault(x => x.Name.LocalName == "WidBarPluginId")?.Value).ToArray();
+        Check(ext.Length == 3 && ext.All(e => (string?)e.Attribute("Name") == "com.widbar.widget") && ext.Select(e => (string?)e.Attribute("Id")).Distinct().Count() == 3 && ext.Select(e => (string?)e.Attribute("PublicFolder")).Distinct().Count() == 3 &&
+            pluginIds.Order().SequenceEqual(new[] { WidgetGroups.AiId, WidgetGroups.AllId, WidgetGroups.HardwareId }.Order()) && ext.Any(e => (string?)e.Attribute("Id") == "nexobar" && (string?)e.Attribute("PublicFolder") == "Public"),
+            "package manifest declares the three widgets, keeps the existing id nexobar/Public, with distinct ids and folders");
+    }
+    else Check(true, "package manifest not reachable from this run (checked by build.ps1 and setup/build.ps1)");
+}
 Console.WriteLine($"{passed} bridge checks passed; same-user roundtrip only, cross-user ACL needs Windows native validation.");

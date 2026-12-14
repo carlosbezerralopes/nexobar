@@ -31,10 +31,13 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private int page;
     private string? selectedId;
     private DateTimeOffset lastRotation = DateTimeOffset.UtcNow;
-    public override string Id => "com.nexobar.indicators";
-    public override string Name => "NexoBar";
+    private readonly WidgetGroup group;
+    public MainPlugin() : this(WidgetGroup.All) { }
+    public MainPlugin(WidgetGroup group) { this.group = group; }
+    public override string Id => WidgetGroups.PluginId(group);
+    public override string Name => WidgetGroups.DisplayName(group);
     public override string Version => "0.7.2";
-    public override int PreviewLogicalWidth => instanceSettings.EffectiveWidth(snapshot?.WidgetOptions.Width ?? settingsVisualOptions?.WidgetOptions.Width);
+    public override int PreviewLogicalWidth => instanceSettings.EffectiveWidth(group == WidgetGroup.All ? snapshot?.WidgetOptions.Width ?? settingsVisualOptions?.WidgetOptions.Width : WidgetGroups.DefaultWidth(snapshot ?? settingsVisualOptions, group));
     public override int FlyoutWidth => 390;
     public override int FlyoutHeight => 420;
     // Offline is visible with an explanation. Explicitly disabled releases the slot.
@@ -174,6 +177,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 if (token.IsCancellationRequested) break;
                 dispatcher.TryEnqueue(() => {
                     if (disposed || token.IsCancellationRequested) return;
+                    next = WidgetGroups.Filter(next, group);
                     int previousWidth = PreviewLogicalWidth;
                     bool previousVisibility = IsPreviewVisible;
                     if (snapshot?.WidgetOptions.Layout != next?.WidgetOptions.Layout ||

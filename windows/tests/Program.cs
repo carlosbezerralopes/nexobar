@@ -76,7 +76,7 @@ Check(ProviderSetup.UnavailableText("claude") == "indisponível · login na CLI"
 // Factory defaults (the owner's layout, by indicator type, never by device id).
 var factory = new Preferences(); var factoryDisplays = factory.Displays;
 Check(factoryDisplays.WidgetLayout == "customRows" && factoryDisplays.WidgetWidth == 600 && factoryDisplays.WidgetItemsPerPage == 8 && factoryDisplays.WidgetRowGap == 4 && factoryDisplays.WidgetAlignment == "left" &&
-    factoryDisplays.WidgetRotate && factoryDisplays.WidgetRotationSeconds == 5 && factoryDisplays.WidgetPauseOnHover && factory.StackedQuotas && factory.DetailedCountdown && factory.ShowQuotaReset && factory.ResetAlerts && factory.MemoryNominal, "factory widget defaults");
+    !factoryDisplays.WidgetRotate && factoryDisplays.WidgetRotationSeconds == 5 && factoryDisplays.WidgetPauseOnHover && factory.StackedQuotas && factory.DetailedCountdown && factory.ShowQuotaReset && factory.ResetAlerts && factory.MemoryNominal, "factory widget defaults");
 Check(factory.Indicators.Where(p => p.Enabled).Select(p => p.Id).SequenceEqual(["cpu", "memory", "claude", "codex", "kiro", "antigravity"]) && factory.Indicators.First(p => p.Id == "memory").Label == "RAM", "factory enabled indicators");
 var factoryIds = new List<string> { "cpu", "memory", "claude", "antigravity", "kiro", "codex" };
 factoryDisplays.EnsurePlacements(["gpu:/gpu-nvidia/0", "disk:0"]);

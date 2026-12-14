@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace NexoBar.Core;
 
 public sealed record DisplayWidgetOptions(int ItemsPerPage = 2, string Layout = "horizontal",
-    int RotationSeconds = 5, bool Rotate = true, int Width = 600, bool PauseOnHover = true,
+    int RotationSeconds = 5, bool Rotate = false, int Width = 600, bool PauseOnHover = true,
     IReadOnlyList<WidgetPlacement>? Placements = null, int RowGap = 4, string Alignment = "left")
 {
     public DisplayWidgetOptions Normalize() => this with { ItemsPerPage = Math.Clamp(ItemsPerPage, 1, 8),

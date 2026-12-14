@@ -14,7 +14,7 @@ public sealed class DisplayOptions
     public int WidgetItemsPerPage { get; set; } = 8;
     public string WidgetLayout { get; set; } = "customRows";
     public int WidgetRotationSeconds { get; set; } = 5;
-    public bool WidgetRotate { get; set; } = true;
+    public bool WidgetRotate { get; set; } = false;
     public int WidgetWidth { get; set; } = 600;
     public int WidgetRowGap { get; set; } = 4;
     public string WidgetAlignment { get; set; } = "left";

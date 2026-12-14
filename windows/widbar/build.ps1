@@ -72,6 +72,14 @@ Get-ChildItem $env:NUGET_PACKAGES -Recurse -File | Where-Object { $_.Name -match
 $catalog = Join-Path $PSScriptRoot 'obj/widbar/plugin.json'
 if (!(Test-Path $catalog)) { throw 'SDK não gerou plugin.json.' }
 Copy-Item $catalog (Join-Path $stage 'Public/plugin.json')
+# Same executable, three catalog widgets: the host starts one process per plugin id and the plugin reads its group from the pipe name.
+foreach ($extra in @(@('PublicHardware','com.nexobar.hardware','NexoBar · Hardware','CPU, GPU, RAM, SSD e demais sensores do NexoBar.',450), @('PublicAi','com.nexobar.ai','NexoBar · IA','Claude, Codex, Kiro, Antigravity e demais cotas do NexoBar.',450))) {
+    $folder = Join-Path $stage $extra[0]
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    $json = (Get-Content $catalog -Raw | ConvertFrom-Json)
+    $json.id = $extra[1]; $json.name = $extra[2]; $json.description = $extra[3]; $json.previewWidth = $extra[4]
+    [IO.File]::WriteAllText((Join-Path $folder 'plugin.json'), ($json | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+}
 [xml]$manifest = Get-Content (Join-Path $PSScriptRoot 'Package.appxmanifest')
 $manifest.Package.Identity.Publisher = $Publisher
 $manifest.Package.Identity.ProcessorArchitecture = $Architecture
