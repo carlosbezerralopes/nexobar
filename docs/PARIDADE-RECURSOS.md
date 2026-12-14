@@ -33,28 +33,73 @@ A página **Serviço e telemetria** fica fora desta entrega: o serviço de telem
 | 23 | Erro de gravação (`saveError`) | Rodapé de todas as páginas, Visão geral e Sobre e diagnóstico (Avisos) | `SettingsView`, `SettingsStatus` |
 | 24 | Rodapé "Preferências salvas ao editar…" | Indicadores (texto de apoio) | `IndicatorsPage` |
 
-## 2. Recursos trazidos do PR #6 pelo M1
+## 2. Recursos trazidos do PR #6 pelo M1 (matriz, seção M)
 
-Cada linha aponta o commit de origem e a página que mostra a opção.
+Cada linha traz o ID da matriz, o commit de origem (conferido no diff) e a página que mostra a opção.
 
-| Recurso do PR #6 | Commit | Página |
-|---|---|---|
-| Indicador de SSD (tempo ativo; `SSDMonitor`) | 5016da4 (a103224) | Indicadores (ligar, nome, ordem) |
-| Temperatura do SSD como indicador filho | 5016da4 | Indicadores, Opções |
-| SSD: leitura/escrita opcional | 5016da4 | Indicadores, Opções |
-| SSD: espaço livre opcional | 5016da4 | Indicadores, Opções |
-| Nomes curtos e oficiais, com restaurar (nomes da Windows 0.7) | 5016da4 | Indicadores |
-| Ordem padrão CPU, GPU, SSD, RAM e migração única da ordem antiga | 5016da4 | Indicadores (ordem) |
-| Formato da memória como na Windows (GB em uso/total ou percentual) | 5016da4 | Formato dos valores |
-| Tempo até renovar opcional, independente dos nomes | 5016da4 | Formato dos valores |
-| Marca e ícones por agente ao lado do notch; siglas em palavra | fa25cd7 (92798bf) | Barra de menus (estilos de ícone) |
-| Barra completa cabe no orçamento do notch | fa25cd7 | Barra de menus (prévia) |
-| Plano do Claude ao lado da marca | 4b1a05b (52e5fda) | Formato dos valores (Mostrar plano) |
-| Temperaturas da barra como 67° | 4b1a05b | Indicadores (Opções) e Formato dos valores (prévia) |
-| Rótulo personalizado até 40 caracteres (DP5) | 9a488fb | Indicadores (campo de nome) |
-| Testes `DisplayParityTests` e `NativeStatusImageTests` | 5016da4, fa25cd7, 4b1a05b, 9a488fb | Sem tela; rodam em `swift test` |
+| ID | Recurso do PR #6 | Commit | Página |
+|---|---|---|---|
+| M01 | Ordem padrão CPU, GPU, SSD, RAM e os nomes "RAM" e "SSD" | 5016da4 | Indicadores (ordem e nome) |
+| M02 | `SSDMonitor`: tempo ativo e escolha do disco | 5016da4 | Indicadores (ligar, nome, ordem) |
+| M03 | SSD: leitura/escrita e espaço livre (`showRates`, `showFreeSpace`; padrão desligado, fa25cd7) | 5016da4, fa25cd7 | Indicadores, Opções |
+| M04 | Temperatura do SSD (indicador filho) | 5016da4 | Indicadores, Opções |
+| M05 | Modelo do hardware como nome, com restaurar (`hardwareName`, `alternateLabel`) | 5016da4 | Indicadores (↺) |
+| M06 | Migração 0.3 e hardware novo antes da RAM | 5016da4 | Sem tela (migração ao abrir) |
+| M07 | RAM em GB e formato de percentual | já na base (B03); 5016da4 ajusta o texto da barra | Formato dos valores |
+| M08 | "67°" na barra e linha com separador fino | 4b1a05b | Indicadores (Mostrar temperatura); prévia |
+| M09 | Plano do cliente ao lado da marca; plano lido na tela inicial do Claude | 4b1a05b | Formato dos valores (Mostrar plano) |
+| M10 | Opção "Mostrar plano" (`showPlan`) | 4b1a05b | Formato dos valores |
+| M11 | Opção "Mostrar tempo até renovar" (`showQuotaReset`) | 5016da4 | Formato dos valores |
+| M12 | Tempo restante ("0m" para vencido) | 5016da4 | Formato dos valores (Detalhar tempo restante) |
+| M13 | Cores de 80% e 95% | 5016da4 | Sem opção; aparece na prévia |
+| M14 | Largura e encaixe no notch (orçamento de 480 pt) | fa25cd7 | Sem opção; a prévia usa o mesmo desenho |
+| M15 | Siglas em palavra (estilo "Anteriores", Siglas) e símbolo do SSD | fa25cd7 | Barra de menus (Ícones da barra) |
+| M16 | Detalhe com plano e cartões do SSD; escala de temperatura | 5016da4, 4b1a05b | Fora da configuração (detalhe do indicador) |
+| M17 | `DisplayParityTests` e ajustes de teste | 5016da4, fa25cd7, 4b1a05b, 9a488fb | Sem tela; rodam em `swift test` |
+| (DP5) | Rótulo personalizado até 40 caracteres | 9a488fb | Indicadores (campo de nome) |
 
-## 3. Mudanças de comportamento do M4
+## 3. Lista de conferência pela matriz (seções A a F)
+
+Só os recursos com código no Mac em `main`. "Sem tela" quer dizer que não é opção de configuração: é dado, coleta ou comportamento. "Fora" quer dizer que fica na barra, no detalhe ou no menu de contexto (M4b).
+
+| ID | Página |
+|---|---|
+| A01 Lista de indicadores | Indicadores |
+| A02 Símbolo de cada indicador | Indicadores (glifo da linha) e Barra de menus (estilo) |
+| A03 Padrão de indicadores ligados | Indicadores (estado inicial) |
+| A04, A05, A06 Normalização, `indicators.json`, `appearance.json` | Sem tela; gravados por Indicadores, Barra de menus e Formato |
+| A07 Pastas das CLIs, Escolher e Limpar | Contas de IA |
+| A08, A09 Estado de falhas e pausas | Sem tela; o texto da leitura aparece em Avisos e em Estado (Visão geral e Sobre e diagnóstico) |
+| A10 "Consultando…" | Fora (botão Atualizar do detalhe) |
+| B01, B02, B04 CPU, memória, GPU | Visão geral (Resumo) |
+| B03 Memória em GB ou percentual | Formato dos valores |
+| B05, B07 Temperaturas e "Mostrar temperatura" | Indicadores, Opções |
+| B06 "Mapa AppleSMC ainda não validado" | Avisos e Estado (texto da leitura) |
+| B08 Intervalos de coleta | Sem tela (fixos; dependem da página Serviço e telemetria) |
+| B09, B10 Indisponível e leitura antiga | Avisos (Visão geral e Sobre e diagnóstico) |
+| B11 Gráfico de 5 min | Fora (detalhe) |
+| B12 Falha de sensor | Sem tela |
+| C01 Valor e janelas reais na barra | Prévia (Visão geral, Barra de menus, Formato dos valores) |
+| C02 Layout das cotas | Formato dos valores (DP13: só horizontal e duas linhas) |
+| C03 Tempo até renovar | Formato dos valores |
+| C04 Aviso de cota renovada | Contas de IA |
+| C05 Regras do observador | Sem tela |
+| C06 Detalhe das cotas | Fora (detalhe) |
+| D01 a D16 Coleta de IA | Sem tela; a coleta não mudou. Estado de cada cliente em Contas de IA |
+| E01 Marca do provedor | Indicadores (glifo) |
+| E02, E03, E04 Acessibilidade | Rótulos dos controles em todas as páginas; barra fora |
+| E05, E06 Estilos de ícone | Barra de menus |
+| E07 Identidade da marca | Barra de menus |
+| E08 Interação por monitor | Barra de menus |
+| E09 a E12 Cliques e tooltip | Fora (barra) |
+| E13 a E16 Menu de contexto | Fora (M4b); "Personalizar barra…" abre Indicadores |
+| E17, E18 "+N" e estado vazio | Fora (barra); o estado vazio abre a Visão geral |
+| E19 Lista de configuração | Indicadores (ligar, nome, ordem, temperatura) e Formato dos valores (memória) |
+| E20 Renomear indicador | Indicadores |
+| F04, F06 `--capture-window`, `--settings` | Linha de comando; aceitam `--settings-page` e `--appearance` |
+| F01 a F03, F05 Diagnósticos e pasta de dados | Fora; a pasta de dados aparece em Sobre e diagnóstico |
+
+## 4. Mudanças de comportamento do M4
 
 | Mudança | Onde |
 |---|---|
@@ -63,7 +108,7 @@ Cada linha aponta o commit de origem e a página que mostra a opção.
 | Contas de IA mostra o que o app já faz: pastas das CLIs, aviso de renovação e estado de cada cliente. Várias contas ficam para o serviço. | `AccountsPage` |
 | Widgets descreve os widgets de mesa; a posição dos workers continua no menu do widget (`WorkerPositionView`). | `WidgetsPage` |
 
-## 4. Pendências
+## 5. Pendências
 
 - Página **Serviço e telemetria** (plano, seção 5): depende do core em Rust.
 - Várias contas do Claude, "Nova conta" e "Remover do NexoBar": dependem do serviço.

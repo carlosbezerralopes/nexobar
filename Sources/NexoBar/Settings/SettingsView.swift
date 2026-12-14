@@ -116,7 +116,7 @@ struct WidgetsPage: View {
             Section("Widgets de mesa") {
                 Text("O NexoBar oferece dois widgets para a mesa do Mac: o dos workers (CPU, GPU, SSD, RAM, temperaturas e processos) e o da fila de trabalho. Adicione-os pela edição de widgets do macOS.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
-                Text("A posição de cada máquina no widget dos workers continua sendo editada pelo menu de contexto do widget. Esta página receberá essas posições numa próxima etapa; nenhum controle é simulado aqui.")
+                Text("A posição de cada máquina no widget dos workers se edita clicando no cartão dela, no próprio widget.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }.formStyle(.grouped)
@@ -307,16 +307,16 @@ struct AboutPage: View {
                 LabeledContent("Pasta de dados") { Text(model.directory.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled).foregroundStyle(.secondary) }
                 Text("Nasceu do Codenotch, de Vinz (MIT). Créditos e licenças em docs/ATTRIBUTION.md.").font(.caption).foregroundStyle(.secondary)
             }
-            Section("Estado") {
-                ServiceStatusRow()
-                ForEach(model.items.filter { !$0.id.isNested }) { item in
-                    LabeledContent(item.id.name) {
-                        Text(item.enabled ? (model.readings[item.id]?.value ?? "—") + (model.readings[item.id]?.isStale == true ? " · antiga" : "") : "desligado")
+            Section("Estado") { ServiceStatusRow() }
+            NoticesSection(model: model)
+            Section("Indicadores") {
+                ForEach(model.items.filter { !$0.id.isNested && $0.enabled }) { item in
+                    LabeledContent(item.label.isEmpty ? item.id.name : item.label) {
+                        Text((model.readings[item.id]?.value ?? "—") + (model.readings[item.id]?.isStale == true ? " · antiga" : ""))
                             .monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
             }
-            NoticesSection(model: model)
             Section {
                 Button("Copiar diagnóstico") {
                     let text = SettingsStatus.diagnostic(version: version, system: system, dataDirectory: model.directory.path,
