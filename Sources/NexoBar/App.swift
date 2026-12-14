@@ -72,11 +72,14 @@ final class Dashboard: ObservableObject {
     private var timer: Timer?
     private var quotaTimer: Timer?
     private var activityTimer: Timer?
+    /// Pasta de dados em uso (padrão ou `--data-directory`).
+    let directory: URL
     private let settingsURL: URL
     private let appearanceURL: URL
     private let cliDirectoriesURL: URL
 
     init(directory: URL) {
+        self.directory = directory
         settingsURL = directory.appendingPathComponent("indicators.json")
         let cliURL = directory.appendingPathComponent("cli-directories.json")
         cliDirectoriesURL = cliURL
@@ -250,6 +253,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private let queueWidget = QueueWidgetReloader()
     private var popover = NSPopover()
     private var settingsWindow: NSWindow?
+    private let settingsNavigation = SettingsNavigation()
     private var workerWindow: NSWindow?
     private let strip = StatusStrip(frame: .zero)
     private var selectedID: IndicatorID?
@@ -317,7 +321,12 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         queueWidget.start()
         WorkerWaker.shared.onFinish = { [weak self] in self?.workersWidget.reload() }
         renderBar()
-        if arguments.contains("--settings") { openSettings() }
+        // `--settings-page <id>` abre numa página; `--appearance light|dark` força o tema da janela (capturas).
+        let startPage = arguments.firstIndex(of: "--settings-page").flatMap { i in arguments.indices.contains(i + 1) ? SettingsPage(argument: arguments[i + 1]) : nil }
+        let forcedAppearance = arguments.firstIndex(of: "--appearance").flatMap { i in arguments.indices.contains(i + 1) ? arguments[i + 1] : nil }
+            .flatMap { NSAppearance(named: $0 == "dark" ? .darkAqua : .aqua) }
+        func openSettingsForLaunch() { openSettings(page: startPage); settingsWindow?.appearance = forcedAppearance }
+        if arguments.contains("--settings") { openSettingsForLaunch() }
         if let index = arguments.firstIndex(of: "--capture-window"), arguments.indices.contains(index + 1) {
             let destination = URL(fileURLWithPath: arguments[index + 1])
             let detailID = arguments.firstIndex(of: "--capture-detail").flatMap { i in arguments.indices.contains(i + 1) ? IndicatorID(rawValue: arguments[i + 1]) : nil }
@@ -327,7 +336,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
                     if let anchor { self?.showDetail(id: detailID, anchor: anchor) }
                 }
             }
-            else { openSettings() }
+            else { openSettingsForLaunch() }
             DispatchQueue.main.asyncAfter(deadline: .now() + min(max(delay, 1), 60)) { [weak self] in
                 guard let view = detailID == nil ? self?.settingsWindow?.contentView : self?.popover.contentViewController?.view else { print("Capture failed: view unavailable"); return }
                 view.layoutSubtreeIfNeeded()
@@ -398,7 +407,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private func showDetail(id: IndicatorID, anchor: NSView) {
         if popover.isShown && selectedID == id { popover.performClose(nil); return }
         selectedID = id
-        let controller = NSHostingController(rootView: IndicatorDetailView(model: dashboard, id: id, customize: { [weak self] in self?.openSettings() }))
+        let controller = NSHostingController(rootView: IndicatorDetailView(model: dashboard, id: id, customize: { [weak self] in self?.openSettings(page: .indicators) }))
         let detailSize = NSSize(width: 420, height: id.isAI ? 560 : 430)
         controller.view.frame = NSRect(origin: .zero, size: detailSize)
         popover.contentViewController = controller
@@ -613,13 +622,16 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func openSettings() {
+    /// Abre a configuração; `page` escolhe a página, e sem ela mantém a que estava aberta.
+    private func openSettings(page: SettingsPage? = nil) {
         dismissExpandedInterface()
+        if let page { settingsNavigation.page = page }
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 740), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.title = "Personalizar NexoBar"
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: SettingsView(model: dashboard))
+            window.contentView = NSHostingView(rootView: SettingsView(model: dashboard, navigation: settingsNavigation))
+            window.setContentSize(SettingsView.size)
             window.center()
             settingsWindow = window
         }
