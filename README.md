@@ -6,7 +6,7 @@
 
 Indicadores de hardware e limites de uso em uma barra compacta, com interface em português e consultas pelas sessões dos clientes que você já utiliza.
 
-[macOS 0.4.0 · preview](#plataformas) · [Windows 0.6.1 · preview](#plataformas) · [Compilar](docs/BUILDING.md) · [Licença MIT](LICENSE)
+[macOS 0.4.0 · preview](#plataformas) · [Windows 0.7.1 · preview](#plataformas) · [Compilar](docs/BUILDING.md) · [Licença MIT](LICENSE)
 
 </div>
 

@@ -55,3 +55,6 @@ cookies*.json
 # Audit reports and native diagnostics must be stored outside the checkout.
 publication-audit*.json
 sensors.json
+
+# The public certificate that signs the WidBar companion is meant to be versioned.
+!windows/setup/publisher.cer

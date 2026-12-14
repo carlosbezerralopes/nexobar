@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>NexoBar.ico</ApplicationIcon>
     <AssemblyName>NexoBar</AssemblyName>
-    <Version>0.7.0</Version>
+    <Version>0.7.1</Version>
     <StartupObject>NexoBar.Windows.Program</StartupObject>
     <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
