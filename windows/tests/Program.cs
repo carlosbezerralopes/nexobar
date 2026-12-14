@@ -554,6 +554,60 @@ foreach (var (input, expected) in new[] { (-1,0), (0,0), (4,4), (12,12), (13,12)
     detect.IgnoreClaudeAccount(work); detect.Save(prefsPath); var after = Preferences.Load(prefsPath);
     Check(after.ClaudeAccounts.Count == 1 && !after.DetectClaudeAccounts(home, [envDir]) && after.IgnoredClaudeDirs.Count == 1 && after.ClaudeAccounts.All(a => a.Detected),
         "claude detection: ignore persists, removes the indicator and detection does not bring it back");
+    // Claude Desktop: identidade por duas chaves em texto simples; nenhum token e lido.
+    string dataRoot = Path.Combine(home, "Claude-Data"), dsk = Path.Combine(dataRoot, "claude_fixture"); Directory.CreateDirectory(dsk);
+    Check(ClaudeSources.DesktopIdentity(Path.Combine(home, "sem-desktop")) is null && ClaudeSources.DesktopIdentity(dataRoot) is null, "claude desktop: absent folder or file shows nothing and raises nothing");
+    File.WriteAllText(Path.Combine(dsk, "config.json"), "{\"oauth:tokenCache\":\"AAAA-segredo-falso\",\"lastKnownAccountUuid\":\"bbbbbbbb-2\",\"lastActiveOrgUuid\":\"org-2\"}");
+    var desk = ClaudeSources.DesktopIdentity(dataRoot);
+    Check(desk is not null && desk.Key == id2!.Key && !desk.Masked.Contains("segredo") && !desk.Masked.Contains("bbbbbbbb-2"), "claude desktop: identity equals the CLI account of the same uuid/org and exposes no secret");
+    File.WriteAllText(Path.Combine(dsk, "config.json"), "{ nao e json"); Check(ClaudeSources.DesktopIdentity(dataRoot) is null, "claude desktop: malformed config.json is ignored");
+    File.WriteAllText(Path.Combine(dsk, "config.json"), "{\"lastKnownAccountUuid\":\"bbbbbbbb-2\",\"lastActiveOrgUuid\":\"org-2\"}");
+    var dp = new Preferences { ClaudeAccounts = [new("Claude 2", second)] }; dp.SyncClaudeAccounts(home);
+    string accId = ClaudeSources.IdFor(second);
+    Check(dp.DesktopSourceId(desk, home) == accId && dp.DesktopSourceId(null, home) is null && dp.DesktopSourceId(new("zzz|y", "x"), home) is null, "claude desktop: source resolves to the matching CLI account, or none");
+    Check(dp.MarkDesktopAccount(desk, home) && dp.Indicators.First(p => p.Id == accId).Label == "Claude Desktop" && dp.ClaudeAccounts[0].Label == "Claude Desktop" && !dp.MarkDesktopAccount(desk, home), "claude desktop: default label becomes Claude Desktop, once");
+    var named = new Preferences { ClaudeAccounts = [new("Pessoal", second)] }; named.SyncClaudeAccounts(home); named.MarkDesktopAccount(desk, home);
+    Check(named.Indicators.First(p => p.Id == accId).Label == "Pessoal" && named.DesktopMarkedIds.Contains(accId), "claude desktop: a name the person chose is not renamed");
+    dp.Indicators.First(p => p.Id == accId); dp.Indicators[dp.Indicators.FindIndex(p => p.Id == accId)] = dp.Indicators.First(p => p.Id == accId) with { Label = "Trabalho" };
+    dp.MarkDesktopAccount(desk, home); Check(dp.Indicators.First(p => p.Id == accId).Label == "Trabalho", "claude desktop: later renames are never overwritten");
+    // Assistente de contas: pastas .claude-<nome>, terminal e auth status falsos, estado por conta.
+    Check(ClaudeAccountHelper.Slug("Conta Pessoal Ção") == "conta-pessoal-cao" && ClaudeAccountHelper.Slug("  !!  ") == "" && ClaudeAccountHelper.Slug("A__B  C") == "a-b-c" && ClaudeAccountHelper.Slug(null) == "", "claude helper: slug is lowercase, accent-free, hyphenated, [a-z0-9-] only");
+    Check(ClaudeAccountHelper.ParseAuthStatus("{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"subscriptionType\":\"max\",\"x\":1}") is { LoggedIn: true, Subscription: "max" } && ClaudeAccountHelper.ParseAuthStatus("aviso\n{\"loggedIn\":false}") is { LoggedIn: false } && ClaudeAccountHelper.ParseAuthStatus("lixo") is null && ClaudeAccountHelper.ParseAuthStatus("{\"loggedIn\":\"sim\"}") is null, "claude helper: auth status parser accepts the CLI JSON, tolerates noise and rejects malformed output");
+    var hp = new Preferences();
+    var created = ClaudeAccountHelper.CreateAccount(hp, home, "Trabalho Ção");
+    var created2 = ClaudeAccountHelper.CreateAccount(hp, home, "Trabalho Cao");
+    var created3 = ClaudeAccountHelper.CreateAccount(hp, home, "");
+    Check(created is not null && created2 is not null && created3 is not null && Path.GetFileName(created.ConfigDir) == ".claude-trabalho-cao" && Path.GetFileName(created2.ConfigDir) == ".claude-trabalho-cao-2" && Path.GetFileName(created3.ConfigDir) == ".claude-conta4" &&
+        Directory.GetFileSystemEntries(created.ConfigDir).Length == 0 && hp.Indicators.Any(p => p.Id == created.Id && p.Label == "Trabalho Ção"), "claude helper: creates empty .claude-<name> folders with numeric suffix and registers them, copying nothing");
+    Check(!OperatingSystem.IsWindows() || File.GetAttributes(created!.ConfigDir).HasFlag(FileAttributes.Hidden), "claude helper: new folder is marked hidden on Windows");
+    var script = ClaudeAccountHelper.LoginScript(created!.ConfigDir, "C:\\pasta d'obra", "C:\\bin\\claude.exe");
+    Check(script.Contains("$env:CLAUDE_CONFIG_DIR = '" + created.ConfigDir + "'") && script.Contains("'C:\\pasta d''obra'") && script.Contains("1) escolha o tema  2) aceite a confianca da pasta  3) /login  4) /exit") && script.TrimEnd().EndsWith("& 'C:\\bin\\claude.exe'") && !script.Contains("token", StringComparison.OrdinalIgnoreCase) && ClaudeAccountHelper.LoginScript(null, "C:\\w", "C:\\c.exe").Contains("Remove-Item Env:CLAUDE_CONFIG_DIR"),
+        "claude helper: login script sets only the config dir and folder, quotes safely, shows the 4 steps and passes no credential");
+    var fakeTerminal = new FakeTerminal();
+    Check(ClaudeAccountHelper.Login(fakeTerminal, created.ConfigDir, "C:\\w", "C:\\c.exe") && fakeTerminal.Opened.Count == 1 && fakeTerminal.Opened[0].Dir == created.ConfigDir && !ClaudeAccountHelper.Login(fakeTerminal, null, "", "C:\\c.exe") && !ClaudeAccountHelper.Login(fakeTerminal, null, "C:\\w", null) && fakeTerminal.Opened.Count == 1,
+        "claude helper: login opens the terminal for the account only with a working folder and claude.exe");
+    // Confianca por conta, com pasta ancestral e caixa diferente.
+    string work2 = Path.Combine(home, "obra", "sub"); Directory.CreateDirectory(work2);
+    File.WriteAllText(Path.Combine(second, ".claude.json"), "{\"projects\":{\"" + Path.Combine(home, "OBRA").Replace('\\', '/') + "\":{\"hasTrustDialogAccepted\":true},\"x:/y\":{\"hasTrustDialogAccepted\":false}},\"oauthAccount\":{\"accountUuid\":\"bbbbbbbb-2\",\"organizationUuid\":\"org-2\",\"emailAddress\":\"other@example.test\"}}");
+    Check(ClaudeAccountHelper.FolderTrusted(second, work2, home) && !ClaudeAccountHelper.FolderTrusted(same, work2, home) && ClaudeAccountHelper.FolderTrusted(second, null, home) && !ClaudeAccountHelper.FolderTrusted(Path.Combine(home, "nada"), work2, home), "claude helper: trust is read per account, accepts ancestors and ignores case");
+    Check(ClaudeSources.Identity(second, home)!.Email == "other@example.test" && ClaudeSources.Identity(second, home)!.Masked == "o***@example.test", "claude identity: full e-mail is available for the options while the masked form stays the default");
+    // Estado por conta com auth status falso.
+    var vp = new Preferences { ClaudeWorkingDirectory = work2, ClaudeAccounts = [new("Dois", second), new("Copia", same), new("Anon", anon)] }; vp.SyncClaudeAccounts(home);
+    string id2x = ClaudeSources.IdFor(second), idSame = ClaudeSources.IdFor(same), idAnon = ClaudeSources.IdFor(anon);
+    var probe = new FakeProbe { [second] = new(true, "claude.ai", "max"), [same] = new(true, "claude.ai", "max"), [anon] = new(false, "none", null), [""] = new(true, "claude.ai", "pro") };
+    var st2 = await ClaudeAccountHelper.Verify(vp, id2x, probe, home, desk, default);
+    var stSame = await ClaudeAccountHelper.Verify(vp, idSame, probe, home, desk, default);
+    var stAnon = await ClaudeAccountHelper.Verify(vp, idAnon, probe, home, desk, default);
+    var stMain = await ClaudeAccountHelper.Verify(vp, "claude", probe, home, desk, default);
+    var stMissing = await ClaudeAccountHelper.Verify(vp, "claude:00000000", probe, home, desk, default);
+    var stError = await ClaudeAccountHelper.Verify(vp, id2x, new FakeProbe(), home, desk, default);
+    Check(st2.Kind == "ok" && st2.Text == "logado · max · conta do Claude Desktop" && stSame.Kind == "duplicate" && stSame.Text.StartsWith("duplicada · mesma conta de Claude") && stAnon.Kind == "nologin" && stMain.Kind == "trust" && stMissing.Kind == "error" && stError.Kind == "error",
+        "claude helper: state per account (ok, desktop mark, duplicate, no login, missing trust, unknown account, unreadable status)");
+    string removable = Path.Combine(home, ".claude-apagar"); Directory.CreateDirectory(removable); File.WriteAllText(Path.Combine(removable, "x"), "1");
+    Check(!ClaudeAccountHelper.CanDeleteFolder(home, second) && !ClaudeAccountHelper.CanDeleteFolder(home, Path.Combine(home, ".claude")) && !ClaudeAccountHelper.CanDeleteFolder(home, Path.GetTempPath()) && ClaudeAccountHelper.CanDeleteFolder(home, removable) && ClaudeAccountHelper.DeleteFolder(home, removable) && !Directory.Exists(removable) && !ClaudeAccountHelper.DeleteFolder(home, second) && Directory.Exists(second),
+        "claude helper: only helper-style ~/.claude-* folders can be deleted; others are refused and kept");
     Directory.Delete(home, true);
 }
 Console.WriteLine($"SUCCESS {count} checks; no authenticated CLI or native Windows calls executed.");
+sealed class FakeTerminal : IClaudeTerminal { public List<(string? Dir, string Work, string Script)> Opened = []; public bool Open(string? configDir, string workingDirectory, string script) { Opened.Add((configDir, workingDirectory, script)); return true; } }
+sealed class FakeProbe : Dictionary<string, ClaudeAuthStatus>, IClaudeAuthProbe { public Task<ClaudeAuthStatus?> Probe(string? configDir, CancellationToken c) => Task.FromResult(TryGetValue(configDir ?? "", out var v) ? v : null); }

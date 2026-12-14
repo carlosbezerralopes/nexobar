@@ -30,9 +30,19 @@ internal sealed class SettingsWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         statusRefresh = new System.Windows.Threading.DispatcherTimer(TimeSpan.FromSeconds(3), System.Windows.Threading.DispatcherPriority.Background,
             (_, _) => RefreshWidgetStatus(), Dispatcher);
-        Loaded += (_, _) => statusRefresh.Start();
+        Loaded += (_, _) => { statusRefresh.Start(); _ = VerifyAccounts(); };
+        Activated += (_, _) => { if (loginPending) { loginPending = false; accountStates.Clear(); _ = VerifyAccounts(); } };
         Closed += (_, _) => statusRefresh.Stop();
         Render();
+    }
+    private bool applied;
+    // Closing with the title-bar X applies the same way Fechar does, only when the folders validate (otherwise nothing is saved, as before).
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (applied || e.Cancel) return;
+        applied = true; Focus();
+        try { if (ValidateFolders() is null) apply(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
     private void Render()
     {
@@ -48,7 +58,7 @@ internal sealed class SettingsWindow : Window
             if (error is not null) MessageBox.Show(error, "NexoBar");
         };
         var close = new Button { Content = "Fechar", Margin = new Thickness(10, 0, 0, 0), Padding = new Thickness(18, 6, 18, 6) };
-        close.Click += (_, _) => { Focus(); string? error = ValidateFolders() ?? apply(); if (error is null) Close(); else MessageBox.Show(error, "NexoBar"); };
+        close.Click += (_, _) => { Focus(); string? error = ValidateFolders() ?? apply(); if (error is null) { applied = true; Close(); } else MessageBox.Show(error, "NexoBar"); };
         footer.Children.Add(save); footer.Children.Add(close);
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
         var panel = new StackPanel();
@@ -90,53 +100,45 @@ internal sealed class SettingsWindow : Window
         AddFolder(panel, "Codex (opcional)", preferences.CodexWorkingDirectory, value => preferences.CodexWorkingDirectory = value);
         panel.Children.Add(Label("Claude: consulta temporária a cada 5min ou por Atualizar Claude; sem terminal aberto entre consultas."));
         panel.Children.Add(Label("Contas do Claude", 17));
-        panel.Children.Add(Label("A conta principal (~/.claude) sempre existe. Para outra conta, entre uma vez no terminal com CLAUDE_CONFIG_DIR apontando para uma pasta própria (por exemplo: $env:CLAUDE_CONFIG_DIR = \"$env:USERPROFILE\\claude-conta2\"; claude, depois /login), rode `claude` uma vez na pasta de trabalho acima e aceite a confiança nessa conta (a confiança é por conta) e cadastre a pasta abaixo. Contas já logadas em pastas conhecidas (~\\.claude*, ~\\claude-*, CLAUDE_CONFIG_DIR e pastas vizinhas das cadastradas) são detectadas sozinhas; use 'Adicionar conta…' para outros caminhos. Cada conta vira um indicador com o próprio nome; contas repetidas são detectadas e não duplicam. As consultas rodam uma por vez, no mesmo intervalo de 5min."));
-        foreach (var account in preferences.ClaudeAccounts.ToArray())
+        panel.Children.Add(Label("Cada conta é um ambiente de terminal próprio (pasta CLAUDE_CONFIG_DIR) e vira um indicador. O NexoBar só cria a pasta vazia e abre o terminal para você entrar; ele não lê nem guarda senha ou token. Contas já logadas em ~\\.claude*, ~\\claude-*, CLAUDE_CONFIG_DIR e pastas vizinhas são detectadas sozinhas. Contas repetidas não consultam duas vezes; as consultas rodam uma por vez, a cada 5min."));
+        var desktop = ClaudeSources.DesktopIdentity();
+        string? desktopSource = preferences.DesktopSourceId(desktop);
+        if (desktop is not null && desktopSource is null)
         {
-            var line = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-            var remove = new Button { Content = "Remover", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(10, 4, 10, 4) };
-            DockPanel.SetDock(remove, Dock.Right); line.Children.Add(remove);
-            var choose = new Button { Content = "Escolher…", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(10, 4, 10, 4) };
-            DockPanel.SetDock(choose, Dock.Right); line.Children.Add(choose);
-            var label = new TextBox { Text = account.Label, MaxLength = 64, Width = 120, Margin = new Thickness(0, 0, 8, 0), ToolTip = "Nome do indicador" };
-            DockPanel.SetDock(label, Dock.Left); line.Children.Add(label);
-            var dir = new TextBox { Text = account.ConfigDir, MinWidth = 220, MaxLength = 260, ToolTip = "Pasta CLAUDE_CONFIG_DIR" };
-            line.Children.Add(dir);
-            string current = account.ConfigDir;
-            label.TextChanged += (_, _) =>
-            {
-                int at = preferences.ClaudeAccounts.FindIndex(x => x.ConfigDir == current); if (at < 0) return;
-                string text = Preferences.SafeLabel(label.Text, "Claude");
-                preferences.ClaudeAccounts[at] = preferences.ClaudeAccounts[at] with { Label = text };
-                Replace(preferences.ClaudeAccounts[at].Id, x => x with { Label = text });
-            };
-            // A new folder is a new account id: swap it on commit (lost focus), never per keystroke.
-            dir.LostFocus += (_, _) =>
-            {
-                string? normalized = ClaudeSources.Normalize(dir.Text);
-                if (normalized is null || string.Equals(normalized, current, StringComparison.OrdinalIgnoreCase)) { dir.Text = current; return; }
-                int at = preferences.ClaudeAccounts.FindIndex(x => x.ConfigDir == current); if (at < 0) return;
-                preferences.ClaudeAccounts[at] = preferences.ClaudeAccounts[at] with { ConfigDir = normalized };
-                preferences.SyncClaudeAccounts(); Render();
-            };
-            choose.Click += (_, _) =>
-            {
-                var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Escolha a pasta CLAUDE_CONFIG_DIR da conta", Multiselect = false };
-                if (dialog.ShowDialog(this) == true) { dir.Text = dialog.FolderName; dir.Focus(); label.Focus(); }
-            };
-            remove.Click += (_, _) => { preferences.ClaudeAccounts.RemoveAll(x => x.ConfigDir == current); preferences.SyncClaudeAccounts(); Render(); };
-            panel.Children.Add(line);
-            var who = ClaudeSources.Identity(account.ConfigDir, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))?.Masked;
-            var caption = Label((account.Detected ? "Detectada automaticamente" : "Cadastrada") + (who is null ? " · sem login nesta pasta" : " · " + who), 11);
-            caption.Margin = new Thickness(0, 0, 0, 6); caption.Opacity = .8; panel.Children.Add(caption);
-            if (account.Detected)
-            {
-                var ignore = new Button { Content = "Ignorar", Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(10, 4, 10, 4), ToolTip = "Remove e não detecta de novo esta pasta" };
-                DockPanel.SetDock(ignore, Dock.Right); line.Children.Insert(0, ignore);
-                ignore.Click += (_, _) => { preferences.IgnoreClaudeAccount(current); Render(); };
-            }
+            var notice = Label("Conta do Claude Desktop (id " + desktop.Masked.Replace("conta ", "") + ") sem terminal logado: para ver o uso, use \"Nova conta\" com o nome Desktop e entre com ela no terminal. A pasta .claude-desktop é detectada sozinha ao reabrir estas opções.", 12);
+            notice.Opacity = .9; notice.Margin = new Thickness(0, 4, 0, 8); panel.Children.Add(notice);
         }
-        var addAccount = new Button { Content = "Adicionar conta do Claude…", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 8), Padding = new Thickness(10, 4, 10, 4),
+        stateBlocks.Clear();
+        AddClaudeAccountRow(panel, null, desktopSource);
+        foreach (var account in preferences.ClaudeAccounts.ToArray()) AddClaudeAccountRow(panel, account, desktopSource);
+        var create = new DockPanel { Margin = new Thickness(0, 6, 0, 2) };
+        var createButton = new Button { Content = "Nova conta", Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(8, 0, 0, 0), ToolTip = "Cria a pasta ~\\.claude-<nome> (oculta), cadastra e abre o terminal de login",
+            IsEnabled = preferences.ClaudeAccounts.Count < ClaudeSources.MaximumAccounts };
+        var countBox = new TextBox { Text = "1", Width = 32, MaxLength = 1, Margin = new Thickness(8, 0, 0, 0), ToolTip = "Quantas contas criar (1 a 8); com mais de uma, só as pastas são criadas" };
+        var newName = new TextBox { MinWidth = 160, MaxLength = 40, ToolTip = "Nome da conta (vira ~\\.claude-<nome>); vazio usa conta<n>" };
+        DockPanel.SetDock(createButton, Dock.Right); DockPanel.SetDock(countBox, Dock.Right);
+        create.Children.Add(createButton); create.Children.Add(countBox); create.Children.Add(newName);
+        createButton.Click += (_, _) =>
+        {
+            int count = int.TryParse(countBox.Text, out int n) ? Math.Clamp(n, 1, ClaudeSources.MaximumAccounts) : 1;
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            ClaudeAccount? last = null;
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    string name = newName.Text.Trim();
+                    last = ClaudeAccountHelper.CreateAccount(preferences, home, count == 1 || name.Length == 0 ? name : name + " " + (i + 1)) ?? last;
+                    if (last is not null) Replace(last.Id, x => x with { Enabled = true });
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { MessageBox.Show("Não foi possível criar a pasta: " + e.Message, "NexoBar"); }
+            Render();
+            if (count == 1 && last is not null) StartLogin(last);
+        };
+        panel.Children.Add(create);
+        panel.Children.Add(Label("Nome da nova conta, quantidade e botão acima. Com uma conta, o terminal de login abre em seguida; com várias, use \"Entrar / refazer login\" em cada uma.", 11));
+        var addAccount = new Button { Content = "Adicionar pasta existente…", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 8), Padding = new Thickness(10, 4, 10, 4),
             IsEnabled = preferences.ClaudeAccounts.Count < ClaudeSources.MaximumAccounts };
         addAccount.Click += (_, _) =>
         {
@@ -343,6 +345,112 @@ internal sealed class SettingsWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(slider, title);
         slider.ValueChanged += (_, _) => { int current = (int)Math.Round(slider.Value); caption.Text = $"{title}: {current}"; changed(current); };
         panel.Children.Add(slider);
+    }
+    private readonly Dictionary<string, ClaudeAccountState> accountStates = [];
+    private readonly Dictionary<string, TextBlock> stateBlocks = [];
+    private readonly Dictionary<string, string> statePrefixes = [];
+    // Full e-mail is shown only here, in the options, so the person remembers which account is in each slot; everywhere else it stays masked.
+    private string AccountPrefix(string origin, string id, string? configDir, string? desktopSource)
+    {
+        var identity = ClaudeSources.Identity(configDir, Home);
+        string who = identity?.Email ?? (id == desktopSource ? "conta do Desktop" : "sem conta logada");
+        return origin + " · " + who;
+    }
+    private readonly ClaudeAuthProbe authProbe = new();
+    private readonly ClaudeTerminal claudeTerminal = new();
+    private bool loginPending, verifying;
+    private static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    private void AddClaudeAccountRow(StackPanel panel, ClaudeAccount? account, string? desktopSource)
+    {
+        string id = account?.Id ?? ClaudeSources.MainId;
+        var line = new DockPanel { Margin = new Thickness(0, 4, 0, 2) };
+        if (account is null)
+        {
+            line.Children.Add(Label("Conta principal (~/.claude)", 13));
+        }
+        else
+        {
+            var label = new TextBox { Text = account.Label, MaxLength = 64, Width = 140, Margin = new Thickness(0, 0, 8, 0), ToolTip = "Nome do indicador" };
+            DockPanel.SetDock(label, Dock.Left); line.Children.Add(label);
+            var dir = new TextBox { Text = account.ConfigDir, MinWidth = 220, MaxLength = 260, ToolTip = "Pasta CLAUDE_CONFIG_DIR", IsReadOnly = false };
+            line.Children.Add(dir);
+            string current = account.ConfigDir;
+            label.TextChanged += (_, _) =>
+            {
+                int at = preferences.ClaudeAccounts.FindIndex(x => x.ConfigDir == current); if (at < 0) return;
+                string text = Preferences.SafeLabel(label.Text, "Claude");
+                preferences.ClaudeAccounts[at] = preferences.ClaudeAccounts[at] with { Label = text };
+                Replace(preferences.ClaudeAccounts[at].Id, x => x with { Label = text });
+            };
+            // A new folder is a new account id: swap it on commit (lost focus), never per keystroke.
+            dir.LostFocus += (_, _) =>
+            {
+                string? normalized = ClaudeSources.Normalize(dir.Text);
+                if (normalized is null || string.Equals(normalized, current, StringComparison.OrdinalIgnoreCase)) { dir.Text = current; return; }
+                int at = preferences.ClaudeAccounts.FindIndex(x => x.ConfigDir == current); if (at < 0) return;
+                preferences.ClaudeAccounts[at] = preferences.ClaudeAccounts[at] with { ConfigDir = normalized };
+                preferences.SyncClaudeAccounts(); Render();
+            };
+        }
+        panel.Children.Add(line);
+        var buttons = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
+        Button Make(string text, string tip, Action click)
+        {
+            var button = new Button { Content = text, ToolTip = tip, Margin = new Thickness(0, 0, 8, 4), Padding = new Thickness(10, 3, 10, 3) };
+            button.Click += (_, _) => click(); buttons.Children.Add(button); return button;
+        }
+        Make("Entrar / refazer login", "Abre um terminal com esta conta; você faz o login lá", () => StartLogin(account));
+        Make("Verificar", "Confere o login, a confiança da pasta e duplicidade", () => _ = VerifyAccounts(id));
+        if (account is not null)
+        {
+            Make("Remover", "Tira do NexoBar; a pasta e o login ficam como estão", () => { preferences.ClaudeAccounts.RemoveAll(x => x.ConfigDir == account.ConfigDir); preferences.SyncClaudeAccounts(); Render(); });
+            if (ClaudeAccountHelper.CanDeleteFolder(Home, account.ConfigDir))
+                Make("Apagar pasta…", "Apaga a pasta da conta do disco (pede confirmação)", () =>
+                {
+                    if (MessageBox.Show("Apagar do disco a pasta " + account.ConfigDir + " e o login desta conta?\nIsso não pode ser desfeito.", "NexoBar · apagar pasta", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                    if (!ClaudeAccountHelper.DeleteFolder(Home, account.ConfigDir)) { MessageBox.Show("Não foi possível apagar a pasta.", "NexoBar"); return; }
+                    preferences.IgnoreClaudeAccount(account.ConfigDir); Render();
+                });
+        }
+        panel.Children.Add(buttons);
+        string origin = account is null ? "Principal" : account.Detected ? "Detectada automaticamente" : "Cadastrada";
+        var state = Label("", 11); state.Margin = new Thickness(0, 0, 0, 8); state.Opacity = .85;
+        statePrefixes[id] = AccountPrefix(origin, id, account?.ConfigDir, desktopSource);
+        state.Text = statePrefixes[id] + " · " + (accountStates.TryGetValue(id, out var known) ? known.Text : id == desktopSource ? "conta do Claude Desktop · verificando…" : "verificando…");
+        stateBlocks[id] = state; panel.Children.Add(state);
+        if (account is not null && account.Detected) { /* origin text above says it; Remover + ignore stays one click away */ }
+    }
+    private void StartLogin(ClaudeAccount? account)
+    {
+        string? folder = account?.Folder ?? preferences.ClaudeWorkingDirectory;
+        if (string.IsNullOrWhiteSpace(folder)) { MessageBox.Show("Escolha antes a pasta de trabalho do Claude em \"Pastas das CLIs\" (ela precisa ser confiável).", "NexoBar"); return; }
+        string? binary = OwnedCommand.Locate("claude");
+        if (binary is null) { MessageBox.Show("claude.exe nativo não encontrado. Instale o Claude Code e tente de novo.", "NexoBar"); return; }
+        if (ClaudeAccountHelper.Login(claudeTerminal, account?.ConfigDir, folder, binary)) loginPending = true;
+        else MessageBox.Show("Não foi possível abrir o terminal.", "NexoBar");
+    }
+    // One at a time: each check runs claude.exe auth status.
+    private async Task VerifyAccounts(params string[] only)
+    {
+        if (verifying) return;
+        verifying = true;
+        try
+        {
+            var desktop = ClaudeSources.DesktopIdentity();
+            var ids = (only.Length > 0 ? only : [ClaudeSources.MainId, .. preferences.ClaudeAccounts.Select(a => a.Id)]).ToArray();
+            foreach (string id in ids)
+            {
+                if (stateBlocks.TryGetValue(id, out var block)) block.Text = statePrefixes.GetValueOrDefault(id, "") + " · verificando…";
+                var state = await ClaudeAccountHelper.Verify(preferences, id, authProbe, Home, desktop, CancellationToken.None);
+                accountStates[id] = state;
+                // The e-mail is read again here: a login finished in the terminal changes it.
+                string? dir = id == ClaudeSources.MainId ? null : preferences.ClaudeAccounts.FirstOrDefault(a => a.Id == id)?.ConfigDir;
+                string origin = statePrefixes.GetValueOrDefault(id, "").Split(" · ")[0];
+                statePrefixes[id] = AccountPrefix(origin, id, dir, preferences.DesktopSourceId(desktop));
+                if (stateBlocks.TryGetValue(id, out block)) block.Text = statePrefixes[id] + " · " + state.Text;
+            }
+        }
+        finally { verifying = false; }
     }
     private string? ValidateFolders() => CLIWorkingDirectories.Validate(preferences.ClaudeWorkingDirectory,
         preferences.Indicators.Any(p => ClaudeSources.IsClaudeId(p.Id) && p.Enabled), "Claude") ?? CLIWorkingDirectories.Validate(preferences.CodexWorkingDirectory, false, "Codex");

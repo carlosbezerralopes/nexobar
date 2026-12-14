@@ -29,9 +29,10 @@ internal static class Program
             string claudeId = accountIndex >= 0 && accountIndex + 1 < args.Length && ClaudeSources.IsClaudeId(args[accountIndex + 1]) ? args[accountIndex + 1] : ClaudeSources.MainId;
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             var identity = ClaudeSources.Identity(diagnosed.ClaudeAccounts.FirstOrDefault(a => a.Id == claudeId)?.ConfigDir, home);
+            var accountState = ClaudeAccountHelper.Verify(diagnosed, claudeId, new ClaudeAuthProbe(), home, ClaudeSources.DesktopIdentity(), CancellationToken.None).GetAwaiter().GetResult();
             using var reader = new AIReader(diagnosed);
             var reading = Task.Run(() => reader.Read(claudeId, CancellationToken.None)).GetAwaiter().GetResult();
-            File.WriteAllText(args[output + 1], JsonSerializer.Serialize(new { claudeId, account = identity?.Masked, accounts = diagnosed.ClaudeAccounts.Select(a => new { a.Id, a.Label, a.ConfigDir, a.Detected }), result = reading.Unavailable ?? "ok", duplicateOf = reading.DuplicateOf, durationSeconds = watch.Elapsed.TotalSeconds,
+            File.WriteAllText(args[output + 1], JsonSerializer.Serialize(new { claudeId, account = identity?.Masked, state = accountState.Kind + ": " + accountState.Text, accounts = diagnosed.ClaudeAccounts.Select(a => new { a.Id, a.Label, a.ConfigDir, a.Detected }), result = reading.Unavailable ?? "ok", duplicateOf = reading.DuplicateOf, durationSeconds = watch.Elapsed.TotalSeconds,
                 ownedJobsAfterCompletion = reader.ActiveClaudeJobs, windows = reading.Windows?.Select(w => new { w.Id, w.UsedPercent, w.ResetsAt }),
                 transport = "ConPTY; execução opt-in" }, new JsonSerializerOptions { WriteIndented = true }));
             return reading.Unavailable is null && reader.ActiveClaudeJobs == 0 ? 0 : 1;

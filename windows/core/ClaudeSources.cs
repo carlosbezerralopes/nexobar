@@ -10,7 +10,7 @@ public sealed record ClaudeAccount(string Label, string ConfigDir, string? Folde
     public string Id => ClaudeSources.IdFor(ConfigDir);
 }
 // Key compares accounts; Masked is the only text meant for the screen (never ids or tokens).
-public sealed record ClaudeIdentity(string Key, string Masked);
+public sealed record ClaudeIdentity(string Key, string Masked, string? Email = null);
 
 public static class ClaudeSources
 {
@@ -82,11 +82,31 @@ public static class ClaudeSources
             string? uuid = Text(account, "accountUuid"), organization = Text(account, "organizationUuid"), email = Text(account, "emailAddress");
             string? key = uuid ?? (email is null ? null : "email:" + email.ToLowerInvariant());
             if (key is null) return null;
-            return new(key + "|" + (organization ?? ""), MaskEmail(email) ?? "conta " + key[..Math.Min(4, key.Length)] + "…");
+            return new(key + "|" + (organization ?? ""), MaskEmail(email) ?? "conta " + key[..Math.Min(4, key.Length)] + "…", email);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
     static string? Text(JsonElement element, string name) => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 and <= 256 } text ? text : null;
+    // Claude Desktop identity: only two plain identifier keys of its config.json. The oauth:* token caches, cookies and Local State are never opened.
+    public static ClaudeIdentity? DesktopIdentity(string? claudeDataRoot = null)
+    {
+        try
+        {
+            claudeDataRoot ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Claude-Data");
+            if (!Directory.Exists(claudeDataRoot)) return null;
+            foreach (var directory in new DirectoryInfo(claudeDataRoot).EnumerateDirectories("claude_*").Take(8))
+            {
+                string file = Path.Combine(directory.FullName, "config.json");
+                if (!File.Exists(file) || new FileInfo(file).Length > 1024 * 1024) continue;
+                using var document = JsonDocument.Parse(File.ReadAllBytes(file));
+                if (document.RootElement.ValueKind != JsonValueKind.Object) continue;
+                string? uuid = Text(document.RootElement, "lastKnownAccountUuid"), organization = Text(document.RootElement, "lastActiveOrgUuid");
+                if (uuid is not null) return new(uuid + "|" + (organization ?? ""), "conta " + uuid[..Math.Min(6, uuid.Length)] + "…");
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
+        return null;
+    }
     public static string? MaskEmail(string? email)
     {
         if (email is null || email.IndexOf('@') is not (> 0 and var at)) return null;

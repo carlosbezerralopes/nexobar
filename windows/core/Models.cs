@@ -54,7 +54,34 @@ public sealed class Preferences
             if (ClaudeAccounts.Count >= ClaudeSources.MaximumAccounts) break;
             ClaudeAccounts.Add(new("Claude " + (ClaudeAccounts.Count + 2), dir, null, true)); changed = true;
         }
-        return SyncClaudeAccounts(home) | changed;
+        changed |= SyncClaudeAccounts(home);
+        return MarkDesktopAccount(ClaudeSources.DesktopIdentity(), home) | changed;
+    }
+    // Ids whose default label was already swapped for "Claude Desktop"; a name the person chose later is never touched again.
+    public List<string> DesktopMarkedIds { get; set; } = [];
+    public const string DesktopLabel = "Claude Desktop";
+    // "claude" (main) or the id of the CLI account that reads the same account as the Desktop; null when none or no Desktop.
+    public string? DesktopSourceId(ClaudeIdentity? desktop, string? home = null)
+    {
+        if (desktop is null) return null;
+        home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (ClaudeSources.Identity(null, home)?.Key == desktop.Key) return ClaudeSources.MainId;
+        return ClaudeAccounts.FirstOrDefault(a => ClaudeSources.Identity(a.ConfigDir, home)?.Key == desktop.Key)?.Id;
+    }
+    // Suggests the "Claude Desktop" label once, only over the default names ("Claude", "Claude N").
+    public bool MarkDesktopAccount(ClaudeIdentity? desktop, string? home = null)
+    {
+        DesktopMarkedIds ??= [];
+        if (DesktopSourceId(desktop, home) is not { } id || DesktopMarkedIds.Contains(id)) return false;
+        DesktopMarkedIds.Add(id); if (DesktopMarkedIds.Count > 64) DesktopMarkedIds.RemoveAt(0);
+        int at = Indicators.FindIndex(p => p.Id == id);
+        if (at >= 0 && System.Text.RegularExpressions.Regex.IsMatch(Indicators[at].Label, @"^Claude( \d+)?$"))
+        {
+            Indicators[at] = Indicators[at] with { Label = DesktopLabel };
+            int account = ClaudeAccounts.FindIndex(a => a.Id == id);
+            if (account >= 0) ClaudeAccounts[account] = ClaudeAccounts[account] with { Label = DesktopLabel };
+        }
+        return true;
     }
     public bool IgnoreClaudeAccount(string configDir)
     {
@@ -124,7 +151,7 @@ public sealed class Preferences
                 .DistinctBy(x => x.Id).Select(x => x with { Label = SafeLabel(x.Label, x.Id) }).Take(128).ToList();
             foreach (var item in Defaults()) if (!result.Indicators.Any(p => p.Id == item.Id)) result.Indicators.Add(item);
             result.GpuMemory = NormalizeGpuMemory(result.GpuMemory);
-            result.ClaudeAccounts ??= []; result.IgnoredClaudeDirs ??= [];
+            result.ClaudeAccounts ??= []; result.IgnoredClaudeDirs ??= []; result.DesktopMarkedIds ??= [];
             result.SyncClaudeAccounts();
             result.Displays ??= new();
             result.Displays.Normalize();
