@@ -239,7 +239,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             var cells = VisibleCells();
             string shape = System.Text.Json.JsonSerializer.Serialize(new {
                 Options = snapshot?.WidgetOptions, snapshot?.MemoryNominal, snapshot?.StackedQuotas,
-                snapshot?.DetailedCountdown, snapshot?.ShowQuotaReset, instanceSettings.ShowNames,
+                snapshot?.DetailedCountdown, snapshot?.ShowQuotaReset, snapshot?.GpuMemory, instanceSettings.ShowNames,
                 Width = PreviewLogicalWidth, Page = page,
                 Cells = cells.Select(cell => new { cell.Row, cell.Column, cell.Item.Id, cell.Item.ShowTemperature,
                     Lines = cell.Item.Reading.Windows?.Count(window => window.AccountWindow) ?? 1 }) });
@@ -262,7 +262,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     }
     private Preferences PresentationOptions() => new() { MemoryNominal = snapshot?.MemoryNominal ?? true,
         StackedQuotas = snapshot?.StackedQuotas ?? false, DetailedCountdown = snapshot?.DetailedCountdown ?? false,
-        ShowQuotaReset = snapshot?.ShowQuotaReset ?? true };
+        ShowQuotaReset = snapshot?.ShowQuotaReset ?? true, GpuMemory = Preferences.NormalizeGpuMemory(snapshot?.GpuMemory) };
     private void RenderDetail()
     {
         if (detail is null) return;

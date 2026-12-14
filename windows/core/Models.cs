@@ -32,6 +32,10 @@ public sealed class Preferences
     public bool DetailedCountdown { get; set; } = true;
     public bool ShowQuotaReset { get; set; } = true;
     public bool ResetAlerts { get; set; } = true;
+    // GPU memory shown on the strip, tray and widget: "dedicated" (factory), "shared" or "both". Absent or unknown = dedicated.
+    // Shared use is read from the D3D counters; its limit and a combined total are not exposed by the sensor backend, so "total" is not offered.
+    public string GpuMemory { get; set; } = "dedicated";
+    public static string NormalizeGpuMemory(string? mode) => mode is "shared" or "both" ? mode : "dedicated";
     public List<IndicatorPreference> Indicators { get; set; } = Defaults();
     public static readonly string[] Providers = ["claude", "codex", "kiro", "copilot", "antigravity", "cursor", "grok", "opencode", "glm"];
     public static List<IndicatorPreference> Defaults() => [new("cpu", "CPU"), new("memory", "RAM"),
@@ -76,6 +80,7 @@ public sealed class Preferences
             result.Indicators = result.Indicators.Where(x => x is not null && !string.IsNullOrWhiteSpace(x.Id))
                 .DistinctBy(x => x.Id).Select(x => x with { Label = SafeLabel(x.Label, x.Id) }).Take(128).ToList();
             foreach (var item in Defaults()) if (!result.Indicators.Any(p => p.Id == item.Id)) result.Indicators.Add(item);
+            result.GpuMemory = NormalizeGpuMemory(result.GpuMemory);
             result.Displays ??= new();
             result.Displays.Normalize();
             return result;
@@ -151,9 +156,19 @@ public static class Presentation
         if (disk && pref.ShowFreeSpace && r.UsedBytes is { } diskUsed && r.TotalBytes is { } diskTotal && diskTotal >= diskUsed)
             value += $"{Separator}{Size(diskTotal - diskUsed)} livre";
         // GPUs: dedicated memory used/total in GB, the same shape as the nominal Memória ("1,7/24 GB"); only when the sensor reports both.
-        if (r.Id.StartsWith("gpu:", StringComparison.Ordinal) && r.UsedBytes is { } vramUsed && r.TotalBytes is { } vramTotal && vramTotal > 0 && vramTotal >= vramUsed)
-            value += $"{Separator}{vramUsed / 1073741824d:0.#}/{vramTotal / 1073741824d:0} GB";
+        if (r.Id.StartsWith("gpu:", StringComparison.Ordinal) && GpuMemoryText(r, p.GpuMemory) is { } vram) value += Separator + vram;
         return value;
+    }
+    public static string? GpuMemoryText(Reading r, string? mode)
+    {
+        string? dedicated = r.UsedBytes is { } used && r.TotalBytes is { } total && total > 0 && total >= used ? $"{used / 1073741824d:0.#}/{total / 1073741824d:0} GB" : null;
+        string? shared = r.SharedUsedBytes is { } s ? $"{s / 1073741824d:0.#} GB comp." : null;
+        return Preferences.NormalizeGpuMemory(mode) switch
+        {
+            "shared" => shared ?? dedicated,
+            "both" => dedicated is not null && shared is not null ? dedicated + Separator + shared : dedicated ?? shared,
+            _ => dedicated
+        };
     }
     // GPU detail: dedicated and shared memory apart, as Task Manager shows them. The strip and the widget keep only the dedicated figure.
     public static IReadOnlyList<string> GpuMemoryLines(Reading r)

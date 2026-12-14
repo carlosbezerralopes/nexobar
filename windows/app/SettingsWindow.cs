@@ -71,6 +71,14 @@ internal sealed class SettingsWindow : Window
         monitors.SelectionChanged += (_, _) => preferences.MonitorId = ((ComboBoxItem)monitors.SelectedItem).Tag as string;
         panel.Children.Add(monitors);
         panel.Children.Add(Toggle("Memória: em uso / total (GB)", preferences.MemoryNominal, v => { preferences.MemoryNominal = v; PreviewWidget(); }));
+        panel.Children.Add(Label("Memória da GPU no widget, faixa e bandeja"));
+        var gpuMemory = new ComboBox { HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 260, Margin = new Thickness(0, 0, 0, 6) };
+        foreach (var (text, tag) in new[] { ("Dedicada (padrão)", "dedicated"), ("Compartilhada em uso", "shared"), ("Dedicada e compartilhada", "both") })
+            gpuMemory.Items.Add(new ComboBoxItem { Content = text, Tag = tag });
+        gpuMemory.SelectedIndex = preferences.GpuMemory switch { "shared" => 1, "both" => 2, _ => 0 };
+        gpuMemory.SelectionChanged += (_, _) => { preferences.GpuMemory = (string)((ComboBoxItem)gpuMemory.SelectedItem).Tag; PreviewWidget(); };
+        panel.Children.Add(gpuMemory);
+        panel.Children.Add(Label("O detalhe da GPU sempre mostra as duas. O total combinado e o limite compartilhado não são expostos pelo sensor, por isso não há opção Total.", 11));
         panel.Children.Add(Toggle("Cotas empilhadas dentro de cada indicador (somente janelas reais)", preferences.StackedQuotas, v => { preferences.StackedQuotas = v; PreviewWidget(); }));
         panel.Children.Add(Toggle("Mostrar tempo até a renovação", preferences.ShowQuotaReset, v => { preferences.ShowQuotaReset = v; PreviewWidget(); }));
         panel.Children.Add(Toggle("Detalhar tempo restante (2h13m, 3d4h)", preferences.DetailedCountdown, v => { preferences.DetailedCountdown = v; PreviewWidget(); }));

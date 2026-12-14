@@ -57,7 +57,7 @@ internal sealed class WidgetSettingsView : UserControl
                     new DisplayIndicator("kiro", "Kiro", PresentationDemo.Reading("kiro", "Kiro"), true)
                 }).Select(item => item with { Reading = PresentationDemo.Reading(item.Id, item.Label) }).ToArray();
                 string shape = System.Text.Json.JsonSerializer.Serialize(new { options.WidgetOptions,
-                    options.MemoryNominal, options.StackedQuotas, options.DetailedCountdown, options.ShowQuotaReset,
+                    options.MemoryNominal, options.StackedQuotas, options.DetailedCountdown, options.ShowQuotaReset, options.GpuMemory,
                     Names = names.IsChecked, Width = effective,
                     Items = demoItems.Select(item => new { item.Id, item.Label, item.ShowTemperature }) });
                 if (demoShape != shape)

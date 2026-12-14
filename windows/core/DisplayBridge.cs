@@ -18,7 +18,7 @@ public sealed record DisplayWidgetOptions(int ItemsPerPage = 2, string Layout = 
 public sealed record DisplayIndicator(string Id, string Label, Reading Reading, bool ShowTemperature, bool ShowFreeSpace = true, bool ShowRates = false);
 public sealed record DisplaySnapshot(int SchemaVersion, DateTimeOffset CapturedAt, bool WidgetEnabled,
     DisplayWidgetOptions WidgetOptions, IReadOnlyList<DisplayIndicator> Indicators,
-    bool MemoryNominal, bool StackedQuotas, bool DetailedCountdown, bool ShowQuotaReset = true);
+    bool MemoryNominal, bool StackedQuotas, bool DetailedCountdown, bool ShowQuotaReset = true, string GpuMemory = "dedicated");
 
 /// <summary>One length-prefixed JSON response per connection; never accepts commands or writes quota data.</summary>
 public static class DisplayBridge

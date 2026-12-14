@@ -117,13 +117,13 @@ internal sealed class WidgetPreviewRenderer
         return item.Reading.Windows is not null ? instance.PreviewQuotaLines(item.Reading, now,
             options.DetailedCountdown, options.StackedQuotas, options.ShowQuotaReset) :
             Presentation.MetricLines(item.Reading, new(item.Id, item.Label, true, item.ShowTemperature, item.ShowFreeSpace, item.ShowRates),
-                new() { MemoryNominal = options.MemoryNominal });
+                new() { MemoryNominal = options.MemoryNominal, GpuMemory = options.GpuMemory });
     }
     private static void SetDescription(Grid cell, DisplayIndicator item, DisplaySnapshot options, DateTimeOffset now, bool demo)
     {
         var lines = item.Reading.Windows is not null ? Presentation.QuotaDisplayLines(item.Reading, now, true,
             true, options.ShowQuotaReset, options.DetailedCountdown) :
-            Presentation.MetricLines(item.Reading, new(item.Id, item.Label, true, item.ShowTemperature, item.ShowFreeSpace, item.ShowRates), new() { MemoryNominal = options.MemoryNominal });
+            Presentation.MetricLines(item.Reading, new(item.Id, item.Label, true, item.ShowTemperature, item.ShowFreeSpace, item.ShowRates), new() { MemoryNominal = options.MemoryNominal, GpuMemory = options.GpuMemory });
         string label = item.Label;
         if (item.Id.StartsWith("gpu:", StringComparison.Ordinal) && GpuBrand.Wordmark(item.Reading.Vendor) is { } brand) label += " · " + brand;
         string description = label + " · " + string.Join(" | ", lines) + (demo ? " · demonstrativo" : "");

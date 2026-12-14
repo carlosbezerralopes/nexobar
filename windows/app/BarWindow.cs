@@ -310,7 +310,7 @@ internal sealed class BarWindow : Window, IDisposable
             new DisplayWidgetOptions(options.WidgetItemsPerPage, options.WidgetLayout, options.WidgetRotationSeconds,
                 options.WidgetRotate, options.WidgetWidth, options.WidgetPauseOnHover,
                 WidgetPaging.NormalizePlacements(options.WidgetPlacements), options.WidgetRowGap, options.WidgetAlignment), Array.AsReadOnly(indicators),
-            preferences.MemoryNominal, preferences.StackedQuotas, preferences.DetailedCountdown, preferences.ShowQuotaReset);
+            preferences.MemoryNominal, preferences.StackedQuotas, preferences.DetailedCountdown, preferences.ShowQuotaReset, preferences.GpuMemory);
     }
     private void OnClosing(object? sender, CancelEventArgs e)
     {

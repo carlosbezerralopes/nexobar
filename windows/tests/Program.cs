@@ -108,6 +108,11 @@ var gpuVram = new Reading("gpu:fixture", "GPU", sensorNow, 42, 65, UsedBytes: 17
 var gpuLines = Presentation.GpuMemoryLines(gpuVram with { SharedUsedBytes = 132UL << 20 }); var decimalSep = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
 Check(gpuLines.Count == 2 && gpuLines[0] == "Dedicada: 1" + decimalSep + "7 / 23" + decimalSep + "9 GB" && gpuLines[1] == "Compartilhada: 0" + decimalSep + "1 GB em uso" && Presentation.GpuMemoryLines(gpuVram).Count == 1 &&
     Presentation.Metric(gpuVram with { SharedUsedBytes = 132UL << 20 }, new("gpu:fixture", "GPU"), new()) == Presentation.Metric(gpuVram, new("gpu:fixture", "GPU"), new()), "GPU detail separates dedicated and shared memory; the strip text keeps only the dedicated figure");
+var gpuShared = gpuVram with { SharedUsedBytes = 132UL << 20 };
+Check(Presentation.Metric(gpuShared, new("gpu:fixture", "GPU"), new() { GpuMemory = "shared" }).EndsWith("0" + decimalSep + "1 GB comp.") && !Presentation.Metric(gpuShared, new("gpu:fixture", "GPU"), new() { GpuMemory = "shared" }).Contains("/24") &&
+    Presentation.Metric(gpuShared, new("gpu:fixture", "GPU"), new() { GpuMemory = "both" }).EndsWith("1" + decimalSep + "7/24 GB\u2009·\u20090" + decimalSep + "1 GB comp.") &&
+    Presentation.Metric(gpuVram, new("gpu:fixture", "GPU"), new() { GpuMemory = "shared" }).EndsWith("/24 GB") &&
+    Presentation.Metric(gpuShared, new("gpu:fixture", "GPU"), new() { GpuMemory = "bogus" }).EndsWith("/24 GB") && new Preferences().GpuMemory == "dedicated", "GPU memory option: dedicated by default; shared; both; falls back when shared is unreported or the value is unknown");
 var vramSep = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
 Check(Presentation.Metric(gpuVram, new("gpu:fixture", "GPU"), new()) == "42%\u2009·\u200965°C\u2009·\u20091" + vramSep + "7/24 GB", "GPU shows VRAM used/total in GB like Memória");
 Check(Presentation.Metric(gpuVram with { UsedBytes = null }, new("gpu:fixture", "GPU"), new()) == "42%\u2009·\u200965°C" &&
@@ -241,6 +246,9 @@ Check(watcher.Observe(oldReading with { Windows = [new("session", "Sessão", 80,
 Check(watcher.Observe(oldReading with { Windows = [new("session", "Sessão", 1, now.AddHours(10))] }).Count == 1, "new reset and reduced usage confirmed");
 Check(watcher.Observe(oldReading with { Unavailable = "CLI error" }).Count == 0, "failed quota no alert");
 string directory = args.Length > 0 ? args[0] : throw new ArgumentException("Pass isolated test directory");
+var gpuModePath = Path.Combine(directory, "gpu-mode.json"); File.WriteAllText(gpuModePath, """{"SchemaVersion":1,"GpuMemory":"nonsense","Indicators":[]}""");
+var gpuModeSaved = new Preferences { GpuMemory = "both" }; gpuModeSaved.Save(Path.Combine(directory, "gpu-mode2.json"));
+Check(Preferences.Load(gpuModePath).GpuMemory == "dedicated" && Preferences.Load(Path.Combine(directory, "gpu-mode2.json")).GpuMemory == "both", "GPU memory option persists; unknown or absent value migrates to dedicated");
 Directory.CreateDirectory(directory);
 string path = Path.Combine(directory, "preferences.json");
 gpuPrefs.Save(path);
