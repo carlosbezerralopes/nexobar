@@ -35,7 +35,7 @@ As fixtures de `fixtures/telemetria/` são o exemplo normativo de cada arquivo. 
 | `~/.config/nexobar/servico.json` | Configuração do serviço (seção 4) | Menu, `nexobar config set`, e o `~/.agents` (só a chave `remotos`) |
 | `~/.local/state/telemetria/atual.json` | Leitura da máquina (seção 5) | Serviço |
 | `~/.local/state/telemetria/ia.json` | Cotas e contas (seção 6) | Serviço |
-| `~/.local/state/telemetria/estado.json` | Saúde do serviço: `pid`, `produtor`, `inicio`, `ultimo_tique`, cadências efetivas, `publicar`, erros recentes (até 20, sem saída de CLI), `proximo` de cada conta; `v`, `pid` (inteiro positivo) e `produtor` são obrigatórios | Serviço |
+| `~/.local/state/telemetria/estado.json` | Saúde do serviço: `pid`, `produtor`, `inicio`, `ultimo_tique`, cadências efetivas, `publicar`, erros recentes (até 20, sem saída de CLI), `proximo` de cada conta, `consultando` (lista de `id` de conta com consulta em andamento; ausente ou vazia = nenhuma); `v`, `pid` (inteiro positivo) e `produtor` são obrigatórios | Serviço |
 | `~/.local/state/telemetria/AAAA-MM-DD.jsonl` | Histórico da máquina, uma linha a cada `historico_s` | Serviço |
 | `~/.local/state/telemetria/complementos/<nome>.json` | Blocos de terceiros mesclados no `atual.json` (seção 7) | Ferramentas externas (hoje o `~/.agents`) |
 | `~/.local/state/telemetria/pedidos/` | `ia-<cliente>.pedido` ou `ia-todos.pedido` | Visualizadores |
@@ -70,6 +70,7 @@ Exemplo normativo: `servico-padrao.json`.
 - Arquivo ausente: o serviço usa os padrões e cria o arquivo na primeira execução.
 - `contas[].id` do Claude: `claude` para a principal; `claude:` mais 8 caracteres hexadecimais minúsculos do SHA-256 da pasta normalizada em minúsculas (vetor `idConta` em `vetor-chave-mascara.json`). Nova pasta de conta: `~/.claude-<nome>`.
 - `remotos` é a única chave que ferramentas externas escrevem. O menu a mostra, mas não a edita.
+- `remotos[].acordar` (opcional): lista de argumentos do comando que acorda a máquina remota. O primeiro item é o executável; o visualizador o chama sem shell e acrescenta nada. Só o `~/.agents` grava. O comando vem só do `servico.json`, nunca de arquivo de dados: o visualizador ignora `acordar` que não estiver na configuração. Sem `acordar`, o visualizador não mostra "Acordar". Exemplo: `servico-remoto-acordar.json`. Até o gerador gravar o campo, o visualizador do macOS usa o `acordar.sh` atual como reserva.
 
 **Publicar telemetria em arquivo (proposta, aguardando decisão).** Os visualizadores dependem dos arquivos; por isso o interruptor não desliga a escrita. Desligado, o serviço grava `atual.json`, `ia.json` e `estado.json` numa pasta privada (`$XDG_RUNTIME_DIR/nexobar` no Linux; `~/Library/Caches/NexoBar/vivo` no macOS; `%LOCALAPPDATA%\NexoBar\vivo` no Windows), sem histórico, sem complementos e sem remotos, e apaga os arquivos da pasta canônica. Os visualizadores do NexoBar leem a pasta que o `servico.json` indica.
 
@@ -95,6 +96,18 @@ Exemplo normativo: `servico-padrao.json`.
 
 - Campos v1 que os leitores já usam: `v, host, ts, hora, cpu, ram, ssd, gpu, ventoinhas_rpm, perfil, top_cpu, claude_sessoes, uptime_s, fila, ia`.
 - Campos novos e opcionais: `rev`, `produtor`, `cadencia_s`, `gpus[]`, `discos[]`.
+- Adendo G01a (aditivo, `v: 1` e `rev: 2` ficam; exemplo: `atual-rev2-mac.json`). A UI só lê arquivo, por isso o contrato leva o que ela mostra:
+
+| Campo | Tipo | Quem grava | Quem lê |
+|---|---|---|---|
+| `cpu.nome` | texto, 1 a 80 caracteres | serviço (modelo do processador) | rótulo do indicador de CPU |
+| `gpus[].nome`, `discos[].nome` | texto, 1 a 80 caracteres | serviço (modelo do dispositivo). Windows e Linux já gravam `nome`; no Windows o disco segue `C:` | rótulo do indicador (`gpu` e `ssd` herdam o primeiro item) |
+| `discos[].tipo` | texto, 1 a 24 caracteres (`ssd`, `hdd`, `nvme`, ...); sem enum fixo | serviço | detalhe |
+| `discos[].temp` | número em °C ou `null` | serviço | detalhe |
+| `cpu.temp_media`, `gpu.temp_media`, `gpus[].temp_media` | número em °C ou `null`; nunca maior que `temp` do mesmo bloco | só o macOS grava (média dos sensores); Windows e Linux deixam ausente | detalhe. `temp` continua o máximo e vai à barra |
+| `motivo` em `cpu`, `ram`, `ssd`, `gpu` e em itens de `gpus[]` e `discos[]` | texto, 1 a 120 caracteres, sem controle | serviço, quando um valor falta (ex.: `temp` `null`) | tooltip e detalhe, no lugar do valor |
+
+- `motivo` é a causa em texto simples, sem caminho nem saída de comando (por exemplo, "Mapa AppleSMC ainda não validado" no macOS, ou "exige o serviço NexoBar Sensores" no Windows). Sem `motivo`, o leitor mostra só "indisponível". Valor ausente continua não sendo zero.
 - `gpu` e `ssd` trazem o primeiro dispositivo; `gpus[]` e `discos[]` trazem todos, com o `id` do indicador.
 - Windows, primeira entrega: o que o coletor já lê, mais `uptime_s` e `claude_sessoes`. `top_cpu` e `ventoinhas_rpm` ficam ausentes.
 - Linux: `load1`, `swap_gb`, `top_cpu`, `gpu.processos`, `ventoinhas_rpm` e `claude_sessoes` vêm do serviço. Os blocos `fila`, `zscaler`, `ltx` e `perfil` são da infraestrutura do `~/.agents` e chegam por complementos.
@@ -103,7 +116,7 @@ Exemplo normativo: `servico-padrao.json`.
 
 ## 6. `ia.json`
 
-`v: 1`, `rev: 2`. Exemplos: `ia-rev1.json`, `ia-rev2-multiconta.json`, `ia-rev2-sem-sessao.json`, `ia-rev2-erro.json`. Contraexemplo: `ia-invalido.json`. Tamanho máximo: 64 KiB.
+`v: 1`, `rev: 2`. Exemplos: `ia-rev1.json`, `ia-rev2-multiconta.json`, `ia-rev2-sem-sessao.json`, `ia-rev2-erro.json`, e do adendo G01a, `ia-rev2-copilot.json`, `ia-rev2-janela-modelo.json`, `ia-rev2-atividade.json`. Contraexemplo: `ia-invalido.json`. Tamanho máximo: 64 KiB.
 
 `ia-rev1.json` reproduz o formato legado do `ia-contas.py`: sem `rev`, sem `id`, `chave`, `principal`, `tentado` e `proximo`, e com `conta` igual ao e-mail inteiro (ou ao `displayName`, ou ao `organizationName`). O e-mail da fixture é fictício. O conferidor aceita esse formato só na rev 1, com o aviso `rev1-email-inteiro`; na rev 2, o e-mail inteiro é erro.
 
@@ -114,9 +127,20 @@ Exemplo normativo: `servico-padrao.json`.
 | `chave` | 16 caracteres hexadecimais minúsculos: início do SHA-256 (UTF-8) de `(accountUuid ou "email:" + e-mail em minúsculas) + "\|" + (organizationUuid ou "")`. O leitor casa a conta por `chave`, sem ver o e-mail. `null` se o cliente não informa conta. |
 | `conta` | E-mail **mascarado**: primeiro caractere, `***` e o texto a partir do `@`. Sem `@` ou com `@` na posição 0: sem máscara (`null`). O e-mail inteiro nunca vai a arquivo. |
 | `lido`, `tentado`, `proximo`, `erro` | `lido` muda só em leitura boa. Com `erro`, `janelas` e `lido` são os da última leitura boa, sem janela de reset vencido. `erro` tem até 120 caracteres, sem saída de CLI. Com erro, `tentado` é posterior ao `lido` e `proximo = tentado + ia_s` (Claude). |
-| `janelas[].id` | `session`, `weekly`, `credits`, `bonus`. Sem `session`, com `weekly` e sem `erro`: a conta não tem janela de 5 h; não é falha. |
+| `janelas[].id` | `session`, `weekly`, `credits`, `bonus`; no adendo G01a, também `primary`, `secondary`, `premium`, `chat`, `completions` e `weekly_<modelo>` (`<modelo>` em minúsculas, dígitos, `.`, `_` e `-`, até 48 caracteres; o id do modelo pode ter ponto, como `weekly_gpt-5.1-codex`). Sem `session`, com `weekly` e sem `erro`: a conta não tem janela de 5 h; não é falha. O leitor ignora, sem erro, janela com id que ele não conhece. |
+| `janelas[].escopo` (G01a) | `modelo` nas janelas por modelo, e só nelas: o id `weekly_<modelo>` vai com `escopo: modelo`. Ausente = janela da conta. Outro valor é inválido. |
+| `atividade` (G01a) | `ativo` ou `aguardando`. Ausente = a fonte não informa atividade; o leitor mostra "Atividade não informada pela fonte", nunca "inativo". |
+| `atividade_ts` (G01a) | Epoch inteiro da última observação da atividade. Só faz sentido com `atividade`. |
+| `fonte` (G01a) | Texto curto (1 a 40 caracteres) que diz de onde veio a atividade (ex.: `sessao-local`). Sem caminho, sem e-mail, sem texto de prompt. |
 
 Vetores da `chave`, da máscara e do `id` de conta: `vetor-chave-mascara.json`. Toda implementação deve reproduzi-los.
+
+**Adendo G01a (aditivo).**
+- **Cliente `copilot`** (`id` `copilot`): sem e-mail nem UUID; `conta` e `chave` ficam `null`. As janelas usam `premium`, `chat` e `completions`, com o `reset` que o provedor informa. Exemplo: `ia-rev2-copilot.json`. Quem grava: serviço, por `gh api copilot_internal/user`. Quem lê: faixa, bandeja, detalhe, cartão.
+- **Janelas por modelo** (`weekly_<modelo>` com `escopo: modelo`): o limite semanal de um modelo, ao lado das janelas da conta. Exemplo: `ia-rev2-janela-modelo.json`. `primary` e `secondary` são as duas janelas do Codex (RPC); exemplo em `ia-rev2-atividade.json`.
+- **Atividade de IA** (`atividade`, `atividade_ts`, `fonte`): estado da sessão local do cliente. Não leva texto de prompt, nome de arquivo nem caminho. Quem grava: serviço (sessão com pid vivo). Quem lê: faixa e detalhe (laranja = `ativo`, azul = `aguardando`). Exemplo: `ia-rev2-atividade.json`.
+- **`consultando`** fica no `estado.json` (seção 3), não no `ia.json`: o serviço grava os `id` das contas em consulta e remove o `id` quando a consulta termina ou falha. O leitor mostra "Consultando…" e não pede nova consulta dessa conta. Exemplo: `estado-consultando.json`.
+- **Tempo limite da consulta por cliente (proposta, aguardando decisão DP5).** Hoje o `agy` leva 70 s (macOS), 20 s (Windows) e 45 s (Linux). A proposta unifica o Antigravity em 45 s, com medição no F2. Os outros clientes mantêm o limite atual até a decisão. O limite não é campo de arquivo: vale no serviço.
 
 `ia-invalido.json` quebra duas regras: a conta principal não vem primeiro, e `conta` traz o e-mail inteiro.
 
@@ -135,16 +159,22 @@ Vetores da `chave`, da máscara e do `id` de conta: `vetor-chave-mascara.json`. 
 |---|---|
 | `fixtures/telemetria/atual-rev1-linux.json` | `df9ed28cb0d938c6b60348574a21abad243ce248bdfeb480f0ac7bfe6c8e87d8` |
 | `fixtures/telemetria/atual-rev2-complementos.json` | `71f2ac435ca8fcf8dd3ac12644a13499ff739cee2f2aa2afd6ad70f489cb8827` |
+| `fixtures/telemetria/atual-rev2-mac.json` | `9139f6411880ad4ecf4815b29b2b9687450cb6797da4010ee41da2c234bb1301` |
 | `fixtures/telemetria/atual-rev2-windows.json` | `45c4df8af59e20d204892978f3136b41f4c865e7385d550bbc5ba2b101ce825d` |
 | `fixtures/telemetria/complemento-reservado.json` | `1b47a61cd5e6d994c548315fe3ae515fc0dc799dae4ac3f2e6fa33508025de61` |
+| `fixtures/telemetria/estado-consultando.json` | `267fc229e26691c2a2826059c464e17a6d08a154a6c2166a6041ffddd1086db5` |
 | `fixtures/telemetria/ia-invalido.json` | `df83704b1f8a7de52e8fa4aca39b7131b1fdaa1d37acc4349aab916596e346e6` |
 | `fixtures/telemetria/ia-rev1.json` | `3aed0609f322e12cbae10755fec455bcd6b5538e18c9dea5ca1037a6115fc7e4` |
+| `fixtures/telemetria/ia-rev2-atividade.json` | `2aaa8443503c78b2d8547d38296a0af526d85e672110b5854323e01d1ff90660` |
+| `fixtures/telemetria/ia-rev2-copilot.json` | `cd32503106db948119528b29604c700667d94a3d950b62e607e0d46077bec643` |
 | `fixtures/telemetria/ia-rev2-erro.json` | `69c8dad083ce5e0ad5d5572a7133f9620f0c53cb7799d315af887e0800f2d04e` |
+| `fixtures/telemetria/ia-rev2-janela-modelo.json` | `aad9be7d435c94d315254b46bfa756949f25275c8dce16a4119745f6a7ea60f0` |
 | `fixtures/telemetria/ia-rev2-multiconta.json` | `f670593da54025d865b69a4e5a82509e59cebf321ecd9ea6f6326eae7e6c60d9` |
 | `fixtures/telemetria/ia-rev2-sem-sessao.json` | `d4a6fabef2065c0ae75ea14e9a92cf69132ebd25f213b9e42b370f07bbced07a` |
 | `fixtures/telemetria/remoto-estado.json` | `2c6ade8f0e4a42489a16cf9f186a51bc15e8cc263f75da3805af2dd317430751` |
 | `fixtures/telemetria/servico-fora-da-faixa.json` | `b2258c24343c37e7d10d7e5e7199f931bf2dc580351d78c874f33f4afb01bd6c` |
 | `fixtures/telemetria/servico-padrao.json` | `940304f342e80c7d1e10d3818cb288d5900da0288a6bac82e7bdfd7551acac9a` |
+| `fixtures/telemetria/servico-remoto-acordar.json` | `a114e36f7fa038e945b302241fbab9a19c5ead96afec8744016fb8dc0513cbaa` |
 | `fixtures/telemetria/vetor-chave-mascara.json` | `de7c7dbc60064dbd7aa57a08d3865ad91d8a76bdf64a73928e04a83c55e02c58` |
 
 Regenere o SHA-256 sempre que alterar uma fixture.

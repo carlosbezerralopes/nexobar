@@ -49,7 +49,14 @@ PROIBIDAS = frozenset({
     "token", "access_token", "refresh_token", "password", "senha", "secret",
     "cookie", "apikey", "api_key", "authorization",
 })
-JANELAS = frozenset({"session", "weekly", "credits", "bonus"})
+JANELAS = frozenset({"session", "weekly", "credits", "bonus",
+                     "primary", "secondary", "premium", "chat", "completions"})
+RE_JANELA_MODELO = re.compile(r"^weekly_[a-z0-9][a-z0-9._-]{0,47}$")  # id de modelo pode ter ponto
+ESCOPOS = frozenset({"modelo"})  # ausente = janela da conta
+ATIVIDADES = frozenset({"ativo", "aguardando"})  # ausente = não informada
+TAM_FONTE = 40
+TAM_NOME = 80
+TAM_TIPO = 24
 ESTADOS_REMOTO = frozenset({"conectando", "conectado", "desconectado"})
 FAIXAS_SERVICO = {"maquina_s": (2, 15), "ia_s": (120, 3600), "retencao_dias": (1, 365)}
 CAMPOS_PRESENCA = ("v", "host", "cpu", "ram", "ssd", "gpu", "ventoinhas_rpm",
@@ -152,6 +159,27 @@ def varrer(valor, caminho, arq, rel, caminhos=True):
             rel.erro(arq, "token", f"possível token em {caminho}")
 
 
+def _texto_curto(v, limite):
+    return isinstance(v, str) and 1 <= len(v) <= limite and not RE_CONTROLE.search(v)
+
+
+def checar_bloco_hw(b, onde, arq, rel):
+    """Campos do adendo G01a num bloco de hardware (cpu, ram, ssd, gpu, item de gpus[] ou discos[])."""
+    if "motivo" in b and b["motivo"] is not None and not _texto_curto(b["motivo"], TAM_ERRO):
+        rel.erro(arq, "motivo-invalido", f"{onde}.motivo: texto de 1 a {TAM_ERRO} caracteres, sem controle")
+    if "nome" in b and not _texto_curto(b["nome"], TAM_NOME):
+        rel.erro(arq, "nome-invalido", f"{onde}.nome: texto de 1 a {TAM_NOME} caracteres, sem controle")
+    if "tipo" in b and not _texto_curto(b["tipo"], TAM_TIPO):
+        rel.erro(arq, "tipo-invalido", f"{onde}.tipo: texto de 1 a {TAM_TIPO} caracteres, sem controle")
+    for campo in ("temp", "temp_media"):
+        v = b.get(campo)
+        if v is not None and not _numero(v):
+            rel.erro(arq, "temp-invalida", f"{onde}.{campo} precisa ser número ou null")
+    t, m = b.get("temp"), b.get("temp_media")
+    if _numero(t) and _numero(m) and m > t:
+        rel.erro(arq, "temp-media-acima-do-maximo", f"{onde}: temp_media {m} maior que temp {t} (temp é o máximo)")
+
+
 def checar_atual(doc, arq, rel, agora=None):
     checar_versao(doc, arq, rel)
     varrer({k: v for k, v in doc.items() if k != "ia"}, "", arq, rel)  # "ia" é varrido por checar_ia
@@ -182,6 +210,11 @@ def checar_atual(doc, arq, rel, agora=None):
         for item in lista:
             if not isinstance(item, dict) or not re.match(rf"^{prefixo}:\d+$", str(item.get("id", ""))):
                 rel.erro(arq, "id-invalido", f"{bloco}: id deve ser {prefixo}:N")
+            if isinstance(item, dict):
+                checar_bloco_hw(item, f"{bloco}[{item.get('id')}]", arq, rel)
+    for bloco in ("cpu", "ram", "ssd", "gpu"):
+        if isinstance(doc.get(bloco), dict):
+            checar_bloco_hw(doc[bloco], bloco, arq, rel)
     if agora is not None and type(doc.get("ts")) is int:
         limite = max(3 * cad, 15)
         idade = agora - doc["ts"]
@@ -191,6 +224,21 @@ def checar_atual(doc, arq, rel, agora=None):
         checar_ia(doc["ia"], f"{arq}#ia", rel, agora)
     elif doc.get("ia") is not None:
         varrer(doc["ia"], "ia", arq, rel)
+
+
+def checar_janela(j, rot, arq, rel):
+    if not isinstance(j, dict):
+        rel.erro(arq, "janela-invalida", f"{rot}: janela precisa ser objeto")
+        return
+    jid, esc = j.get("id"), j.get("escopo")
+    if "escopo" in j and esc not in ESCOPOS:
+        rel.erro(arq, "escopo-invalido", f"{rot}: escopo fora de {sorted(ESCOPOS)} (ausente = conta)")
+        return
+    por_modelo = isinstance(jid, str) and RE_JANELA_MODELO.match(jid) is not None
+    if jid not in JANELAS and not por_modelo:
+        rel.erro(arq, "janela-invalida", f"{rot}: id de janela {jid!r} fora de {sorted(JANELAS)} e de weekly_<modelo>")
+    elif por_modelo != (esc == "modelo"):
+        rel.erro(arq, "escopo-incoerente", f"{rot}: janela {jid!r}: escopo 'modelo' vai com id weekly_<modelo>, e só com ele")
 
 
 def checar_ia(doc, arq, rel, agora=None):
@@ -250,13 +298,18 @@ def checar_ia(doc, arq, rel, agora=None):
                 rel.erro(arq, "lido-invalido", f"{rot}: sem erro, lido precisa ser epoch")
             elif agora - lido > cad + 120:
                 rel.erro(arq, "ia-velho", f"{rot}: lido há {agora - lido} s; limite {cad + 120} s")
+        if "atividade" in c and c["atividade"] not in ATIVIDADES:
+            rel.erro(arq, "atividade-invalida", f"{rot}: atividade fora de {sorted(ATIVIDADES)} (ausente = não informada)")
+        if "atividade_ts" in c and not (type(c["atividade_ts"]) is int and c["atividade_ts"] > 0):
+            rel.erro(arq, "atividade-ts-invalido", f"{rot}: atividade_ts precisa ser epoch inteiro")
+        if "fonte" in c and not _texto_curto(c["fonte"], TAM_FONTE):
+            rel.erro(arq, "fonte-invalida", f"{rot}: fonte é texto de 1 a {TAM_FONTE} caracteres, sem controle")
         janelas = c.get("janelas")
         if not isinstance(janelas, list):
             rel.erro(arq, "janelas-invalidas", f"{rot}: janelas precisa ser lista")
         else:
             for j in janelas:
-                if not isinstance(j, dict) or j.get("id") not in JANELAS:
-                    rel.erro(arq, "janela-invalida", f"{rot}: janela com id fora de {sorted(JANELAS)}")
+                checar_janela(j, rot, arq, rel)
     if rev2:
         for cliente, itens in grupos.items():
             marcas = [i for i, c in enumerate(itens) if c.get("principal") is True]
@@ -311,6 +364,10 @@ def checar_servico(doc, arq, rel):
             rel.erro(arq, "remoto-invalido", "entrada de remoto sem nome, sistema ou tentativas válidas")
         elif not RE_NOME_REMOTO.match(r["nome"]):
             rel.erro(arq, "remoto-nome-invalido", f"nome de remoto {r['nome']!r} fora de {RE_NOME_REMOTO.pattern}")
+        if isinstance(r, dict) and "acordar" in r:
+            a = r["acordar"]
+            if not (isinstance(a, list) and a and all(isinstance(x, str) and x and not RE_CONTROLE.search(x) for x in a)):
+                rel.erro(arq, "acordar-invalido", "acordar precisa ser lista não vazia de argumentos (texto), sem controle")
 
 
 def checar_remoto_estado(doc, arq, rel):
@@ -343,6 +400,10 @@ def checar_complemento(caminho, rel, agora=None, maquina_s=5, mtime=None):
 def checar_estado(doc, arq, rel):
     checar_versao(doc, arq, rel)
     varrer(doc, "", arq, rel)
+    if "consultando" in doc:
+        c = doc["consultando"]
+        if not (isinstance(c, list) and all(isinstance(x, str) and RE_ID_CONTA.match(x) for x in c)):
+            rel.erro(arq, "consultando-invalido", "consultando precisa ser lista de ids de conta")
     if type(doc.get("pid")) is not int or doc["pid"] < 1:
         rel.erro(arq, "pid-invalido", "pid precisa ser inteiro positivo")
     if not isinstance(doc.get("produtor"), str) or not doc["produtor"]:
@@ -761,6 +822,66 @@ def autoteste():
              "servico", erros=("tipo-invalido:maquina_s",))
         caso("remoto com estado desconhecido recusado",
              linha(dict(fixture("remoto-estado.json"), estado="online")), "remoto-estado", erros=("estado-invalido",))
+
+        # Adendo G01a: fixtures novas aceitas.
+        for nome_f, tipo_f in (("ia-rev2-copilot.json", "ia"), ("ia-rev2-janela-modelo.json", "ia"),
+                               ("ia-rev2-atividade.json", "ia"), ("atual-rev2-mac.json", "atual"),
+                               ("estado-consultando.json", "estado"), ("servico-remoto-acordar.json", "servico")):
+            caso(f"G01a: {nome_f} aceito sem aviso", (FIXTURES / nome_f).read_bytes(), tipo_f,
+                 sem_erro=True, sem_aviso=True)
+        # Adendo G01a: negativos.
+        def com_conta(**campos):
+            d = json.loads(json.dumps(ia_m))
+            d["contas"][0].update(campos)
+            return d
+        caso("G01a: atividade fora do conjunto recusada", linha(com_conta(atividade="ocupado")), "ia",
+             erros=("atividade-invalida",))
+        caso("G01a: atividade null recusada (ausente = não informada)", linha(com_conta(atividade=None)), "ia",
+             erros=("atividade-invalida",))
+        caso("G01a: atividade_ts que não é inteiro recusado", linha(com_conta(atividade="ativo", atividade_ts="agora")),
+             "ia", erros=("atividade-ts-invalido",))
+        caso("G01a: fonte com caminho recusada", linha(com_conta(atividade="ativo", fonte="/home/fulano/.claude/x")),
+             "ia", erros=("caminho-pessoal",))
+        caso("G01a: fonte acima do limite recusada", linha(com_conta(fonte="x" * (TAM_FONTE + 1))), "ia",
+             erros=("fonte-invalida",))
+        jm = fixture("ia-rev2-janela-modelo.json")
+        jm["contas"][0]["janelas"][2]["escopo"] = "global"
+        caso("G01a: escopo desconhecido recusado", linha(jm), "ia", erros=("escopo-invalido",))
+        jm = fixture("ia-rev2-janela-modelo.json")
+        del jm["contas"][0]["janelas"][2]["escopo"]
+        caso("G01a: janela de modelo sem escopo recusada", linha(jm), "ia", erros=("escopo-incoerente",))
+        jm = fixture("ia-rev2-janela-modelo.json")
+        jm["contas"][0]["janelas"][1]["escopo"] = "modelo"
+        caso("G01a: escopo modelo em janela de conta recusado", linha(jm), "ia", erros=("escopo-incoerente",))
+        jm = fixture("ia-rev2-janela-modelo.json")
+        jm["contas"][0]["janelas"][2]["id"] = "weekly_Sonnet 4"
+        caso("G01a: id de modelo fora do padrão recusado", linha(jm), "ia", erros=("janela-invalida",))
+        caso("G01a: motivo com 121 caracteres recusado",
+             linha(dict(atual_w, cpu=dict(atual_w["cpu"], temp=None, motivo="m" * (TAM_ERRO + 1)))), "atual",
+             erros=("motivo-invalido",))
+        caso("G01a: motivo com 120 caracteres aceito",
+             linha(dict(atual_w, cpu=dict(atual_w["cpu"], temp=None, motivo="m" * TAM_ERRO))), "atual", sem_erro=True)
+        caso("G01a: motivo que não é texto recusado em item de discos[]",
+             linha(dict(atual_w, discos=[dict(atual_w["discos"][0], motivo=5)])), "atual", erros=("motivo-invalido",))
+        caso("G01a: temp_media acima de temp recusada",
+             linha(dict(atual_w, cpu=dict(atual_w["cpu"], temp=50, temp_media=60.0))), "atual",
+             erros=("temp-media-acima-do-maximo",))
+        caso("G01a: temp_media que não é número recusada",
+             linha(dict(atual_w, gpu=dict(atual_w["gpu"], temp_media="morno"))), "atual", erros=("temp-invalida",))
+        caso("G01a: nome de dispositivo vazio recusado",
+             linha(dict(atual_w, cpu=dict(atual_w["cpu"], nome=""))), "atual", erros=("nome-invalido",))
+        caso("G01a: tipo de disco que não é texto recusado",
+             linha(dict(atual_w, discos=[dict(atual_w["discos"][0], tipo=1)])), "atual", erros=("tipo-invalido",))
+        caso("G01a: consultando com id inválido recusado", linha({"v": 1, "pid": 1, "produtor": "p", "consultando": ["claude", "x"]}),
+             "estado", erros=("consultando-invalido",))
+        caso("G01a: consultando que não é lista recusado", linha({"v": 1, "pid": 1, "produtor": "p", "consultando": "claude"}),
+             "estado", erros=("consultando-invalido",))
+        ra = fixture("servico-remoto-acordar.json")
+        for rotulo_a, valor_a in (("texto", "acordar host"), ("lista com número", ["acordar", 1]),
+                                  ("lista vazia", []), ("null", None)):
+            d = json.loads(json.dumps(ra))
+            d["remotos"][0]["acordar"] = valor_a
+            caso(f"G01a: acordar {rotulo_a} recusado", linha(d), "servico", erros=("acordar-invalido",))
 
         # --comparar (sombra).
         antiga = dict(atual_w, cpu=dict(atual_w["cpu"], uso=14), ram=dict(atual_w["ram"], usada_gb=21.0),
