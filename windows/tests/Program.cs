@@ -80,6 +80,16 @@ Check(!Presentation.Metric(ssd, new("disk:0", "SSD", ShowFreeSpace: false), new(
 Check(Presentation.Metric(new("memory", "RAM", now, 70, UsedBytes: (ulong)(22.4 * 1073741824), TotalBytes: (ulong)(31.7 * 1073741824)), new("memory", "RAM"), prefs) == (22.4).ToString("0.#") + "/32 GB", "memory total rounded to whole GB to fit the top row");
 Check(Presentation.Size(512UL * 1048576) == "512 MB" && Presentation.Size(64UL * 1073741824) == "64 GB" && Presentation.Size(1536UL * 1073741824) == (1.5).ToString("0.#") + " TB", "free space uses whole unit names");
 Check(DiskReadings.Build([new(0, 100, 10)], new Dictionary<int, bool?>(), null, sensorNow)[0].Percent is null, "disk activity absent before second sample, never zero");
+// Real layout of the reported machine: C: (200 GiB, 97.3 GB free) and D: (1.62 TiB, almost empty) on one physical disk; free space sums both.
+var cd = DiskReadings.Build([new(0, 214748364800, 97331703808), new(0, 1784390086656, 1784147296256)], new Dictionary<int, bool?> { [0] = true }, null, sensorNow);
+Check(cd.Count == 1 && cd[0].TotalBytes == 1999138451456 && cd[0].UsedBytes == 214748364800 - 97331703808 + 1784390086656 - 1784147296256 &&
+    Presentation.Metric(cd[0], new("disk:0", "SSD"), new()).EndsWith(" TB livre") && !Presentation.Metric(cd[0], new("disk:0", "SSD"), new()).Contains(" GB livre"), "C: and D: on one physical disk are summed into one free-space figure");
+var gpuVram = new Reading("gpu:fixture", "GPU", sensorNow, 42, 65, UsedBytes: 1772093440UL, TotalBytes: 25655508992UL);
+var vramSep = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
+Check(Presentation.Metric(gpuVram, new("gpu:fixture", "GPU"), new()) == "42%\u2009·\u200965°C\u2009·\u20091" + vramSep + "7/24 GB", "GPU shows VRAM used/total in GB like Memória");
+Check(Presentation.Metric(gpuVram with { UsedBytes = null }, new("gpu:fixture", "GPU"), new()) == "42%\u2009·\u200965°C" &&
+    Presentation.Metric(gpuVram with { TotalBytes = 0 }, new("gpu:fixture", "GPU"), new()) == "42%\u2009·\u200965°C" &&
+    Presentation.Metric(gpuVram, new("gpu:fixture", "GPU", ShowTemperature: false), new()).EndsWith("1" + vramSep + "7/24 GB"), "GPU VRAM absent when not reported; independent of temperature flag");
 var discovered = new Preferences();
 discovered.Discover([new("gpu:/gpu-intel-integrated/1", "Intel(R) Graphics", sensorNow), new("gpu:/gpu-nvidia/0", "NVIDIA GeForce RTX 3050", sensorNow), new("disk:0", "SSD", sensorNow)]);
 Check(discovered.Indicators.Take(5).Select(p => p.Label).SequenceEqual(["CPU", "GPU integrada", "GPU", "SSD", "RAM"]) && !discovered.Indicators.First(p => p.Label == "GPU integrada").Enabled && discovered.Indicators.First(p => p.Label == "GPU").Enabled, "short default names in CPU · GPU · SSD · RAM order; integrated GPU off beside a discrete one");

@@ -1,4 +1,4 @@
-# NexoBar para WidBar — companion 0.7.1
+# NexoBar para WidBar — companion 0.7.2
 
 O patch permite a consulta inicial da ponte quando o host inicia com preview oculto e o estado habilitado ainda é desconhecido. Depois da primeira resposta, preserva a política de habilitação/visibilidade. Essa correção de bootstrap não comprova a causa de oclusão ou visibilidade na taskbar; seu aceite nativo é separado.
 
@@ -47,7 +47,7 @@ Na validação anterior, o MSIX 0.4.0.0 foi assinado com certificado de teste `C
 O certificado `CN=NexoBar` (autoassinado, assinatura de código, 10 anos) tem a parte pública em `../setup/publisher.cer`. A chave privada não entra no repositório: fica no cofre (`PESSOAL/NEXOBAR_ASSINATURA_PFX` e `NEXOBAR_ASSINATURA_SENHA`). `sign.ps1` assina o MSIX gerado pelo `build.ps1` com SHA-256 e carimbo RFC 3161 (padrão `http://timestamp.digicert.com`), de modo que a assinatura sobrevive ao vencimento do certificado:
 
 ```powershell
-pwsh -NoProfile -File windows/widbar/sign.ps1 -Package <NexoBar-WidBar-x64-unsigned.msix> -Output <NexoBar-WidBar-x64-0.7.1-signed.msix>
+pwsh -NoProfile -File windows/widbar/sign.ps1 -Package <NexoBar-WidBar-x64-unsigned.msix> -Output <NexoBar-WidBar-x64-0.7.2-signed.msix>
 ```
 
 Sem `-PfxPath` e `-PfxPassword`, lê a chave do cofre; ela entra em `Cert:\CurrentUser\My` só durante a assinatura. Para o `setup/build.ps1` aceitar a assinatura na máquina de build, confie no `.cer` em `Cert:\LocalMachine\TrustedPeople` (exige elevação; medido em 14/12/2026: em `CurrentUser\TrustedPeople` o `Get-AuthenticodeSignature` fica `UnknownError`, só em `LocalMachine` dá `Valid`). Remova essa confiança depois do build se quiser exercitar o fluxo de confiança do instalador. Trocar o certificado exige gerar outro `.cer` e atualizar `setup/publisher.cer`. O certificado antigo `7BA55A9A…` (vencido em 26/11/2026) pode ser removido de `LocalMachine\TrustedPeople`.

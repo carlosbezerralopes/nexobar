@@ -150,6 +150,9 @@ public static class Presentation
         value += pref.ShowTemperature && r.Id != "memory" && r.Temperature is { } temperature ? $"{Separator}{temperature:0}°C" : "";
         if (disk && pref.ShowFreeSpace && r.UsedBytes is { } diskUsed && r.TotalBytes is { } diskTotal && diskTotal >= diskUsed)
             value += $"{Separator}{Size(diskTotal - diskUsed)} livre";
+        // GPUs: dedicated memory used/total in GB, the same shape as the nominal Memória ("1,7/24 GB"); only when the sensor reports both.
+        if (r.Id.StartsWith("gpu:", StringComparison.Ordinal) && r.UsedBytes is { } vramUsed && r.TotalBytes is { } vramTotal && vramTotal > 0 && vramTotal >= vramUsed)
+            value += $"{Separator}{vramUsed / 1073741824d:0.#}/{vramTotal / 1073741824d:0} GB";
         return value;
     }
     public static IReadOnlyList<string> MetricLines(Reading r, IndicatorPreference pref, Preferences p) => [Metric(r, pref, p)];

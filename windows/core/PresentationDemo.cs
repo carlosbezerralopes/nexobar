@@ -8,9 +8,9 @@ public static class PresentationDemo
     {
         var now = ReferenceTime;
         if (id == "cpu") return new(id, label, now, Percent: 24, Temperature: 60, Source: "demonstrativo");
-        if (id.StartsWith("gpu:", StringComparison.Ordinal)) return new(id, label, now, Percent: 42, Temperature: 65, Source: "demonstrativo");
+        if (id.StartsWith("gpu:", StringComparison.Ordinal)) return new(id, label, now, Percent: 42, Temperature: 65, UsedBytes: 6UL << 30, TotalBytes: 24UL << 30, Source: "demonstrativo");
         if (id == "memory") return new(id, label, now, Percent: 37.5, UsedBytes: 12UL << 30, TotalBytes: 32UL << 30, Source: "demonstrativo");
-        if (id.StartsWith("disk:", StringComparison.Ordinal)) return new(id, label, now, Percent: 4, Temperature: 44, UsedBytes: 404UL << 30, TotalBytes: 475UL << 30, Source: "demonstrativo", ReadRate: 1.2 * 1048576, WriteRate: 400 * 1024);
+        if (id.StartsWith("disk:", StringComparison.Ordinal)) return new(id, label, now, Percent: 4, Temperature: 44, UsedBytes: 391UL << 30, TotalBytes: 1862UL << 30, Source: "demonstrativo", ReadRate: 1.2 * 1048576, WriteRate: 400 * 1024);
         QuotaWindow[] windows = id switch {
             "claude" => [new("session", "Sessão", 12, now.AddHours(2)), new("weekly_all", "Semana", 38, now.AddDays(3))],
             "codex" => [new("weekly", "Semana", 38, now.AddDays(3))],

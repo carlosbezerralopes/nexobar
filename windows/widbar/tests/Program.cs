@@ -206,6 +206,7 @@ foreach (string id in new[] { "cpu", "gpu:fixture-a", "gpu:fixture-b" })
     Check(on.Contains(id == "cpu" ? "60°C" : "65°C") && !off.Contains("°C"), "demo temperature follows preference " + id);
 }
 Check(PresentationDemo.Lines(new("memory", "Memória"), demoPrefs).Single() == "12/32 GB", "demo nominal memory fixture");
+Check(PresentationDemo.Lines(new("gpu:fixture-a", "GPU"), demoPrefs).Single().EndsWith("6/24 GB") && PresentationDemo.Lines(new("disk:0", "SSD"), demoPrefs).Single().Contains("livre"), "demo GPU preview shows VRAM; demo disk shows free space");
 demoPrefs.MemoryNominal = false;
 Check(PresentationDemo.Lines(new("memory", "Memória"), demoPrefs).Single() == Presentation.Percent(37.5), "demo memory percentage follows option");
 demoPrefs.ShowQuotaReset = false;
