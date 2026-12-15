@@ -36,6 +36,6 @@ pub mod sensores;
 pub mod sintetico;
 
 pub use motor::{Dependencias, ErroAbrir, Execucao, Identidade, Motor, Passo};
-pub use provedor::{ContaAlvo, Falha, LeituraIa, Provedor, TipoFalha};
+pub use provedor::{Atividade, ContaAlvo, EstadoAtividade, Falha, LeituraIa, Provedor, TipoFalha};
 pub use relogio::Relogio;
 pub use sensores::{Leitura, Sensores};

@@ -1,0 +1,26 @@
+[package]
+name = "nexobar-ia"
+version = "0.0.0"
+description = "Cotas de IA para o serviço do NexoBar: parsers puros, identidade das contas do Claude e os clientes sem terminal (Codex, Kiro, Antigravity, Copilot) como provedores do motor."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nexobar-cli-sintetica"
+path = "tests/auxiliar/cli_sintetica.rs"
+test = false
+
+[dependencies]
+jiff = "1"
+nexobar-motor = { version = "0.0.0", path = "../nexobar-motor" }
+nexobar-contrato = { version = "0.0.0", path = "../nexobar-contrato" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+nexobar-armazem = { version = "0.0.0", path = "../nexobar-armazem" }
+
+[lints]
+workspace = true
