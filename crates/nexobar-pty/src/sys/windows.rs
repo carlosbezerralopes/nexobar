@@ -26,8 +26,11 @@ use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -37,8 +40,9 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    OpenThread, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, THREAD_SUSPEND_RESUME, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 const PASSO: Duration = Duration::from_millis(20);
@@ -83,6 +87,90 @@ impl Trabalho {
         // SAFETY: o handle vive enquanto `self` vive.
         unsafe { TerminateJobObject(self.job.as_raw_handle(), codigo) };
     }
+}
+
+/// Job de um processo sem terminal (CLIs de IA do `nexobar-ia`): criado antes, processo
+/// suspenso, adotado, retomado. Fechar o `Grupo` mata a árvore (kill-on-close).
+#[derive(Debug)]
+pub(crate) struct Grupo {
+    trabalho: Option<Trabalho>,
+}
+
+impl Grupo {
+    pub(crate) fn novo() -> Self {
+        Self {
+            trabalho: Trabalho::novo().ok(),
+        }
+    }
+
+    /// `dwCreationFlags` que o processo deve levar: suspenso, se há Job para adotá-lo.
+    pub(crate) fn flags_de_criacao(&self) -> u32 {
+        if self.trabalho.is_some() {
+            CREATE_SUSPENDED
+        } else {
+            0
+        }
+    }
+
+    /// Põe o processo no Job e o retoma. Sem Job, não faz nada.
+    pub(crate) fn adotar(&self, filho: &std::process::Child) -> io::Result<()> {
+        let Some(t) = &self.trabalho else {
+            return Ok(());
+        };
+        // SAFETY: ambos os handles vivem durante a chamada (o `Child` é dono do processo).
+        if unsafe { AssignProcessToJobObject(t.job.as_raw_handle(), filho.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        retomar_threads(filho.id())
+    }
+
+    /// Mata a árvore. `false` quando não há Job (o chamador usa outro meio).
+    pub(crate) fn matar(&self) -> bool {
+        match &self.trabalho {
+            Some(t) => {
+                t.matar(1);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Retoma as threads do processo recém-criado e suspenso (a `std` não expõe a thread inicial).
+fn retomar_threads(pid: u32) -> io::Result<()> {
+    // SAFETY: instantâneo de threads; o handle é fechado abaixo.
+    let foto = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if foto == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: estrutura simples; `dwSize` é preenchido antes do uso.
+    let mut e: THREADENTRY32 = unsafe { zeroed() };
+    e.dwSize = size_of::<THREADENTRY32>() as u32;
+    let mut retomadas = 0u32;
+    // SAFETY: `foto` é válido e `e` tem o tamanho informado.
+    let mut tem = unsafe { Thread32First(foto, &mut e) } != 0;
+    while tem {
+        if e.th32OwnerProcessID == pid {
+            // SAFETY: abre a thread só para retomar; o handle é fechado em seguida.
+            let t = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, e.th32ThreadID) };
+            if !t.is_null() {
+                // SAFETY: handle válido da thread.
+                if unsafe { ResumeThread(t) } != u32::MAX {
+                    retomadas += 1;
+                }
+                // SAFETY: handle aberto acima.
+                unsafe { CloseHandle(t) };
+            }
+        }
+        // SAFETY: mesmos ponteiros válidos.
+        tem = unsafe { Thread32Next(foto, &mut e) } != 0;
+    }
+    // SAFETY: handle do instantâneo.
+    unsafe { CloseHandle(foto) };
+    if retomadas == 0 {
+        return Err(io::Error::other("nenhuma thread do processo foi retomada"));
+    }
+    Ok(())
 }
 
 /// Saída drenada, partilhada entre a thread de leitura e quem consulta.

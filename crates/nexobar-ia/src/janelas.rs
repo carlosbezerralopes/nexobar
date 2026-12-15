@@ -101,7 +101,7 @@ pub fn janelas_do_contrato(leitura: &Leitura, com_modelos: bool) -> Vec<Janela> 
                     p(janela(novo, balde, j, true));
                 }
             }
-            ("kiro", "credits" | "bonus") | ("copilot", _) => {
+            ("kiro", "credits" | "bonus") | ("copilot", "premium" | "chat" | "completions") => {
                 p(janela(j.id.clone(), &j.nome, j, false));
             }
             ("antigravity", _) => {

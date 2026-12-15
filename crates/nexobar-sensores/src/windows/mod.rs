@@ -35,7 +35,7 @@ pub struct SensoresWindows {
     tiques_sem_nvml: Option<u32>,
     processos: processos::Processos,
     contadores: HashMap<u32, Contadores>,
-    tipos: HashMap<u32, Option<Tipo>>,
+    tipos: HashMap<u32, Tipo>,
 }
 
 impl std::fmt::Debug for SensoresWindows {
@@ -146,13 +146,21 @@ impl SensoresWindows {
         let grupos = crate::disco::agrupar(disco::volumes());
         self.contadores
             .retain(|n, _| grupos.iter().any(|(g, _)| g == n));
+        self.tipos.retain(|n, _| grupos.iter().any(|(g, _)| g == n));
         let mut r = Vec::with_capacity(grupos.len());
         for (numero, volumes) in grupos {
             let sonda = disco::Sonda::abrir(numero);
-            let tipo = *self
-                .tipos
-                .entry(numero)
-                .or_insert_with(|| sonda.as_ref().and_then(|s| s.tipo()));
+            // Só tipo conhecido entra no cache: falha de abertura tenta de novo no tique seguinte.
+            let tipo = match self.tipos.get(&numero) {
+                Some(t) => Some(*t),
+                None => {
+                    let t = sonda.as_ref().and_then(|s| s.tipo());
+                    if let Some(t) = t {
+                        self.tipos.insert(numero, t);
+                    }
+                    t
+                }
+            };
             let agora = sonda.as_ref().and_then(|s| s.contadores());
             let ativ = agora
                 .zip(self.contadores.get(&numero))
@@ -200,9 +208,25 @@ impl SensoresWindows {
             ),
             None => Default::default(),
         };
+        let leituras_nvml = self.nvml.as_ref().map(nvml::Nvml::ler).unwrap_or_default();
+        // NVML aberta, mas sem nenhum dado útil (driver reiniciado, TDR): solta o handle e deixa
+        // a nova tentativa reabri-la.
+        if self.nvml.is_some()
+            && !leituras_nvml.is_empty()
+            && leituras_nvml.iter().all(|g| {
+                g.uso.is_none()
+                    && g.temp.is_none()
+                    && g.vram_mb.is_none()
+                    && g.vram_total_mb.is_none()
+                    && g.watts.is_none()
+            })
+        {
+            self.nvml = None;
+            self.tiques_sem_nvml = Some(0);
+        }
         DadosGpu {
             adaptadores,
-            nvml: self.nvml.as_ref().map(nvml::Nvml::ler).unwrap_or_default(),
+            nvml: leituras_nvml,
             uso_pdh,
             dedicada_pdh,
             processos_pdh,

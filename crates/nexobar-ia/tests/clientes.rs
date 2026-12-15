@@ -461,11 +461,16 @@ fn matar_se_vivo(pid: u32) {
 }
 
 fn confere_que_o_neto_morre(p: &Pasta, exe: Executavel) {
+    confere_acao_com_neto(p, exe, "neto");
+}
+
+/// A raiz executa `acao` (cria um neto); a consulta estoura o prazo e o neto precisa morrer.
+fn confere_acao_com_neto(p: &Pasta, exe: Executavel, acao: &str) {
     let pid_arq = p.0.join("neto.pid");
     let mut exe = exe;
     let pos = exe.args_iniciais.len() - 1; // antes do "--"
     exe.args_iniciais.insert(pos, "--acao".into());
-    exe.args_iniciais.insert(pos + 1, "neto".into());
+    exe.args_iniciais.insert(pos + 1, acao.into());
     exe.args_iniciais.insert(pos + 2, "--pid-arquivo".into());
     exe.args_iniciais.insert(pos + 3, pid_arq.clone().into());
     let pv = provedor(p, Cliente::Antigravity, exe, Duration::from_millis(1500));
@@ -490,6 +495,70 @@ fn prazo_esgotado_mata_o_processo_e_o_neto() {
     let p = Pasta::nova();
     let exe = executavel(&p, "agy", &["--caso", "antigravity.duas-janelas"]);
     confere_que_o_neto_morre(&p, exe);
+}
+
+/// A raiz executa `acao`, cria um neto e sai com sucesso; a consulta devolve a leitura e o neto
+/// precisa morrer (no Windows ele herda o pipe e o seguraria até o prazo).
+fn confere_sucesso_com_neto(acao: &str) {
+    let p = Pasta::nova();
+    let pid_arq = p.0.join("neto.pid");
+    let pid_txt = pid_arq.to_string_lossy().into_owned();
+    let exe = executavel(
+        &p,
+        "agy",
+        &[
+            "--caso",
+            "antigravity.duas-janelas",
+            "--acao",
+            acao,
+            "--pid-arquivo",
+            &pid_txt,
+        ],
+    );
+    let inicio = Instant::now();
+    let l = consultar(&provedor(&p, Cliente::Antigravity, exe, PRAZO)).unwrap();
+    assert!(
+        inicio.elapsed() < PRAZO,
+        "a consulta esperou o prazo inteiro"
+    );
+    assert_eq!(ids(&l), ["session", "weekly"]);
+    let pid: u32 = fs::read_to_string(&pid_arq)
+        .expect("o neto gravou o pid")
+        .trim()
+        .parse()
+        .unwrap();
+    let limite = Instant::now() + Duration::from_secs(5);
+    while vivo(pid) && Instant::now() < limite {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let vivo_ainda = vivo(pid);
+    matar_se_vivo(pid);
+    assert!(
+        !vivo_ainda,
+        "o neto {pid} sobreviveu ao sucesso da consulta"
+    );
+}
+
+#[test]
+fn raiz_que_sai_com_neto_segurando_a_saida_devolve_a_leitura_e_mata_o_neto() {
+    confere_sucesso_com_neto("neto-preso");
+}
+
+#[test]
+fn sucesso_tambem_mata_o_neto_que_sobrou() {
+    confere_sucesso_com_neto("neto-solto");
+}
+
+#[test]
+fn a_cli_leva_a_marca_da_coleta() {
+    let p = Pasta::nova();
+    let exe = executavel(&p, "agy", &["--caso", "antigravity.duas-janelas"]);
+    consultar(&provedor(&p, Cliente::Antigravity, exe, PRAZO)).unwrap();
+    assert!(
+        p.linhas().contains(&"COLETA 1".to_string()),
+        "{:?}",
+        p.linhas()
+    );
 }
 
 #[cfg(windows)]

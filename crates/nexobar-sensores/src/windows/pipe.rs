@@ -1,6 +1,10 @@
 //! Leitura do pipe `NexoBar.Sensors.v1` com `GENERIC_READ` apenas, e verificação de que o
 //! servidor é o serviço `NexoBarSensors` (mesma regra do `SensorClient.cs`).
 //!
+//! O handle é assíncrono (`FILE_FLAG_OVERLAPPED`) e a leitura inteira tem prazo ([`PRAZO_LEITURA`]):
+//! servidor que conecta e não escreve não trava o laço do motor. A abertura declara o nível de
+//! personificação `SECURITY_IDENTIFICATION`, então o servidor não age como o cliente.
+//!
 //! Não chama `SetNamedPipeHandleState`: com o handle só de leitura ela falha com acesso negado.
 //! O pipe já está em modo byte.
 
@@ -8,21 +12,31 @@ use crate::protocolo::{
     EXECUTAVEL_RELATIVO, NOME_CANAL, NOME_SERVICO, TAMANHO_MAXIMO, interpretar, proxima_espera_ms,
 };
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-    ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA,
+    ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING, ReadFile};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT,
+};
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW,
     QueryServiceStatusEx, SC_HANDLE, SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO,
     SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS_PROCESS,
 };
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 /// Limite de tamanho do `QueryServiceConfigW`: o caminho do binário cabe com folga.
 const LIMITE_CONFIG_SCM: u32 = 64 * 1024;
+
+/// Prazo total da leitura, depois da abertura. O serviço escreve a amostra de uma vez.
+const PRAZO_LEITURA: Duration = Duration::from_millis(500);
 
 /// Quantas vezes a abertura caiu em `ERROR_PIPE_BUSY` (contado só nos testes).
 #[cfg(test)]
@@ -75,7 +89,7 @@ fn abrir(nome: &[u16], servico_ativo: &impl Fn() -> bool) -> Option<Alca> {
                 0,
                 null(),
                 OPEN_EXISTING,
-                0,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                 null_mut(),
             )
         };
@@ -122,28 +136,65 @@ fn ler_canal(
     if ok == 0 || !verificar(pid) {
         return None;
     }
+    // SAFETY: evento de reinício manual, sem nome nem atributos; fechado pelo `Alca`.
+    let evento = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if evento.is_null() {
+        return None;
+    }
+    let evento = Alca(evento);
+    let limite = Instant::now() + PRAZO_LEITURA;
     let mut bytes = Vec::with_capacity(4096);
     let mut bloco = [0u8; 4096];
     loop {
         let mut lidos = 0u32;
-        // SAFETY: `bloco` vive até o fim da chamada e o tamanho informado é o seu.
+        // SAFETY: estrutura de dados simples; zero é um valor válido.
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = evento.0;
+        // SAFETY: `bloco` e `ov` vivem até a leitura terminar: abaixo, ou o prazo cancela e espera
+        // o cancelamento antes de sair.
         let ok = unsafe {
             ReadFile(
                 h.0,
                 bloco.as_mut_ptr(),
                 bloco.len() as u32,
                 &mut lidos,
-                null_mut(),
+                &mut ov,
             )
         };
-        if ok == 0 {
+        let mut codigo = if ok != 0 {
+            0
+        } else {
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)
+        };
+        if ok == 0 && codigo == ERROR_IO_PENDING as i32 {
+            let resta = limite.saturating_duration_since(Instant::now());
+            let ms = u32::try_from(resta.as_millis()).unwrap_or(u32::MAX);
+            // SAFETY: evento válido, dono do `Alca`.
+            let espera = unsafe { WaitForSingleObject(evento.0, ms) };
+            if espera != WAIT_OBJECT_0 {
+                // SAFETY: cancela a leitura pendente deste `ov` e espera o fim dela, para que o
+                // sistema não escreva em `bloco` depois que a função sair.
+                unsafe {
+                    CancelIoEx(h.0, &ov);
+                    GetOverlappedResult(h.0, &ov, &mut lidos, 1);
+                }
+                return None;
+            }
+            // SAFETY: a leitura terminou (evento sinalizado); mesmos `h` e `ov`.
+            let ok = unsafe { GetOverlappedResult(h.0, &ov, &mut lidos, 0) };
+            codigo = if ok != 0 {
+                0
+            } else {
+                std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)
+            };
+        }
+        if codigo != 0 {
             // O servidor fechando aparece como ERROR_BROKEN_PIPE, ERROR_NO_DATA (o .NET trata como fim)
             // ou ERROR_PIPE_NOT_CONNECTED (desconectado depois de tudo lido). Conteúdo vazio ou
             // truncado cai em `interpretar`.
-            let codigo = std::io::Error::last_os_error().raw_os_error();
             let fim = [ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED]
                 .iter()
-                .any(|e| codigo == Some(*e as i32));
+                .any(|e| codigo == *e as i32);
             return fim.then_some(bytes);
         }
         if lidos == 0 {
@@ -396,6 +447,18 @@ mod testes {
             OCUPADO_CONTADOS.load(std::sync::atomic::Ordering::Relaxed) > 0,
             "a disputa não aconteceu"
         );
+    }
+
+    /// Servidor que conecta e não escreve nem fecha: a leitura estoura o prazo e devolve `None`.
+    #[test]
+    fn servidor_que_conecta_e_nao_escreve_estoura_o_prazo() {
+        let nome = nome_unico("mudo");
+        // Atraso longo: o servidor só escreveria depois do prazo (a thread é solta de propósito).
+        let srv = servidor(&nome, 1, 4000, b"{}".to_vec());
+        let inicio = Instant::now();
+        assert_eq!(ler_canal(&srv.nome, |_| true, || true), None);
+        let gasto = inicio.elapsed();
+        assert!(gasto < Duration::from_millis(2500), "demorou {gasto:?}");
     }
 
     /// Um verificador que recusa o servidor faz a leitura falhar, mesmo com o canal aberto.

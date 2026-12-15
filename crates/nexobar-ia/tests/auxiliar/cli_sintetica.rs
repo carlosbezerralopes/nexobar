@@ -9,7 +9,7 @@
 //!   não tem).
 //! - `--registro <arquivo>`: acrescenta `ARGV ...` e `IN <linha do stdin>`.
 //! - `--acao <normal|travar|morrer|excesso|falhar|neto|dormir|stderr>` e `--acao-v2` (a mesma
-//!   coisa para o `chat` do Kiro); `--pid-arquivo <arquivo>` (usado por `neto` e `dormir`).
+//!   coisa para o `chat` do Kiro); `--pid-arquivo <arquivo>` (usado por `neto`, `neto-preso`, `neto-solto` e `dormir`).
 //!
 //! As respostas saem de `fixtures/ia/casos.json`: nenhum dado real, nenhum acesso à rede.
 //! Depois de responder ao `id` 2, o RPC fica vivo por 60 s, como o `app-server`: o provedor
@@ -80,6 +80,25 @@ fn neto(o: &Opcoes) {
     dormir_muito();
 }
 
+/// Lança o neto `dormir` e espera o arquivo de pid. `preso`: o neto herda stdout e stderr (segura
+/// o pipe depois que a raiz sai); senão, ele nasce com os fluxos nulos.
+fn neto_e_sai(o: &Opcoes, preso: bool) {
+    let exe = std::env::current_exe().expect("exe");
+    let mut c = Command::new(exe);
+    c.args(["--acao", "dormir", "--pid-arquivo", &o.pid_arquivo, "--"])
+        .stdin(Stdio::null());
+    if !preso {
+        c.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    let _ = c.spawn();
+    for _ in 0..200 {
+        if std::path::Path::new(&o.pid_arquivo).exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// Ações que valem antes de qualquer resposta. `true` quando o processo já terminou o que tinha.
 fn acao_previa(o: &Opcoes, acao: &str) -> bool {
     match acao {
@@ -119,6 +138,9 @@ fn texto(o: &Opcoes, acao: &str, caso: &str) {
             let _ = out.write_all(linha.as_bytes());
         }
         return;
+    }
+    if acao == "neto-solto" || acao == "neto-preso" {
+        neto_e_sai(o, acao == "neto-preso");
     }
     println!("{}", entrada_do_caso(o, caso));
     if acao == "falhar" {
@@ -187,6 +209,13 @@ fn main() {
         return;
     }
     registrar(&o, &format!("ARGV {}", real.join(" ")));
+    registrar(
+        &o,
+        &format!(
+            "COLETA {}",
+            std::env::var("IA_CONTAS_COLETA").unwrap_or_default()
+        ),
+    );
     let primeiro = real.first().map(String::as_str).unwrap_or("");
     match (o.papel.as_str(), primeiro) {
         ("codex", "app-server") | ("kiro", "acp") => {

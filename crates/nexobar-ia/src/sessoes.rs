@@ -5,7 +5,8 @@
 use nexobar_contrato::nulavel::Nulavel;
 use nexobar_motor::sensores::{Leitura, Sensores};
 use std::fmt::Debug;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Um processo como a lista do sistema o mostra.
@@ -90,12 +91,15 @@ impl Processos for ProcessosFixos {
 }
 
 /// Cache da lista: a lista do sistema é cara (`tasklist`, `ps`) e várias fontes a pedem.
-/// Compartilhe um só `Arc` entre os sensores e os provedores.
+/// Compartilhe um só `Arc` entre os sensores e os provedores. A coleta roda sem o `Mutex`: quem
+/// chega durante ela recebe a última lista boa. Coleta que falha (lista vazia) mantém a última
+/// lista boa até a validade seguinte.
 #[derive(Debug)]
 pub struct ProcessosEmCache {
     base: Arc<dyn Processos>,
     validade: Duration,
     guardada: Mutex<Option<(Instant, Vec<Proc>)>>,
+    coletando: AtomicBool,
 }
 
 impl ProcessosEmCache {
@@ -105,22 +109,43 @@ impl ProcessosEmCache {
             base,
             validade,
             guardada: Mutex::new(None),
+            coletando: AtomicBool::new(false),
         }
+    }
+
+    fn guardada(&self) -> MutexGuard<'_, Option<(Instant, Vec<Proc>)>> {
+        self.guardada.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Processos for ProcessosEmCache {
     fn listar(&self) -> Vec<Proc> {
-        let Ok(mut g) = self.guardada.lock() else {
-            return self.base.listar();
+        let anterior = {
+            let g = self.guardada();
+            match g.as_ref() {
+                Some((quando, lista)) if quando.elapsed() < self.validade => return lista.clone(),
+                Some((_, lista)) => Some(lista.clone()),
+                None => None,
+            }
         };
-        if let Some((quando, lista)) = g.as_ref()
-            && quando.elapsed() < self.validade
-        {
-            return lista.clone();
+        if self.coletando.swap(true, Ordering::Acquire) {
+            // Outra thread já coleta: não abre um segundo processo.
+            return anterior.unwrap_or_default();
         }
-        let lista = self.base.listar();
-        *g = Some((Instant::now(), lista.clone()));
+        struct Libera<'a>(&'a AtomicBool);
+        impl Drop for Libera<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _libera = Libera(&self.coletando);
+        let nova = self.base.listar();
+        let lista = if nova.is_empty() {
+            anterior.unwrap_or_default()
+        } else {
+            nova
+        };
+        *self.guardada() = Some((Instant::now(), lista.clone()));
         lista
     }
 }
@@ -235,10 +260,17 @@ pub fn interpretar_tasklist(saida: &str) -> Vec<Proc> {
         .collect()
 }
 
-/// Saída do script de [`SCRIPT_CIM`]: `pid<TAB>nome<TAB>início em ms<TAB>caminho` por linha.
-/// A `linha` leva o nome da imagem (sem o caminho, que pode ter espaço); o caminho vai em
+/// Saída do script de [`SCRIPT_CIM`]: `pid<TAB>nome<TAB>início em ms<TAB>caminho<TAB>pai` por
+/// linha. A `linha` leva o nome da imagem (sem o caminho, que pode ter espaço); o caminho vai em
 /// `imagem`. O nome é o do arquivo em disco (`claude.exe` do Claude Code, `Claude.exe` do Desktop).
 pub fn interpretar_cim(saida: &str) -> Vec<Proc> {
+    interpretar_cim_do_servico(saida, None)
+}
+
+/// Como [`interpretar_cim`], e marca como coleta o processo cujo pai é `servico`: o Claude da
+/// consulta `/usage` nasce do próprio serviço (ConPTY) e não é sessão do usuário. O `claude.exe`
+/// da coleta não leva o ambiente à vista no Windows, então o pai é a marca.
+pub fn interpretar_cim_do_servico(saida: &str, servico: Option<u32>) -> Vec<Proc> {
     saida
         .lines()
         .filter_map(|linha| {
@@ -247,41 +279,53 @@ pub fn interpretar_cim(saida: &str) -> Vec<Proc> {
             let nome = c.next()?.trim();
             let inicio = c.next()?.trim().parse::<i64>().ok().map(|ms| ms / 1000);
             let imagem = c.next().map(str::trim).filter(|s| !s.is_empty());
+            let pai = c.next().and_then(|p| p.trim().parse::<u32>().ok());
             (!nome.is_empty()).then(|| Proc {
                 pid,
                 inicio,
                 linha: nome.to_string(),
-                coleta: false,
+                coleta: servico.is_some() && pai == servico,
                 imagem: imagem.map(str::to_string),
             })
         })
         .collect()
 }
 
-/// Lista os processos do Windows com início e caminho (o `tasklist` não os traz).
-const SCRIPT_CIM: &str = "Get-CimInstance Win32_Process -Property ProcessId,Name,CreationDate,ExecutablePath | ForEach-Object { @($_.ProcessId, $_.Name, $(if ($_.CreationDate) { [DateTimeOffset]::new($_.CreationDate).ToUnixTimeMilliseconds() }), $_.ExecutablePath) -join [char]9 }";
+/// Lista os processos do Windows com início, caminho e pai (o `tasklist` não os traz).
+const SCRIPT_CIM: &str = "Get-CimInstance Win32_Process -Property ProcessId,Name,CreationDate,ExecutablePath,ParentProcessId | ForEach-Object { @($_.ProcessId, $_.Name, $(if ($_.CreationDate) { [DateTimeOffset]::new($_.CreationDate).ToUnixTimeMilliseconds() }), $_.ExecutablePath, $_.ParentProcessId) -join [char]9 }";
+
+/// Prazo do `pwsh`: WMI travado não pode prender o laço do motor.
+#[cfg(windows)]
+const PRAZO_LISTA: Duration = Duration::from_secs(5);
 
 #[cfg(windows)]
 fn processos_windows() -> Vec<Proc> {
-    use std::os::windows::process::CommandExt;
+    use crate::processo::{Chamada, rodar_texto};
+    let pasta = std::env::temp_dir();
     let rodar = |programa: &str, args: &[&str]| {
-        let mut c = std::process::Command::new(programa);
-        c.args(args).creation_flags(0x0800_0000);
-        c.output().ok().filter(|o| o.status.success())
+        rodar_texto(
+            &Chamada {
+                programa: programa.into(),
+                args: args.iter().map(Into::into).collect(),
+                pasta: pasta.clone(),
+            },
+            PRAZO_LISTA,
+        )
+        .ok()
     };
     for shell in ["pwsh", "powershell"] {
-        if let Some(o) = rodar(
+        if let Some(saida) = rodar(
             shell,
             &["-NoProfile", "-NonInteractive", "-Command", SCRIPT_CIM],
         ) {
-            let lista = interpretar_cim(&String::from_utf8_lossy(&o.stdout));
+            let lista = interpretar_cim_do_servico(&saida, Some(std::process::id()));
             if !lista.is_empty() {
                 return lista;
             }
         }
     }
     match rodar("tasklist", &["/FO", "CSV", "/NH"]) {
-        Some(o) => interpretar_tasklist(&String::from_utf8_lossy(&o.stdout)),
+        Some(saida) => interpretar_tasklist(&saida),
         None => Vec::new(),
     }
 }

@@ -108,3 +108,13 @@ fn copilot_mantem_os_ids_do_contrato() {
     assert_eq!(ids(&j), ["premium", "chat", "completions"]);
     assert!(j.iter().all(id_valido));
 }
+
+#[test]
+fn copilot_com_chave_extra_nao_vaza_id_fora_do_contrato() {
+    let t = r#"{"quota_snapshots":{"premium_interactions":{"entitlement":10,"used":3},"zzz":{"entitlement":10,"used":1}}}"#;
+    let leitura = copilot::interpretar(t, AGORA).unwrap();
+    assert!(leitura.janelas.iter().any(|j| j.id == "zzz"));
+    let j = janelas_do_contrato(&leitura, false);
+    assert_eq!(ids(&j), ["premium"]);
+    assert!(j.iter().all(id_valido));
+}

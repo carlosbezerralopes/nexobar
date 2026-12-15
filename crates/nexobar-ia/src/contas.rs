@@ -161,7 +161,7 @@ fn filhas(pai: &Path, aceita: impl Fn(&str) -> bool, limite: usize) -> Vec<PathB
 /// Descoberta limitada, nunca uma varredura de disco: `~/.claude*`, `~/claude-*`, as pastas
 /// de `CLAUDE_CONFIG_DIR` (`dirs_ambiente`) e as irmãs das contas registradas. A candidata só
 /// vira conta se o `.claude.json` dela traz a identidade, e se a identidade ainda não existe
-/// na principal nem nas registradas. `ignoradas` aceita pasta ou `id`.
+/// na principal nem nas registradas. `ignoradas` aceita pasta ou `id`. O total com as registradas nunca passa de `MAXIMO_CONTAS`.
 pub fn descobrir(
     home: &Path,
     dirs_ambiente: &[PathBuf],
@@ -199,12 +199,14 @@ pub fn descobrir(
         }
     }
     let mut vistos: HashSet<String> = HashSet::new();
+    // Registradas e descobertas somam no máximo `MAXIMO_CONTAS` (limite do C#).
+    let vagas = MAXIMO_CONTAS.saturating_sub(registradas.len());
     let mut achadas = Vec::new();
     for c in candidatas.into_iter().take(MAXIMO_CANDIDATAS * 4) {
         let Some(id) = id_da_pasta(&c) else {
             continue;
         };
-        if !vistos.insert(id.clone()) || pular.contains(&id) || achadas.len() >= MAXIMO_CONTAS {
+        if !vistos.insert(id.clone()) || pular.contains(&id) || achadas.len() >= vagas {
             continue;
         }
         let Some(identidade) = identidade_de(Some(&c), home) else {

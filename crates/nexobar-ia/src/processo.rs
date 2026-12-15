@@ -6,6 +6,7 @@
 //! deixa o processo real como neto). A saída da CLI nunca vai para mensagem, log ou erro.
 
 use crate::SAIDA_MAXIMA;
+use nexobar_pty::Grupo;
 use serde_json::Value;
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -16,7 +17,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Variáveis que tiram qualquer pergunta ao usuário do filho.
-const AMBIENTE: [(&str, &str); 8] = [
+const AMBIENTE: [(&str, &str); 9] = [
+    // Marca da coleta de IA (contrato, seção 2): os leitores de sessão ignoram o processo.
+    ("IA_CONTAS_COLETA", "1"),
     ("GH_PROMPT_DISABLED", "1"),
     ("GIT_TERMINAL_PROMPT", "0"),
     ("CI", "1"),
@@ -58,7 +61,17 @@ pub(crate) enum Motivo {
     Excesso,
 }
 
-fn preparar(c: &Chamada, com_entrada: bool) -> Command {
+/// O filho e o que derruba a árvore dele: um Job no Windows (kill-on-close, também se o serviço
+/// morrer) e o grupo de processos no Unix.
+struct Filho {
+    filho: Child,
+    grupo: Grupo,
+    /// A árvore já foi morta: um segundo `matar_arvore` não faz nada (o pid da raiz, já recolhida,
+    /// poderia ter outro dono).
+    encerrado: bool,
+}
+
+fn preparar(c: &Chamada, com_entrada: bool, flags_extras: u32) -> Command {
     let mut cmd = Command::new(&c.programa);
     cmd.args(&c.args)
         .current_dir(&c.pasta)
@@ -75,51 +88,69 @@ fn preparar(c: &Chamada, com_entrada: bool) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(SEM_JANELA);
+        cmd.creation_flags(SEM_JANELA | flags_extras);
     }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        let _ = flags_extras;
         cmd.process_group(0);
     }
     cmd
 }
 
-fn iniciar(c: &Chamada, com_entrada: bool) -> Result<Child, Motivo> {
-    preparar(c, com_entrada)
+fn iniciar(c: &Chamada, com_entrada: bool) -> Result<Filho, Motivo> {
+    let grupo = Grupo::novo();
+    let filho = preparar(c, com_entrada, grupo.flags_de_criacao())
         .spawn()
-        .map_err(|_| Motivo::Es("CLI não pôde ser iniciada"))
+        .map_err(|_| Motivo::Es("CLI não pôde ser iniciada"))?;
+    let mut f = Filho {
+        filho,
+        grupo,
+        encerrado: false,
+    };
+    // O processo nasce suspenso e só roda depois de entrar no Job: nenhum descendente escapa.
+    if f.grupo.adotar(&f.filho).is_err() {
+        f.matar_arvore();
+        return Err(Motivo::Es("CLI não pôde ser iniciada"));
+    }
+    Ok(f)
 }
 
-/// Mata o processo e os descendentes (`taskkill /T` no Windows; grupo de processos no Unix) e o
-/// recolhe. Processo que já saiu não é tocado: o pid poderia ter outro dono.
-fn matar_arvore(filho: &mut Child) {
-    if matches!(filho.try_wait(), Ok(Some(_))) {
-        return;
+impl Filho {
+    /// Mata a árvore inteira e recolhe o filho, mesmo que a raiz já tenha saído: um neto pode
+    /// segurar o stdout. Windows: `TerminateJobObject` (sem Job, `taskkill /T`). Unix: `kill` ao
+    /// grupo antes de recolher a raiz; o POSIX não reaproveita o pid enquanto o grupo tem membros.
+    fn matar_arvore(&mut self) {
+        if std::mem::replace(&mut self.encerrado, true) {
+            return;
+        }
+        let pid = self.filho.id().to_string();
+        #[cfg(windows)]
+        if !self.grupo.matar() && matches!(self.filho.try_wait(), Ok(None)) {
+            use std::os::windows::process::CommandExt;
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid, "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(SEM_JANELA)
+                .status();
+        }
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        #[cfg(not(any(windows, unix)))]
+        let _ = pid;
+        let _ = self.filho.kill();
+        let _ = self.filho.wait();
     }
-    let pid = filho.id().to_string();
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid, "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(SEM_JANELA)
-            .status();
-    }
-    #[cfg(unix)]
-    {
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = filho.kill();
-    let _ = filho.wait();
 }
 
 fn descartar<R: Read + Send + 'static>(fluxo: Option<R>) {
@@ -138,9 +169,9 @@ fn restante(limite: Instant) -> Duration {
 pub(crate) fn rodar_texto(c: &Chamada, tempo: Duration) -> Result<String, Motivo> {
     let limite = Instant::now() + tempo;
     let mut filho = iniciar(c, false)?;
-    descartar(filho.stderr.take());
-    let Some(saida) = filho.stdout.take() else {
-        matar_arvore(&mut filho);
+    descartar(filho.filho.stderr.take());
+    let Some(saida) = filho.filho.stdout.take() else {
+        filho.matar_arvore();
         return Err(Motivo::Es("CLI sem saída"));
     };
     let (tx, rx) = mpsc::channel();
@@ -154,31 +185,51 @@ pub(crate) fn rodar_texto(c: &Chamada, tempo: Duration) -> Result<String, Motivo
         });
     });
     let resultado = esperar_texto(&mut filho, &rx, limite);
-    if resultado.is_err() {
-        matar_arvore(&mut filho);
-    }
+    // Também no sucesso: um neto que sobrou não pode ficar vivo.
+    filho.matar_arvore();
     resultado
 }
 
 fn esperar_texto(
-    filho: &mut Child,
+    filho: &mut Filho,
     rx: &Receiver<Result<Vec<u8>, Motivo>>,
     limite: Instant,
 ) -> Result<String, Motivo> {
-    let dados = match rx.recv_timeout(restante(limite)) {
-        Ok(r) => r?,
-        Err(RecvTimeoutError::Timeout) => return Err(Motivo::Tempo),
-        Err(RecvTimeoutError::Disconnected) => return Err(Motivo::Es("Leitura da CLI falhou")),
-    };
+    let passo = Duration::from_millis(10);
+    let mut dados: Option<Vec<u8>> = None;
+    let mut saiu = false;
     loop {
-        match filho.try_wait() {
-            Ok(Some(status)) if status.success() => {
-                return Ok(String::from_utf8_lossy(&dados).into_owned());
+        if dados.is_none() {
+            match rx.recv_timeout(restante(limite).min(passo)) {
+                Ok(r) => dados = Some(r?),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(Motivo::Es("Leitura da CLI falhou"));
+                }
             }
-            Ok(Some(_)) => return Err(Motivo::Es("Consulta da CLI falhou")),
-            Ok(None) if Instant::now() >= limite => return Err(Motivo::Tempo),
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(_) => return Err(Motivo::Es("Consulta da CLI falhou")),
+        }
+        if !saiu {
+            match filho.filho.try_wait() {
+                Ok(Some(status)) if status.success() => {
+                    saiu = true;
+                    if dados.is_none() {
+                        // A raiz saiu e a saída ainda não fechou: um neto a segura. Matar a
+                        // árvore fecha o pipe sem perder o que já foi escrito.
+                        filho.matar_arvore();
+                    }
+                }
+                Ok(Some(_)) | Err(_) => return Err(Motivo::Es("Consulta da CLI falhou")),
+                Ok(None) => {}
+            }
+        }
+        if saiu && let Some(d) = &dados {
+            return Ok(String::from_utf8_lossy(d).into_owned());
+        }
+        if Instant::now() >= limite {
+            return Err(Motivo::Tempo);
+        }
+        if dados.is_some() {
+            thread::sleep(passo);
         }
     }
 }
@@ -260,9 +311,10 @@ fn escrever(entrada: &mut impl Write, linha: &str) -> Result<(), Motivo> {
 pub(crate) fn rodar_rpc(c: &Chamada, troca: &Troca, tempo: Duration) -> Result<String, Motivo> {
     let limite = Instant::now() + tempo;
     let mut filho = iniciar(c, true)?;
-    descartar(filho.stderr.take());
-    let (Some(mut entrada), Some(saida)) = (filho.stdin.take(), filho.stdout.take()) else {
-        matar_arvore(&mut filho);
+    descartar(filho.filho.stderr.take());
+    let (Some(mut entrada), Some(saida)) = (filho.filho.stdin.take(), filho.filho.stdout.take())
+    else {
+        filho.matar_arvore();
         return Err(Motivo::Es("CLI sem canal"));
     };
     let (tx, rx) = mpsc::channel();
@@ -281,6 +333,6 @@ pub(crate) fn rodar_rpc(c: &Chamada, troca: &Troca, tempo: Duration) -> Result<S
         esperar_resposta(&rx, 2, limite)
     })();
     drop(entrada);
-    matar_arvore(&mut filho);
+    filho.matar_arvore();
     resultado
 }

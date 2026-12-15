@@ -4,7 +4,7 @@
 #[allow(unsafe_code)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{Trabalho, consultar};
+pub(crate) use windows::{Grupo, Trabalho, consultar};
 
 #[cfg(not(windows))]
 mod outro {
@@ -18,6 +18,28 @@ mod outro {
         pub(crate) fn matar(&self, _codigo: u32) {}
     }
 
+    /// Sem Job nesta plataforma: o `nexobar-ia` usa o grupo de processos do Unix.
+    #[derive(Debug)]
+    pub(crate) struct Grupo;
+
+    impl Grupo {
+        pub(crate) fn novo() -> Self {
+            Self
+        }
+
+        pub(crate) fn flags_de_criacao(&self) -> u32 {
+            0
+        }
+
+        pub(crate) fn adotar(&self, _filho: &std::process::Child) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        pub(crate) fn matar(&self) -> bool {
+            false
+        }
+    }
+
     pub(crate) fn consultar<O: Observador>(
         _pty: &Pty,
         _consulta: &Consulta,
@@ -28,4 +50,4 @@ mod outro {
     }
 }
 #[cfg(not(windows))]
-pub(crate) use outro::{Trabalho, consultar};
+pub(crate) use outro::{Grupo, Trabalho, consultar};

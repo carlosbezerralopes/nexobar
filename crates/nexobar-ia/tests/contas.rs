@@ -111,6 +111,27 @@ fn descobre_pastas_com_identidade_e_ignora_o_resto() {
 }
 
 #[test]
+fn registradas_e_descobertas_somam_no_maximo_oito() {
+    let h = Home::nova();
+    h.conta("", A, "a@example.com");
+    let mut registradas = Vec::new();
+    for i in 0..6 {
+        let uuid = format!("{i:08}-2222-4333-8444-555555555555");
+        registradas.push(h.conta(
+            &format!(".claude-r{i}"),
+            &uuid,
+            &format!("r{i}@example.com"),
+        ));
+    }
+    for i in 0..5 {
+        let uuid = format!("9{i:07}-2222-4333-8444-555555555555");
+        h.conta(&format!("claude-d{i}"), &uuid, &format!("d{i}@example.com"));
+    }
+    let achadas = descobrir(&h.0, &[], &registradas, &[]);
+    assert_eq!(achadas.len(), 2);
+}
+
+#[test]
 fn ignoradas_registradas_e_ambiente() {
     let h = Home::nova();
     h.conta("", A, "a@example.com");
@@ -174,7 +195,8 @@ fn irmas_das_registradas_entram_e_o_total_e_limitado() {
         .unwrap();
     }
     let achadas = descobrir(&h.0, &[], &[primeira], &[]);
-    assert_eq!(achadas.len(), MAXIMO_CONTAS);
+    // Uma registrada: sobram `MAXIMO_CONTAS - 1` vagas para as descobertas.
+    assert_eq!(achadas.len(), MAXIMO_CONTAS - 1);
 }
 
 #[test]

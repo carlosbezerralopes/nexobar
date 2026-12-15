@@ -20,8 +20,8 @@ use nexobar_ia::outros::{
 };
 use nexobar_ia::sessoes::{
     Proc, Processos, ProcessosDoSistema, ProcessosEmCache, ProcessosFixos, SensoresComSessoes,
-    contar_claude, e_sessao_claude, interpretar_cim, interpretar_ps, interpretar_tasklist,
-    segundos_de_etime,
+    contar_claude, e_sessao_claude, interpretar_cim, interpretar_cim_do_servico, interpretar_ps,
+    interpretar_tasklist, segundos_de_etime,
 };
 use nexobar_motor::relogio::Falso;
 use nexobar_motor::sintetico::{ProvedorSintetico, SensoresSinteticos};
@@ -714,6 +714,61 @@ lixo\r\n";
     desktop.imagem =
         Some(r"C:\Program Files\WindowsApps\Claude_1.0_x64__abc\app\claude.exe".into());
     assert!(!e_sessao_claude(&desktop));
+}
+
+#[test]
+fn claude_filho_do_servico_nao_conta_como_sessao_nem_como_atividade() {
+    // pid 900 é o serviço; o claude.exe 901 é a consulta `/usage` dele (ConPTY); o 902 é do usuário.
+    let saida = "901\tclaude.exe\t1797289575040\tC:\\x\\claude.exe\t900\r\n\
+902\tclaude.exe\t1797289575041\tC:\\x\\claude.exe\t4000\r\n\
+903\tclaude.exe\t1797289575042\tC:\\x\\claude.exe\r\n";
+    let procs = interpretar_cim_do_servico(saida, Some(900));
+    assert_eq!(procs.len(), 3);
+    assert!(procs[0].coleta && !procs[1].coleta && !procs[2].coleta);
+    assert_eq!(contar_claude(&procs), 2);
+    assert!(interpretar_cim(saida).iter().all(|p| !p.coleta));
+}
+
+#[cfg(windows)]
+#[test]
+fn lista_real_do_windows_marca_o_filho_do_processo_e_tem_prazo() {
+    use std::process::{Command, Stdio};
+    let mut filho = Command::new("ping")
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let inicio = std::time::Instant::now();
+    let lista = ProcessosDoSistema.listar();
+    let marcado = lista.iter().find(|p| p.pid == filho.id()).map(|p| p.coleta);
+    let _ = filho.kill();
+    let _ = filho.wait();
+    assert!(inicio.elapsed() < Duration::from_secs(15));
+    assert_eq!(
+        marcado,
+        Some(true),
+        "filho do processo deve vir como coleta"
+    );
+}
+
+#[test]
+fn cache_mantem_a_ultima_lista_boa_quando_a_coleta_falha() {
+    #[derive(Debug)]
+    struct Falha(std::sync::atomic::AtomicUsize);
+    impl Processos for Falha {
+        fn listar(&self) -> Vec<Proc> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                vec![Proc::simples(1, "claude")]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+    let base = Arc::new(Falha(std::sync::atomic::AtomicUsize::new(0)));
+    let cache = ProcessosEmCache::novo(base.clone(), Duration::ZERO);
+    assert_eq!(cache.listar().len(), 1);
+    assert_eq!(cache.listar().len(), 1, "lista vazia não apaga a anterior");
+    assert_eq!(base.0.load(Ordering::SeqCst), 2);
 }
 
 #[test]

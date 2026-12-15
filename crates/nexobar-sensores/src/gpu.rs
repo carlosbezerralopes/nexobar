@@ -184,18 +184,16 @@ pub fn montar(d: &DadosGpu) -> (Nulavel<Gpu>, Option<Vec<GpuItem>>) {
         if let Some(nome) = a.nome.as_deref().and_then(nome_contrato) {
             item.nome = Nulavel::Valor(nome);
         }
-        let (uso, temp, usada, total) = if let Some(g) = nvml {
-            (g.uso, g.temp, g.vram_mb, g.vram_total_mb)
-        } else {
-            let dedicada = d.dedicada_pdh.get(&a.luid).map(|b| b / MIB);
-            let total = a.dedicada_bytes.filter(|&b| b > 0).map(|b| b as f64 / MIB);
-            (
-                d.uso_pdh.get(&a.luid).copied(),
-                a.temp_perfdata,
-                dedicada,
-                total,
-            )
-        };
+        // NVML primeiro, campo a campo: o que ela não devolveu cai para PDH e D3DKMT.
+        let dedicada = d.dedicada_pdh.get(&a.luid).map(|b| b / MIB);
+        let total_d3d = a.dedicada_bytes.filter(|&b| b > 0).map(|b| b as f64 / MIB);
+        let uso_pdh = d.uso_pdh.get(&a.luid).copied();
+        let (uso, temp, usada, total) = (
+            nvml.and_then(|g| g.uso).or(uso_pdh),
+            nvml.and_then(|g| g.temp).or(a.temp_perfdata),
+            nvml.and_then(|g| g.vram_mb).or(dedicada),
+            nvml.and_then(|g| g.vram_total_mb).or(total_d3d),
+        );
         if let Some(v) = uso {
             item.uso = medida(v.clamp(0.0, 100.0));
         }
@@ -376,6 +374,28 @@ mod testes {
             nome: Some("Basic Render Exemplo".into()),
             ..Adaptador::default()
         }
+    }
+
+    #[test]
+    fn nvml_vazia_cai_para_pdh_e_d3dkmt_campo_a_campo() {
+        let a = nvidia_s2();
+        let mut d = DadosGpu {
+            adaptadores: vec![a.clone()],
+            nvml: vec![LeituraNvml {
+                bus: 2,
+                dispositivo: 0,
+                ..LeituraNvml::default()
+            }],
+            ..DadosGpu::default()
+        };
+        d.uso_pdh.insert(a.luid, 42.0);
+        d.dedicada_pdh.insert(a.luid, 1024.0 * 1_048_576.0);
+        let (_, itens) = montar(&d);
+        let item = &itens.unwrap()[0];
+        assert_eq!(item.uso.valor().copied(), Some(Medida(42.0)));
+        assert_eq!(item.temp.valor().copied(), Some(Medida(30.6)));
+        assert_eq!(item.vram_mb.valor().copied(), Some(Medida(1024.0)));
+        assert_eq!(item.vram_total_mb.valor().copied(), Some(Medida(24_161.0)));
     }
 
     #[test]
