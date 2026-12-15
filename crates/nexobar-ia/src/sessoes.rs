@@ -300,7 +300,7 @@ const PRAZO_LISTA: Duration = Duration::from_secs(5);
 
 #[cfg(windows)]
 fn processos_windows() -> Vec<Proc> {
-    use crate::processo::{Chamada, rodar_texto};
+    use crate::processo::{Chamada, Motivo, rodar_texto};
     let pasta = std::env::temp_dir();
     let rodar = |programa: &str, args: &[&str]| {
         rodar_texto(
@@ -311,22 +311,26 @@ fn processos_windows() -> Vec<Proc> {
             },
             PRAZO_LISTA,
         )
-        .ok()
     };
     for shell in ["pwsh", "powershell"] {
-        if let Some(saida) = rodar(
+        match rodar(
             shell,
             &["-NoProfile", "-NonInteractive", "-Command", SCRIPT_CIM],
         ) {
-            let lista = interpretar_cim_do_servico(&saida, Some(std::process::id()));
-            if !lista.is_empty() {
-                return lista;
+            Ok(saida) => {
+                let lista = interpretar_cim_do_servico(&saida, Some(std::process::id()));
+                if !lista.is_empty() {
+                    return lista;
+                }
             }
+            // WMI travado trava os dois shells: não gasta outro prazo no `powershell`.
+            Err(Motivo::Tempo) => break,
+            Err(_) => {}
         }
     }
     match rodar("tasklist", &["/FO", "CSV", "/NH"]) {
-        Some(saida) => interpretar_tasklist(&saida),
-        None => Vec::new(),
+        Ok(saida) => interpretar_tasklist(&saida),
+        Err(_) => Vec::new(),
     }
 }
 

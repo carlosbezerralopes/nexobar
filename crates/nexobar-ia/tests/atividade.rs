@@ -731,6 +731,7 @@ fn claude_filho_do_servico_nao_conta_como_sessao_nem_como_atividade() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "precisa de pwsh e CIM reais; rode com --ignored"]
 fn lista_real_do_windows_marca_o_filho_do_processo_e_tem_prazo() {
     use std::process::{Command, Stdio};
     let mut filho = Command::new("ping")

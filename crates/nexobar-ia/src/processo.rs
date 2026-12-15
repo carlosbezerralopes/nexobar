@@ -120,7 +120,8 @@ fn iniciar(c: &Chamada, com_entrada: bool) -> Result<Filho, Motivo> {
 impl Filho {
     /// Mata a árvore inteira e recolhe o filho, mesmo que a raiz já tenha saído: um neto pode
     /// segurar o stdout. Windows: `TerminateJobObject` (sem Job, `taskkill /T`). Unix: `kill` ao
-    /// grupo antes de recolher a raiz; o POSIX não reaproveita o pid enquanto o grupo tem membros.
+    /// grupo. Raiz ainda não recolhida mantém o pid reservado; raiz já recolhida por `try_wait`
+    /// deixa uma corrida residual só quando o grupo já está vazio (o pid poderia ter outro dono).
     fn matar_arvore(&mut self) {
         if std::mem::replace(&mut self.encerrado, true) {
             return;
