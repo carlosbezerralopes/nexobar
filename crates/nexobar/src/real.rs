@@ -9,7 +9,7 @@ use nexobar_ia::clientes::provedores_sem_terminal_com_atividade;
 use nexobar_ia::localizar::{Executavel, Localizador, LocalizadorSistema};
 use nexobar_ia::sessoes::{Processos, ProcessosDoSistema, ProcessosEmCache, SensoresComSessoes};
 use nexobar_motor::relogio::Sistema;
-use nexobar_motor::{Dependencias, Provedor};
+use nexobar_motor::{Dependencias, Provedor, Sensores};
 use nexobar_sensores::SensoresWindows;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,9 +19,9 @@ use std::time::Duration;
 /// a cada tique, mas o sistema só a entrega por um processo auxiliar.
 const VALIDADE_PROCESSOS: Duration = Duration::from_secs(10);
 
-/// Espera antes do passo único: CPU, disco e PDH medem por diferença, e a primeira amostra sai
-/// na construção dos sensores.
-pub(crate) const AQUECIMENTO: Duration = Duration::from_secs(2);
+/// Espera entre a leitura de aquecimento e a do passo único: CPU, disco e PDH medem por
+/// diferença, e a primeira leitura só fixa a referência.
+const AQUECIMENTO: Duration = Duration::from_secs(2);
 
 /// Só o `claude.exe` nativo vale (o shim `.cmd` e o `.ps1` do npm nunca rodam).
 #[derive(Debug)]
@@ -54,8 +54,9 @@ pub(crate) fn nome_do_host() -> String {
         .unwrap_or_else(|| "windows".to_string())
 }
 
-/// Dependências reais, ou o motivo de não haver.
-pub(crate) fn dependencias() -> Result<Dependencias, &'static str> {
+/// Dependências reais, ou o motivo de não haver. Com `aquecer` (passo único), os sensores já
+/// têm uma referência quando o motor lê: sem ela, `ssd.ativo` e a taxa de disco saem ausentes.
+pub(crate) fn dependencias(aquecer: bool) -> Result<Dependencias, &'static str> {
     let home = std::env::home_dir()
         .filter(|h| h.is_absolute())
         .ok_or("sem pasta pessoal (defina USERPROFILE)")?;
@@ -63,10 +64,12 @@ pub(crate) fn dependencias() -> Result<Dependencias, &'static str> {
         Arc::new(ProcessosDoSistema),
         VALIDADE_PROCESSOS,
     ));
-    let sensores = SensoresComSessoes::novo(
-        Box::new(SensoresWindows::novo().com_servico_de_sensores()),
-        Arc::clone(&processos),
-    );
+    let mut hardware = SensoresWindows::novo().com_servico_de_sensores();
+    if aquecer {
+        let _referencia = hardware.ler();
+        std::thread::sleep(AQUECIMENTO);
+    }
+    let sensores = SensoresComSessoes::novo(Box::new(hardware), Arc::clone(&processos));
     let app_data = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())

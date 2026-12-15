@@ -160,6 +160,7 @@ fn sem_sintetico_le_o_hardware_real_sem_consultar_ia() {
     assert!(atual["produtor"].as_str().unwrap().ends_with("(windows)"));
     assert!(atual["cpu"]["uso"].is_number(), "{atual}");
     assert!(atual["ram"]["total_gb"].is_number(), "{atual}");
+    assert!(atual["ssd"]["ativo"].is_number(), "{atual}");
     assert!(atual["gpus"].is_array(), "{atual}");
     assert!(
         p.json("ia.json")["contas"].as_array().unwrap().is_empty(),

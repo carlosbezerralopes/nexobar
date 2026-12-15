@@ -85,7 +85,7 @@ fn servico(args: &[String]) -> ExitCode {
         };
         ("host-sintetico".to_string(), deps)
     } else {
-        match dependencias_reais() {
+        match dependencias_reais(uma_vez) {
             Ok(r) => r,
             Err(motivo) => {
                 eprintln!("nexobar servico: {motivo}");
@@ -111,10 +111,6 @@ fn servico(args: &[String]) -> ExitCode {
         }
     };
     if uma_vez {
-        #[cfg(windows)]
-        if !sintetico {
-            std::thread::sleep(real::AQUECIMENTO);
-        }
         let passo = motor.passo();
         if passo.atual_gravado {
             return ExitCode::SUCCESS;
@@ -128,13 +124,13 @@ fn servico(args: &[String]) -> ExitCode {
 
 /// Host e dependências reais do Windows.
 #[cfg(windows)]
-fn dependencias_reais() -> Result<(String, Dependencias), &'static str> {
-    let deps = real::dependencias()?;
+fn dependencias_reais(aquecer: bool) -> Result<(String, Dependencias), &'static str> {
+    let deps = real::dependencias(aquecer)?;
     Ok((real::nome_do_host(), deps))
 }
 
 #[cfg(not(windows))]
-fn dependencias_reais() -> Result<(String, Dependencias), &'static str> {
+fn dependencias_reais(_aquecer: bool) -> Result<(String, Dependencias), &'static str> {
     Err("ainda não há sensores reais para esta plataforma; use --sintetico")
 }
 
