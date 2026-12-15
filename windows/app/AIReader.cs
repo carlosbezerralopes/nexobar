@@ -4,6 +4,14 @@ namespace NexoBar.Windows;
 
 internal sealed class AIReader(Preferences preferences) : IDisposable
 {
+    private const string CodexCli = "codex", KiroCli = "kiro-cli", AntigravityCli = "agy";
+    internal static IEnumerable<(string Id, bool Available)> DiscoverClients()
+    {
+        yield return ("codex", OwnedCommand.Locate(CodexCli) is not null);
+        yield return ("kiro", OwnedCommand.Locate(KiroCli) is not null);
+        yield return ("antigravity", OwnedCommand.Locate(AntigravityCli) is not null);
+    }
+
     private readonly OwnedCommand command = new();
     private readonly ClaudeConPty claude = new();
     internal int ActiveClaudeJobs => claude.ActiveJobs;
@@ -33,10 +41,10 @@ internal sealed class AIReader(Preferences preferences) : IDisposable
             return id switch
             {
                 _ when ClaudeSources.IsClaudeId(id) => await ReadClaude(id, cancellation),
-                "codex" => QuotaParsers.Codex(await command.Run("codex", ["app-server"], RpcExchange.Codex, cancellation, preferences.CodexWorkingDirectory), now),
-                "kiro" => await KiroQuery.Read(() => command.Run("kiro-cli", KiroQuery.AcpArguments, RpcExchange.KiroAcp(Version), cancellation),
-                    () => command.Run("kiro-cli", KiroQuery.FallbackArguments, null, cancellation), now),
-                "antigravity" => QuotaParsers.Antigravity(await command.Run("agy", ["--print", "/usage"], null, cancellation), now),
+                "codex" => QuotaParsers.Codex(await command.Run(CodexCli, ["app-server"], RpcExchange.Codex, cancellation, preferences.CodexWorkingDirectory), now),
+                "kiro" => await KiroQuery.Read(() => command.Run(KiroCli, KiroQuery.AcpArguments, RpcExchange.KiroAcp(Version), cancellation),
+                    () => command.Run(KiroCli, KiroQuery.FallbackArguments, null, cancellation), now),
+                "antigravity" => QuotaParsers.Antigravity(await command.Run(AntigravityCli, ["--print", "/usage"], null, cancellation), now),
                 "copilot" => QuotaParsers.Copilot(await command.Run("gh", ["api", "--hostname", "github.com", "copilot_internal/user"], null, cancellation), now),
                 _ => Unavailable(id, now, "Interface de sessão segura não validada no Windows")
             };

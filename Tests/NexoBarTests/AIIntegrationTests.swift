@@ -27,6 +27,27 @@ final class AIIntegrationTests: XCTestCase {
         XCTAssertEqual(reading.windows.map(\.usedPercent),[20,100])
         XCTAssertThrowsError(try AIProviderIntegrations.antigravityCLI("Quota:\n Gemini Models Five Hour Limit Remaining 101% 2026-11-01T00:00:00Z",now:now))
     }
+    func testAntigravityHeaderlessUsageKeepsEachReportedReset() throws {
+        let text = "Gemini Models\tWeekly Limit Remaining\t60%\t2026-12-20T17:00:00Z\n"
+            + "Gemini Models\tFive Hour Limit Remaining\t80%\t2026-12-15T16:13:10Z\n"
+            + "Claude and GPT models\tWeekly Limit Remaining\t90%\n"
+        let reading = try AIProviderIntegrations.read(
+            .antigravity, now: now,
+            locate: { URL(fileURLWithPath: "/fixture/" + $0) },
+            run: { command, binary in
+                XCTAssertEqual(binary.lastPathComponent, "agy")
+                XCTAssertEqual(command.arguments, ["--print", "/usage"])
+                return text
+            },
+            claudeQuery: { _ in throw AIReadError.unavailable }
+        )
+        let iso = ISO8601DateFormatter()
+        XCTAssertEqual(reading.windows.map(\.usedPercent), [40, 20, 10])
+        XCTAssertEqual(reading.windows.map(\.resetsAt), [
+            iso.date(from: "2026-12-20T17:00:00Z"), iso.date(from: "2026-12-15T16:13:10Z"), nil
+        ])
+        XCTAssertThrowsError(try AIProviderIntegrations.antigravityCLI("Please log in\n" + text, now: now))
+    }
     func testCodexSupplementalBucketDoesNotChangeHeadline() throws {
         let text = #"{"id":2,"result":{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":11}},"spark":{"primary":{"usedPercent":88}}}}}"#
         let reading = try AIUsageParser.codex(text, now:now)

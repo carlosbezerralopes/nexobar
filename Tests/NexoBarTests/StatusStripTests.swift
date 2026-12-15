@@ -170,6 +170,40 @@ final class StatusStripTests: XCTestCase {
         }
     }
 
+    func testAntigravityBarUsesReportedWindowsAndResetPreference() async throws {
+        try await MainActor.run {
+            _ = NSApplication.shared
+            let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-15T14:00:00Z"))
+            let panel = """
+            Quota:
+            Gemini Models Five Hour Limit Remaining 80% 2026-12-15T16:13:10Z
+            Gemini Models Weekly Limit Remaining 60% 2026-12-18T18:00:00Z
+            """
+            let reading = try AIProviderIntegrations.antigravityCLI(panel, now: now)
+            let strip = StatusStrip(frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+            let item = IndicatorConfiguration(id: .antigravity, enabled: true, label: "Antigravity", showLabel: false)
+            var appearance = BarAppearance()
+            let compact = strip.update(items: [item], readings: [.antigravity: reading], appearance: appearance, now: now)
+            let detailed = strip.update(items: [item], readings: [.antigravity: reading], appearance: appearance, now: now, detailedTime: true)
+            let accessible = strip.subviews.first?.accessibilityValue() as? String ?? ""
+            XCTAssertTrue(accessible.contains("20% · renova em 2h13m"))
+            XCTAssertTrue(accessible.contains("40% · renova em 3d4h"))
+            let stacked = strip.update(items: [item], readings: [.antigravity: reading], appearance: appearance, layout: .stacked, now: now)
+            XCTAssertGreaterThan(compact, stacked)
+
+            var threeWindows = reading
+            threeWindows.windows.append(.init(name: "Claude and GPT models Weekly Limit", usedPercent: 10, resetsAt: nil))
+            let threeInline = strip.update(items: [item], readings: [.antigravity: threeWindows], appearance: appearance, now: now)
+            let threeStacked = strip.update(items: [item], readings: [.antigravity: threeWindows], appearance: appearance, layout: .stacked, now: now)
+            XCTAssertEqual(threeInline, threeStacked)
+
+            appearance.showQuotaReset = false
+            let hidden = strip.update(items: [item], readings: [.antigravity: reading], appearance: appearance, now: now)
+            XCTAssertGreaterThan(compact, hidden)
+            XCTAssertGreaterThan(detailed, compact)
+        }
+    }
+
     func testWidthBudgetKeepsAnOrderedPrefixAndStableOverflowAnchor() async {
         await MainActor.run {
             _ = NSApplication.shared

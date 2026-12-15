@@ -126,6 +126,29 @@ final class ClaudeUsageParserTests: XCTestCase {
         XCTAssertEqual(reading.windows[0].resetsAt, date("2026-10-23T16:30:00Z"))
     }
 
+    func testClaudeResetUsesRecognizedTimezoneAliases() throws {
+        let screen = """
+        Current session
+        40% used
+        Resets 1pm (Etc/GMT+3)
+        Current week (all models)
+        42% used
+        Resets Dec 17, 2am (Brazil/East) · day 5 of 7
+        Current week (Fable)
+        0% used
+        Resets Dec 18, 3am (America/Sao_Paulo)
+        """
+        let sampledAt = date("2026-12-14T14:00:00Z")
+        let expected = [date("2026-12-14T16:00:00Z"), date("2026-12-17T05:00:00Z"), date("2026-12-18T06:00:00Z")]
+        let canonical = screen.replacingOccurrences(of: "Etc/GMT+3", with: "America/Sao_Paulo")
+            .replacingOccurrences(of: "Brazil/East", with: "America/Sao_Paulo")
+        XCTAssertEqual(try ClaudeUsageParser.parse(canonical, now: sampledAt).windows.map(\.resetsAt), expected)
+
+        let reading = try ClaudeUsageParser.parse(screen, now: sampledAt)
+        XCTAssertEqual(reading.windows.map(\.id), ["session", "weekly_all", "weekly_model_fable"])
+        XCTAssertEqual(reading.windows.map(\.resetsAt), expected)
+    }
+
     func testANSIFrameRedrawReplacesOldValuesAndRefreshing() throws {
         var screen = ClaudeTerminalScreen()
         let old = panel.replacingOccurrences(of: "40%", with: "39%")
