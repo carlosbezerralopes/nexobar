@@ -15,8 +15,8 @@
   -ModulosDirectory precisa de IntelMSR.bin, AMDFamily17.bin e COPYING (o texto LGPL-2.1 do repositório
   namazso/PawnIO.Modules). windows/scripts/extrair-modulos-pawnio.ps1 extrai os dois .bin de uma DLL do LHM.
 
-  Nada é instalado, elevado nem publicado. O teste de fumaça roda `--once` sem elevação: a amostra sai em JSON,
-  a CPU fica indisponível (o driver exige administrador) e a saída é 3.
+  Nada é instalado, elevado nem publicado. O teste de fumaça roda `--once` numa cópia do exe sem os módulos: o driver
+  nunca é aberto, a amostra sai em JSON, a CPU fica indisponível e a saída é 3.
 
   Uso:
     pwsh -NoProfile -File windows/scripts/build-sensores-cpu.ps1 -OutputDirectory <pasta> -ModulosDirectory <pasta> -CertificateThumbprint <sha1>
@@ -88,9 +88,11 @@ foreach ($name in $pins.Keys) { Copy-Item -LiteralPath (Join-Path $ModulosDirect
 Copy-Item -LiteralPath $copying -Destination (Join-Path $OutputDirectory 'licenses/PawnIO.Modules-COPYING.txt')
 $readme = @(
     'Modulos PawnIO (IntelMSR.bin, AMDFamily17.bin) - redistribuidos sem alteracao pelo instalador do NexoBar.'
-    'Licenca: LGPL-2.1 (PawnIO.Modules-COPYING.txt). Autor: namazso. Codigo-fonte: https://github.com/namazso/PawnIO.Modules'
+    'Licenca: LGPL-2.1 (PawnIO.Modules-COPYING.txt). Autor: namazso.'
+    'Codigo-fonte correspondente: https://github.com/namazso/PawnIO.Modules/tree/0.2.2 (release 0.2.2).'
     'Origem destes arquivos: recursos LibreHardwareMonitor.Resources.PawnIo.*.bin do LibreHardwareMonitorLib 0.9.6'
-    '(https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/3d331e3370efb858411f19511373eff65a218701).'
+    '(https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/3d331e3370efb858411f19511373eff65a218701),'
+    'que os trouxe da release 0.2.2 do PawnIO.Modules (commit 4b3ed8bb4623, PR 2174 do LibreHardwareMonitor).'
 ) + @($pins.Keys | ForEach-Object { "SHA256 de ${_}: $($pins[$_])" }) + @(
     'O servico NexoBar Sensores confere o SHA256 antes de carregar o modulo e fala com o driver PawnIO so pelo IOCTL do dispositivo.'
     'Para usar outra versao dos modulos, troque o hash em crates/nexobar-sensores-cpu/src/modulos.rs e recompile (codigo MIT, publico).'
@@ -103,13 +105,19 @@ foreach ($forbidden in 'VCRUNTIME140', 'MSVCP140', 'api-ms-win-crt', 'WS2_32', '
     if ($text.IndexOf($forbidden + '.dll', [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "NexoBar.Sensors.exe importa ${forbidden}.dll." }
 }
 
-# Fumaça: --once sem elevação devolve uma amostra JSON válida e sai com 0 (CPU lida) ou 3 (CPU indisponível).
-$smokeOut = Join-Path $ArtifactsDirectory 'smoke-once.json'
-$process = Start-Process -FilePath $exe -ArgumentList '--once' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $smokeOut
-if ($process.ExitCode -notin 0, 3) { throw "NexoBar.Sensors.exe --once saiu com $($process.ExitCode)." }
-$sample = Get-Content -LiteralPath $smokeOut -Raw | ConvertFrom-Json
-if ($sample.SchemaVersion -ne 1 -or $null -eq $sample.Disks) { throw 'Amostra do --once fora do protocolo v1.' }
-Write-Host "Fumaça: --once saiu com $($process.ExitCode); CpuStatus = $($sample.CpuStatus)."
+# Fumaça numa cópia sem os módulos: o --once nunca abre o driver, nem num shell elevado. Sai 3 com a amostra v1.
+$smokeDir = Join-Path $ArtifactsDirectory ('smoke-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force $smokeDir | Out-Null
+try {
+    $smokeExe = Join-Path $smokeDir 'NexoBar.Sensors.exe'
+    Copy-Item -LiteralPath $exe -Destination $smokeExe
+    $smokeOut = Join-Path $smokeDir 'once.json'
+    $process = Start-Process -FilePath $smokeExe -ArgumentList '--once' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $smokeOut
+    $sample = Get-Content -LiteralPath $smokeOut -Raw | ConvertFrom-Json
+    if ($process.ExitCode -ne 3 -or $sample.SchemaVersion -ne 1 -or $null -eq $sample.Disks -or $sample.CpuStatus -ne 'indisponível: módulo PawnIO ausente') { throw "Fumaça do --once falhou: saída $($process.ExitCode), CpuStatus '$($sample.CpuStatus)'." }
+    Write-Host "Fumaça: --once sem módulos saiu com 3; CpuStatus = $($sample.CpuStatus)."
+}
+finally { Remove-Item -LiteralPath $smokeDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 if (!$SkipSigning) {
     if (!$SignToolPath) {
@@ -133,6 +141,6 @@ $header = "Crates de terceiros linkados no servico de sensores Rust (cargo tree,
 Set-Content -LiteralPath (Join-Path $OutputDirectory 'LICENCAS-RUST.txt') -Value ($header + (($licenses | Sort-Object -Unique) -join "`r`n") + "`r`n") -Encoding utf8NoBOM
 
 [ordered]@{
-    directory = $OutputDirectory; signed = (!$SkipSigning); smokeExit = $process.ExitCode
+    directory = $OutputDirectory; signed = (!$SkipSigning)
     files = @(Get-ChildItem -LiteralPath $OutputDirectory -File -Recurse | ForEach-Object { [ordered]@{ name = [IO.Path]::GetRelativePath($OutputDirectory, $_.FullName); bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
 } | ConvertTo-Json -Depth 4

@@ -19,8 +19,8 @@ A variante Rust usa dois componentes do autor namazso, sem alteração:
 
 | Componente | Licença | Como o NexoBar o usa |
 |---|---|---|
-| Driver [PawnIO](https://github.com/namazso/PawnIO) 2.2.0 (`PawnIO_setup.exe`, assinado por namazso.eu) | GPL-2.0-or-later, com exceção | Instalado pelo setup oficial. O serviço abre `\Device\PawnIO` e usa só dois IOCTL do dispositivo: carregar módulo e executar função. Não liga com a `PawnIOLib.dll`. |
-| Módulos [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) `IntelMSR.bin` e `AMDFamily17.bin` | LGPL-2.1 | Arquivos separados em `C:\Program Files\NexoBar\Sensores\`, com o texto da licença em `licenses/PawnIO.Modules-COPYING.txt`. São os recursos `LibreHardwareMonitor.Resources.PawnIo.*` do LibreHardwareMonitorLib 0.9.6 ([revisão](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/3d331e3370efb858411f19511373eff65a218701)). O código-fonte está no repositório PawnIO.Modules. |
+| Driver [PawnIO](https://github.com/namazso/PawnIO/tree/2.2.0) 2.2.0 (`PawnIO_setup.exe`, assinado por namazso.eu) | GPL-2.0-or-later, com exceção | Instalado pelo setup oficial. O serviço abre `\Device\PawnIO` e usa só dois IOCTL do dispositivo: carregar módulo e executar função. Não liga com a `PawnIOLib.dll`. |
+| Módulos [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) `IntelMSR.bin` e `AMDFamily17.bin` | LGPL-2.1 | Arquivos separados em `C:\Program Files\NexoBar\Sensores\`, com o texto da licença em `licenses/PawnIO.Modules-COPYING.txt`. São os recursos `LibreHardwareMonitor.Resources.PawnIo.*` do LibreHardwareMonitorLib 0.9.6 ([revisão](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/3d331e3370efb858411f19511373eff65a218701)), que vêm da release 0.2.2 do PawnIO.Modules (PR 2174 do LHM). Código-fonte correspondente: [PawnIO.Modules, tag 0.2.2](https://github.com/namazso/PawnIO.Modules/tree/0.2.2). |
 
 **Exceção GPL do PawnIO, revisada no README da tag 2.2.0.** O texto diz que ligar o PawnIO a outros módulos forma uma obra combinada coberta pela GPL. A exceção permite combinar o PawnIO com programas livres, com bibliotecas sob a LGPL e com módulos independentes que se comunicam com o PawnIO somente pela interface de IO control do dispositivo. A exceção não inclui programas que se comunicam pela interface Pawn: todo módulo carregado no PawnIO tem de ser compatível com a licença, e o autor recomenda a LGPL-2.1. O enquadramento do NexoBar:
 
@@ -28,7 +28,7 @@ A variante Rust usa dois componentes do autor namazso, sem alteração:
 2. Os dois módulos são código Pawn sob a LGPL-2.1, a licença que a exceção recomenda. O NexoBar os distribui sem alteração e com a licença.
 3. O driver vai no instalador oficial, sem alteração, com `PawnIO-COPYING.txt` e `README-PawnIO.txt` (versão, hash, assinatura e link do código-fonte).
 
-**SHA-256 fixado e a LGPL.** O serviço confere o SHA-256 de cada módulo antes de carregá-lo (`crates/nexobar-sensores-cpu/src/modulos.rs`). O driver também só carrega módulos assinados pelo autor. Para usar outra versão de um módulo, troque o hash nesse arquivo e recompile o serviço: o código é MIT e público, e `windows/scripts/build-sensores-cpu.ps1` refaz o pacote.
+**SHA-256 fixado e a LGPL.** O serviço confere o SHA-256 de cada módulo antes de carregá-lo (`crates/nexobar-sensores-cpu/src/modulos.rs`). O build oficial do driver também confere a assinatura do autor antes de carregar um módulo (`PawnIO/src/vm.cpp`, tag 2.2.0). Para usar outra versão de um módulo, troque o hash nesse arquivo e recompile o serviço: o código é MIT e público, e `windows/scripts/build-sensores-cpu.ps1` refaz o pacote.
 
 ## Registro detalhado Codenotch
 

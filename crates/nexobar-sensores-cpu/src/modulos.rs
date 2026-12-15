@@ -1,9 +1,11 @@
 //! Módulos PawnIO aceitos, com SHA-256 fixado. Código puro.
 //!
 //! Origem: recursos `LibreHardwareMonitor.Resources.PawnIo.IntelMSR.bin` e `.AMDFamily17.bin` do
-//! LibreHardwareMonitorLib 0.9.6 (o mesmo que o serviço .NET distribui hoje), compilados e assinados
-//! pelo autor em [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) (LGPL-2.1). O driver só
-//! carrega módulos assinados; o hash fixado também impede trocar um módulo por outro também assinado.
+//! LibreHardwareMonitorLib 0.9.6 (o mesmo que o serviço .NET distribui hoje). O LHM os trouxe da
+//! release [0.2.2 do PawnIO.Modules](https://github.com/namazso/PawnIO.Modules/tree/0.2.2) (LGPL-2.1;
+//! commit `4b3ed8bb4623` do LHM, PR 2174). O build oficial do driver confere a assinatura do autor
+//! antes de carregar um módulo (`PawnIO/src/vm.cpp`, tag 2.2.0); o hash fixado também impede trocar
+//! um módulo por outro também assinado.
 //! Para usar outra versão, troque o hash aqui e recompile (o código do helper é MIT e público).
 //! O `windows/scripts/extrair-modulos-pawnio.ps1` extrai os dois arquivos de uma DLL do LHM.
 
