@@ -204,10 +204,10 @@ internal sealed class BarWindow : Window, IDisposable
         var reader = ai;
         string lockFolder = telemetry.Folders.FirstOrDefault(Directory.Exists) ?? "";
         // Process/pipe operations start on a worker; CLI activity never blocks the WPF dispatcher. The service's per-client lock is honored: a query it holds is not doubled.
-        var value = await Task.Run(() =>
+        var value = await Task.Run(async () =>
         {
             using var gate = QueryLock.Acquire(lockFolder.Length == 0 ? null : lockFolder, ClaudeSources.IsClaudeId(id) ? "claude" : id, TimeSpan.Zero);
-            return gate is null ? AIReader.Unavailable(id, DateTimeOffset.UtcNow, "Outra consulta desta conta está em andamento") : reader.Read(id, token);
+            return gate is null ? AIReader.Unavailable(id, DateTimeOffset.UtcNow, "Outra consulta desta conta está em andamento") : await reader.Read(id, token);
         }, token).ContinueWith(t =>
             t.Status == TaskStatus.RanToCompletion ? t.Result : AIReader.Unavailable(id, DateTimeOffset.UtcNow, "Consulta cancelada"), TaskScheduler.Default);
         // A service took over while the query ran: its result is not shown, so the file stays the only source.
