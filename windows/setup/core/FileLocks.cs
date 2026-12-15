@@ -35,7 +35,7 @@ public static class FileLocks
         {
             string path = process.MainModule?.FileName ?? "", name = Path.GetFileName(path), folder = Path.GetFileName(Path.GetDirectoryName(path) ?? "") ?? "";
             if (process.Id == Environment.ProcessId || name.StartsWith("NexoBar-Setup", StringComparison.OrdinalIgnoreCase)) return false;
-            return name.Equals("NexoBar.exe", StringComparison.OrdinalIgnoreCase) || name.Equals("NexoBar.Widget.exe", StringComparison.OrdinalIgnoreCase) ||
+            return name.Equals("NexoBar.exe", StringComparison.OrdinalIgnoreCase) || name.Equals("NexoBar.Widget.exe", StringComparison.OrdinalIgnoreCase) || name.Equals("nexobar-servico.exe", StringComparison.OrdinalIgnoreCase) ||
                 folder.StartsWith(WidBarFolder, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }

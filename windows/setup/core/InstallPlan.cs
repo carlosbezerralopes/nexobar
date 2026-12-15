@@ -1,6 +1,7 @@
 namespace NexoBar.Setup.Core;
 
-public sealed record InstallOptions(bool? BarEnabled = null, bool? TrayEnabled = null, bool? WidgetEnabled = null, bool? AutoStart = null);
+// Service: true creates or updates the "NexoBar Serviço" task; false only updates one that already exists; null leaves it alone.
+public sealed record InstallOptions(bool? BarEnabled = null, bool? TrayEnabled = null, bool? WidgetEnabled = null, bool? AutoStart = null, bool? Service = null);
 public enum InstallKind { New, Upgrade, Reuse, Repair, RefuseDowngrade, UnknownCollision, Replace }
 public sealed record InstallState(string Product, string Version, string Executable, string ManifestHash);
 public sealed record InstallPlan(InstallKind Kind, string Target, string Message)
@@ -35,6 +36,7 @@ public interface IInstallServices
     void WriteProtocol(string executable);
     void RemoveProtocol();
     Task<ComponentResult> EnsureWidgetAsync(string package, CancellationToken cancellationToken, IProgress<string>? progress);
+    IServiceController? Service => null;
 }
 public sealed record InstallEnvironment(string Root, string Preferences, string StartMenuShortcut, string StartupShortcut, IInstallServices Services)
 {
