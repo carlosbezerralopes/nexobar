@@ -1,5 +1,7 @@
 //! Integração mínima com o Gerenciador de Controle de Serviços: `NexoBarSensors`, processo
 //! próprio, aceita parar e desligar. A leitura roda a cada 2 s; o pipe serve a última amostra.
+//! Se a thread de leitura morre, o serviço para com erro: servir uma amostra congelada faria os
+//! clientes a recusarem por idade, sem motivo visível.
 
 use super::canal::{PRAZO_ESCRITA_MS, servir};
 use super::leitor::Leitor;
@@ -8,7 +10,9 @@ use crate::amostra::{NOME_CANAL, NOME_SERVICO, serializar};
 use crate::registradores::STATUS_AGUARDANDO;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock};
-use windows_sys::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, NO_ERROR};
+use windows_sys::Win32::Foundation::{
+    ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_SPECIFIC_ERROR, NO_ERROR,
+};
 use windows_sys::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
     SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING,
@@ -19,6 +23,10 @@ use windows_sys::Win32::System::Services::{
 
 /// Intervalo entre leituras, como o serviço .NET.
 const INTERVALO_MS: u32 = 2_000;
+/// Código específico do serviço quando a thread de leitura termina sem pedido de parada.
+const ERRO_LEITURA: u32 = 1;
+/// Código específico do serviço quando o evento de parada não existe.
+const ERRO_SEM_EVENTO: u32 = 2;
 
 static PARAR: OnceLock<Evento> = OnceLock::new();
 static ESTADO: OnceLock<usize> = OnceLock::new();
@@ -26,7 +34,9 @@ static ESTADO: OnceLock<usize> = OnceLock::new();
 /// Entrega o processo ao Gerenciador de Controle de Serviços. Volta quando o serviço para.
 /// Fora do SCM (console), falha com `ERROR_FAILED_SERVICE_CONTROLLER_CONNECT` (1063).
 pub fn rodar() -> std::io::Result<()> {
-    PARAR.get_or_init(|| Evento::novo().expect("evento de parada"));
+    if PARAR.get().is_none() {
+        let _ = PARAR.set(Evento::novo()?);
+    }
     let mut nome = largo(NOME_SERVICO);
     let tabela = [
         SERVICE_TABLE_ENTRYW {
@@ -43,6 +53,11 @@ pub fn rodar() -> std::io::Result<()> {
 }
 
 fn informar(estado: SERVICE_STATUS_CURRENT_STATE, ponto: u32) {
+    informar_com(estado, ponto, 0);
+}
+
+/// Informa o estado; `especifico` diferente de 0 sai como `ERROR_SERVICE_SPECIFIC_ERROR`.
+fn informar_com(estado: SERVICE_STATUS_CURRENT_STATE, ponto: u32, especifico: u32) {
     let Some(&h) = ESTADO.get() else { return };
     let aceita = if estado == SERVICE_RUNNING {
         SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
@@ -53,8 +68,12 @@ fn informar(estado: SERVICE_STATUS_CURRENT_STATE, ponto: u32) {
         dwServiceType: SERVICE_WIN32_OWN_PROCESS,
         dwCurrentState: estado,
         dwControlsAccepted: aceita,
-        dwWin32ExitCode: NO_ERROR,
-        dwServiceSpecificExitCode: 0,
+        dwWin32ExitCode: if especifico == 0 {
+            NO_ERROR
+        } else {
+            ERROR_SERVICE_SPECIFIC_ERROR
+        },
+        dwServiceSpecificExitCode: especifico,
         dwCheckPoint: ponto,
         dwWaitHint: if estado == SERVICE_RUNNING || estado == SERVICE_STOPPED {
             0
@@ -95,7 +114,10 @@ unsafe extern "system" fn principal(_argc: u32, _argv: *mut windows_sys::core::P
     }
     let _ = ESTADO.set(h as usize);
     informar(SERVICE_START_PENDING, 1);
-    let Some(parar) = PARAR.get() else { return };
+    let Some(parar) = PARAR.get() else {
+        informar_com(SERVICE_STOPPED, 0, ERRO_SEM_EVENTO);
+        return;
+    };
     let ultima = Arc::new(Mutex::new(serializar(
         super::agora_ms(),
         None,
@@ -104,6 +126,8 @@ unsafe extern "system" fn principal(_argc: u32, _argv: *mut windows_sys::core::P
     )));
     let escrita = ultima.clone();
     let leitura = std::thread::spawn(move || {
+        // Criado antes de tudo: num pânico da leitura, o `drop` para o pipe também.
+        let _vigia = Vigia(parar);
         let mut leitor = Leitor::novo();
         loop {
             let amostra = leitor.amostra();
@@ -122,6 +146,21 @@ unsafe extern "system" fn principal(_argc: u32, _argv: *mut windows_sys::core::P
         parar,
         PRAZO_ESCRITA_MS,
     );
-    let _ = leitura.join();
-    informar(SERVICE_STOPPED, 0);
+    let especifico = if leitura.join().is_ok() {
+        0
+    } else {
+        ERRO_LEITURA
+    };
+    informar_com(SERVICE_STOPPED, 0, especifico);
+}
+
+/// Sinaliza a parada quando a thread de leitura termina em pânico.
+struct Vigia(&'static Evento);
+
+impl Drop for Vigia {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.sinalizar();
+        }
+    }
 }

@@ -99,25 +99,9 @@ $readme = @(
 )
 Set-Content -LiteralPath (Join-Path $OutputDirectory 'licenses/README-PawnIO-Modules.txt') -Value $readme -Encoding utf8NoBOM
 
-# CRT estática e nenhuma biblioteca de rede na tabela de importação.
-$text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($exe))
-foreach ($forbidden in 'VCRUNTIME140', 'MSVCP140', 'api-ms-win-crt', 'WS2_32', 'WINHTTP', 'WININET', 'MSWSOCK', 'DNSAPI', 'IPHLPAPI', 'URLMON') {
-    if ($text.IndexOf($forbidden + '.dll', [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "NexoBar.Sensors.exe importa ${forbidden}.dll." }
-}
-
-# Fumaça numa cópia sem os módulos: o --once nunca abre o driver, nem num shell elevado. Sai 3 com a amostra v1.
-$smokeDir = Join-Path $ArtifactsDirectory ('smoke-' + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force $smokeDir | Out-Null
-try {
-    $smokeExe = Join-Path $smokeDir 'NexoBar.Sensors.exe'
-    Copy-Item -LiteralPath $exe -Destination $smokeExe
-    $smokeOut = Join-Path $smokeDir 'once.json'
-    $process = Start-Process -FilePath $smokeExe -ArgumentList '--once' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $smokeOut
-    $sample = Get-Content -LiteralPath $smokeOut -Raw | ConvertFrom-Json
-    if ($process.ExitCode -ne 3 -or $sample.SchemaVersion -ne 1 -or $null -eq $sample.Disks -or $sample.CpuStatus -ne 'indisponível: módulo PawnIO ausente') { throw "Fumaça do --once falhou: saída $($process.ExitCode), CpuStatus '$($sample.CpuStatus)'." }
-    Write-Host "Fumaça: --once sem módulos saiu com 3; CpuStatus = $($sample.CpuStatus)."
-}
-finally { Remove-Item -LiteralPath $smokeDir -Recurse -Force -ErrorAction SilentlyContinue }
+# CRT estática, nenhuma DLL de rede e fumaça do --once sem os módulos (porta comum com windows/setup/build.ps1).
+. (Join-Path $PSScriptRoot 'portao-sensores-rust.ps1')
+Assert-NexoBarSensoresRust -Exe $exe -WorkDirectory $ArtifactsDirectory
 
 if (!$SkipSigning) {
     if (!$SignToolPath) {

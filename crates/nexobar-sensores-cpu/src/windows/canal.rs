@@ -97,9 +97,17 @@ impl Instancia {
         self.0.0
     }
 
-    /// Espera um cliente e entrega `corpo`. `false` se `parar` sinalizou antes do cliente.
-    /// Cliente que não lê dentro de `prazo_ms` é desconectado.
-    pub fn atender(self, corpo: &[u8], parar: &Evento, prazo_ms: u32) -> std::io::Result<bool> {
+    /// Espera um cliente e entrega `amostra()` e uma quebra de linha. `false` se `parar`
+    /// sinalizou antes do cliente. Cliente que não lê dentro de `prazo_ms` é desconectado.
+    ///
+    /// A amostra é montada depois da conexão: a instância pode esperar o cliente por tempo
+    /// indeterminado, e os leitores recusam amostra com mais de 15 s.
+    pub fn atender(
+        self,
+        amostra: &dyn Fn() -> String,
+        parar: &Evento,
+        prazo_ms: u32,
+    ) -> std::io::Result<bool> {
         let evento = Evento::novo()?;
         let mut ov = Box::new(sobreposto(&evento));
         // SAFETY: `ov` vive até a operação terminar (esperada ou cancelada abaixo).
@@ -125,6 +133,8 @@ impl Instancia {
                 _ => return Ok(true),
             }
         }
+        let mut corpo = amostra().into_bytes();
+        corpo.push(b'\n');
         let tamanho = u32::try_from(corpo.len()).unwrap_or(u32::MAX);
         let evento_escrita = Evento::novo()?;
         let mut ow = Box::new(sobreposto(&evento_escrita));
@@ -178,9 +188,7 @@ pub fn servir(nome: &str, amostra: &dyn Fn() -> String, parar: &Evento, prazo_ms
                 continue;
             }
         };
-        let mut corpo = amostra().into_bytes();
-        corpo.push(b'\n');
-        match instancia.atender(&corpo, parar, prazo_ms) {
+        match instancia.atender(amostra, parar, prazo_ms) {
             Ok(false) => return,
             Ok(true) => {}
             Err(_) => {
@@ -400,6 +408,61 @@ mod testes {
             assert_eq!(a.temperatura_cpu, Some(48.0));
             assert_eq!(a.discos[0].temperatura, Some(36.0));
         }
+        parar.sinalizar();
+        t.join().expect("servidor");
+    }
+
+    #[test]
+    fn amostra_e_montada_depois_da_conexao() {
+        use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+        let nome = nome_unico("conexao");
+        let parar = Arc::new(Evento::novo().expect("evento"));
+        let chamadas = Arc::new(AtomicU32::new(0));
+        let montada_em = Arc::new(AtomicI64::new(0));
+        let (n2, p2, c2, m2) = (
+            nome.clone(),
+            parar.clone(),
+            chamadas.clone(),
+            montada_em.clone(),
+        );
+        let t = std::thread::spawn(move || {
+            servir(
+                &n2,
+                &move || {
+                    c2.fetch_add(1, Ordering::SeqCst);
+                    let agora = super::super::agora_ms();
+                    m2.store(agora, Ordering::SeqCst);
+                    crate::amostra::serializar(agora, Some(48.0), &[], None)
+                },
+                &p2,
+                PRAZO_ESCRITA_MS,
+            )
+        });
+        // Instância ociosa: nenhuma amostra antes do cliente.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(
+            chamadas.load(Ordering::SeqCst),
+            0,
+            "amostra antes do cliente"
+        );
+        let antes = super::super::agora_ms();
+        let mut c = Err(0);
+        for _ in 0..200 {
+            c = cliente(&nome, GENERIC_READ);
+            if c.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let bytes = ler_tudo(&c.expect("cliente"));
+        assert_eq!(chamadas.load(Ordering::SeqCst), 1);
+        assert!(
+            montada_em.load(Ordering::SeqCst) >= antes,
+            "amostra montada depois da conexão"
+        );
+        let a = nexobar_sensores::protocolo::interpretar(&bytes, super::super::agora_ms())
+            .expect("amostra aceita pelo núcleo");
+        assert_eq!(a.temperatura_cpu, Some(48.0));
         parar.sinalizar();
         t.join().expect("servidor");
     }

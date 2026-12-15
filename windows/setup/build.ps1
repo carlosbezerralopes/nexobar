@@ -133,10 +133,14 @@ if ($SensoresRustDirectory) {
     if ($pins.Count -ne 2) { throw 'modulos.rs deveria fixar exatamente dois módulos.' }
     $rustExe = Join-Path $SensoresRustDirectory 'NexoBar.Sensors.exe'
     if (!(Test-Path -LiteralPath $rustExe)) { throw 'NexoBar.Sensors.exe ausente de -SensoresRustDirectory.' }
+    # Mesma porta do núcleo: assinatura válida (exe alterado depois de assinado dá HashMismatch), CN=NexoBar, carimbo
+    # de tempo e o mesmo certificado do companion; depois a porta comum com build-sensores-cpu.ps1 (CRT, rede, fumaça).
     $rustSignature = Get-AuthenticodeSignature -LiteralPath $rustExe
-    if (!$rustSignature.SignerCertificate -or [Convert]::ToHexString($rustSignature.SignerCertificate.RawData) -ne [Convert]::ToHexString($signature.SignerCertificate.RawData)) { throw 'NexoBar.Sensors.exe (Rust) sem a assinatura do mesmo certificado do companion.' }
-    $rustText = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($rustExe))
-    foreach ($forbidden in 'VCRUNTIME140', 'MSVCP140', 'api-ms-win-crt', 'WS2_32.dll', 'WINHTTP.dll', 'WININET.dll') { if ($rustText.IndexOf($forbidden, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "NexoBar.Sensors.exe (Rust) contém ${forbidden}: CRT não estática ou rede." } }
+    if (!$rustSignature.SignerCertificate -or $rustSignature.Status -notin 'Valid', 'UnknownError') { throw "NexoBar.Sensors.exe (Rust) sem assinatura utilizável: $($rustSignature.Status)." }
+    if ($rustSignature.SignerCertificate.Subject -ne 'CN=NexoBar' -or !$rustSignature.TimeStamperCertificate) { throw 'NexoBar.Sensors.exe (Rust) não está assinado por CN=NexoBar com carimbo de tempo.' }
+    if ([Convert]::ToHexString($rustSignature.SignerCertificate.RawData) -ne [Convert]::ToHexString($signature.SignerCertificate.RawData)) { throw 'NexoBar.Sensors.exe (Rust) assinado por outro certificado que o do companion.' }
+    . (Join-Path $PSScriptRoot '../scripts/portao-sensores-rust.ps1')
+    Assert-NexoBarSensoresRust -Exe $rustExe -WorkDirectory $context
     Copy-Item -LiteralPath $rustExe -Destination (Join-Path $stage 'sensors/NexoBar.Sensors.exe')
     foreach ($name in $pins.Keys) {
         $module = Join-Path $SensoresRustDirectory $name

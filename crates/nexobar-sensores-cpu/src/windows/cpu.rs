@@ -9,8 +9,9 @@ use crate::registradores::{
 use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetActiveProcessorCount, GetActiveProcessorGroupCount, GetCurrentThread,
-    ReleaseMutex, SetThreadGroupAffinity, WaitForSingleObject,
+    CreateMutexExW, GetActiveProcessorCount, GetActiveProcessorGroupCount, GetCurrentThread,
+    MUTEX_MODIFY_STATE, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE, SetThreadGroupAffinity,
+    WaitForSingleObject,
 };
 
 /// Mutex global que o LHM, o HWiNFO e outros usam para o acesso ao espaço de configuração PCI;
@@ -113,8 +114,17 @@ fn em_cada_processador<T>(mut f: impl FnMut() -> Option<T>) -> Vec<Option<T>> {
 /// Roda `f` com o mutex `Global\Access_PCI`. `None` se o mutex não veio a tempo.
 fn com_mutex_pci<T>(f: impl FnOnce() -> T) -> Option<T> {
     let nome = largo(MUTEX_PCI);
+    // Pede só esperar e liberar: o mutex criado por um serviço SYSTEM dá aos Administradores
+    // só leitura e execução, e `CreateMutexW` (MUTEX_ALL_ACCESS) receberia acesso negado.
     // SAFETY: nome terminado em NUL; sem atributos. Abre o existente ou cria.
-    let mutex = Alca::valida(unsafe { CreateMutexW(std::ptr::null(), 0, nome.as_ptr()) })?;
+    let mutex = Alca::valida(unsafe {
+        CreateMutexExW(
+            std::ptr::null(),
+            nome.as_ptr(),
+            0,
+            SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE,
+        )
+    })?;
     // SAFETY: handle de mutex válido.
     let espera = unsafe { WaitForSingleObject(mutex.0, ESPERA_MUTEX_MS) };
     if espera != WAIT_OBJECT_0 && espera != WAIT_ABANDONED {
