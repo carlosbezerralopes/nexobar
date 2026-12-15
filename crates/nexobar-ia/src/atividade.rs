@@ -1,0 +1,508 @@
+//! Atividade das sessões locais (R2e): Claude, Kiro, Codex e Antigravity. Porta do
+//! `AIActivity.swift` para os três sistemas.
+//!
+//! Cada leitor olha só arquivos pequenos de sessão que o cliente já grava, com teto de tamanho
+//! e de quantidade, e devolve um [`Resumo`]. Nada é copiado: o resultado leva o estado e a hora
+//! do evento, nunca texto de prompt, nome de pasta ou de arquivo. Não abre processo (a lista de
+//! processos entra pronta) e não pega a trava de consulta. `Ocioso` e "não sei" viram campo
+//! ausente no contrato (`atividade`: só `ativo` ou `aguardando`).
+//!
+//! Fora do porte: o SQLite do Codex (`state_5.sqlite`; a leitura cai nas pastas por data) e o
+//! passo pendente de permissão do Antigravity (`conversations/*.db`). O Claude e o Kiro não
+//! precisam de nenhum dos dois.
+
+use crate::sessoes::Proc;
+use crate::tempo::iso_instante;
+use nexobar_motor::{Atividade, EstadoAtividade};
+use serde_json::Value;
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// `fonte` do contrato para tudo que sai daqui.
+pub const FONTE: &str = "sessao-local";
+
+const TETO_SESSAO_CLAUDE: u64 = 64 * 1024;
+const TETO_SESSAO_KIRO: u64 = 128 * 1024;
+const CAUDA_PADRAO: u64 = 1024 * 1024;
+const CAUDA_EVENTOS: u64 = 64 * 1024;
+/// Marca da pasta da coleta de contas: sessão aberta nela é do próprio serviço.
+const PASTA_DA_COLETA: &str = ".ia-contas";
+
+/// O que a sessão faz agora.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Situacao {
+    /// Espera o usuário.
+    Aguardando,
+    /// Trabalha.
+    Ativo,
+    /// Terminou o último turno.
+    Ocioso,
+}
+
+impl Situacao {
+    fn ordem(self) -> u8 {
+        match self {
+            Situacao::Aguardando => 0,
+            Situacao::Ativo => 1,
+            Situacao::Ocioso => 2,
+        }
+    }
+}
+
+/// Estado e hora do evento (epoch) que o confirma.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resumo {
+    /// Estado.
+    pub situacao: Situacao,
+    /// Epoch do evento.
+    pub ts: i64,
+}
+
+impl Resumo {
+    /// Como o contrato registra: `Ocioso` não vira campo.
+    pub fn para_contrato(self) -> Option<Atividade> {
+        let estado = match self.situacao {
+            Situacao::Aguardando => EstadoAtividade::Aguardando,
+            Situacao::Ativo => EstadoAtividade::Ativo,
+            Situacao::Ocioso => return None,
+        };
+        (self.ts > 0).then(|| Atividade {
+            estado,
+            ts: self.ts,
+            fonte: FONTE.to_string(),
+        })
+    }
+}
+
+/// O mais urgente entre vários: espera, depois trabalho, depois ocioso; empate pelo mais novo.
+pub fn agregar(valores: impl IntoIterator<Item = Resumo>) -> Option<Resumo> {
+    valores
+        .into_iter()
+        .min_by_key(|r| (r.situacao.ordem(), std::cmp::Reverse(r.ts)))
+}
+
+// ---- arquivos ----
+
+fn mtime(p: &Path) -> i64 {
+    fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Arquivo regular até `teto` bytes; maior que isso, nada.
+fn ler_limitado(p: &Path, teto: u64) -> Option<Vec<u8>> {
+    let f = fs::File::open(p).ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut dados = Vec::new();
+    f.take(teto + 1).read_to_end(&mut dados).ok()?;
+    (dados.len() as u64 <= teto).then_some(dados)
+}
+
+/// Os últimos `teto` bytes, sem a primeira linha quando o corte caiu no meio dela.
+fn cauda(p: &Path, teto: u64) -> Option<Vec<u8>> {
+    let mut f = fs::File::open(p).ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let tam = f.metadata().ok()?.len();
+    let inicio = tam.saturating_sub(teto);
+    f.seek(SeekFrom::Start(inicio)).ok()?;
+    let mut dados = Vec::new();
+    f.take(teto).read_to_end(&mut dados).ok()?;
+    if inicio > 0 {
+        let corte = dados
+            .iter()
+            .position(|c| *c == b'\n')
+            .map_or(dados.len(), |i| i + 1);
+        dados.drain(..corte);
+    }
+    Some(dados)
+}
+
+fn linhas_de_tras(dados: &[u8]) -> impl Iterator<Item = &[u8]> {
+    dados.split(|c| *c == b'\n').rev().filter(|l| !l.is_empty())
+}
+
+fn entradas(pasta: &Path) -> Vec<PathBuf> {
+    fs::read_dir(pasta)
+        .map(|r| r.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default()
+}
+
+fn mais_novos(mut v: Vec<PathBuf>, n: usize) -> Vec<PathBuf> {
+    v.sort_by_key(|p| std::cmp::Reverse(mtime(p)));
+    v.truncate(n);
+    v
+}
+
+/// `p` existe e fica dentro de `raiz` depois de resolver ligações.
+fn dentro_de(p: &Path, raiz: &Path) -> bool {
+    match (fs::canonicalize(p), fs::canonicalize(raiz)) {
+        (Ok(a), Ok(b)) => a.starts_with(b),
+        _ => false,
+    }
+}
+
+/// Epoch em segundos de um número (segundos ou milissegundos) ou de uma data ISO 8601.
+pub(crate) fn data_de(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) => {
+            let x = n.as_f64()?;
+            x.is_finite().then(|| {
+                if x > 10_000_000_000.0 {
+                    (x / 1000.0).floor() as i64
+                } else {
+                    x.floor() as i64
+                }
+            })
+        }
+        Value::String(s) => iso_instante(s),
+        _ => None,
+    }
+}
+
+// ---- Claude ----
+
+/// Sessões do Claude de uma pasta de conta (`<pasta>/sessions/*.json`). Uma sessão conta quando
+/// o pid está vivo na lista e é o mesmo processo que a gravou (hora de início a menos de 3 s
+/// quando o sistema a informa; sem ela, o executável precisa ser `claude` ou `node`). O
+/// `cwd` da coleta de contas fica de fora.
+pub fn ler_claude(pasta_conta: &Path, procs: &[Proc], agora: i64) -> Option<Resumo> {
+    let arquivos: Vec<PathBuf> = entradas(&pasta_conta.join("sessions"))
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    let dominio = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        outro => outro,
+    };
+    let mut lidos = Vec::new();
+    for arquivo in mais_novos(arquivos, 100) {
+        let Some(bytes) = ler_limitado(&arquivo, TETO_SESSAO_CLAUDE) else {
+            continue;
+        };
+        let Ok(Value::Object(o)) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(pid) = o.get("pid").and_then(Value::as_f64) else {
+            continue;
+        };
+        if !(1.0..=f64::from(i32::MAX)).contains(&pid) || pid.fract() != 0.0 {
+            continue;
+        }
+        let Some(proc_) = procs.iter().find(|p| f64::from(p.pid) == pid) else {
+            continue;
+        };
+        let Some(cwd) = o.get("cwd").and_then(Value::as_str) else {
+            continue;
+        };
+        if cwd.contains(PASTA_DA_COLETA) || proc_.coleta {
+            continue;
+        }
+        let bruto = o
+            .get("tempo")
+            .and_then(Value::as_str)
+            .or_else(|| o.get("status").and_then(Value::as_str))
+            .unwrap_or("");
+        let situacao = match bruto {
+            "blocked" | "waiting" => Situacao::Aguardando,
+            "active" | "busy" => Situacao::Ativo,
+            "idle" => Situacao::Ocioso,
+            _ => continue,
+        };
+        if o.get("pidDomain")
+            .and_then(Value::as_str)
+            .is_some_and(|d| d != dominio)
+        {
+            continue;
+        }
+        let Some(iniciou) = o.get("startedAt").and_then(Value::as_f64) else {
+            continue;
+        };
+        match proc_.inicio {
+            Some(inicio) => {
+                if (iniciou / 1000.0 - inicio as f64).abs() >= 3.0 {
+                    continue;
+                }
+            }
+            None => {
+                if !matches!(proc_.nome().as_str(), "claude" | "node") {
+                    continue;
+                }
+            }
+        }
+        let ts = o
+            .get("statusUpdatedAt")
+            .or_else(|| o.get("updatedAt"))
+            .and_then(data_de)
+            .unwrap_or_else(|| mtime(&arquivo));
+        if ts > agora + 1 {
+            continue;
+        }
+        lidos.push(Resumo { situacao, ts });
+    }
+    agregar(lidos)
+}
+
+// ---- Kiro ----
+
+/// Sessões do Kiro (`<home>/.kiro/sessions/<projeto>/<sessão>/session.json`): a mais nova com
+/// estado explícito e atualizada há menos de 2 minutos. Sem confirmação do processo.
+pub fn ler_kiro(home: &Path, agora: i64) -> Option<Resumo> {
+    let raiz = home.join(".kiro").join("sessions");
+    let mut candidatos = Vec::new();
+    for projeto in entradas(&raiz).into_iter().take(100) {
+        candidatos.extend(
+            entradas(&projeto)
+                .into_iter()
+                .take(200)
+                .map(|s| s.join("session.json")),
+        );
+    }
+    for arquivo in mais_novos(candidatos, 20) {
+        let Some(bytes) = ler_limitado(&arquivo, TETO_SESSAO_KIRO) else {
+            continue;
+        };
+        let Ok(Value::Object(o)) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if o.get("_meta")
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.contains_key("sincronizarConversas"))
+        {
+            continue;
+        }
+        let situacao = match o.get("status").and_then(Value::as_str) {
+            Some("idle") => Situacao::Ocioso,
+            Some("waiting_on_user") => Situacao::Aguardando,
+            Some("working" | "running") => Situacao::Ativo,
+            _ => continue,
+        };
+        let ts = o
+            .get("lastModifiedAt")
+            .and_then(data_de)
+            .unwrap_or_else(|| mtime(&arquivo));
+        if !(0..120).contains(&(agora - ts)) {
+            continue;
+        }
+        return Some(Resumo { situacao, ts });
+    }
+    None
+}
+
+// ---- Codex ----
+
+/// Pastas `sessions/AAAA/MM/DD` dos dias em torno de `agora` (UTC, de -3 a +1 dia, porque o
+/// Codex nomeia a pasta pela data local).
+fn pastas_do_codex(home: &Path, agora: i64) -> Vec<PathBuf> {
+    use jiff::Timestamp;
+    use jiff::tz::TimeZone;
+    let raiz = home.join(".codex").join("sessions");
+    (-3..=1)
+        .filter_map(|d| {
+            let ts = Timestamp::from_second(agora + d * 86_400).ok()?;
+            let dt = TimeZone::UTC.to_datetime(ts);
+            Some(
+                raiz.join(format!("{:04}", dt.year()))
+                    .join(format!("{:02}", dt.month()))
+                    .join(format!("{:02}", dt.day())),
+            )
+        })
+        .collect()
+}
+
+/// Codex: o último evento de turno (`task_started`, `task_complete`, `turn_aborted`) nos oito
+/// arquivos mais novos de `<home>/.codex/sessions`. Início há menos de 10 minutos é trabalho;
+/// conclusão é ocioso; o resto, sem confirmação.
+pub fn ler_codex(home: &Path, agora: i64) -> Option<Resumo> {
+    let arquivos: Vec<PathBuf> = pastas_do_codex(home, agora)
+        .iter()
+        .flat_map(|d| entradas(d))
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        .collect();
+    let mut ultimo: Option<(i64, &'static str)> = None;
+    for arquivo in mais_novos(arquivos, 8) {
+        let Some(dados) = cauda(&arquivo, CAUDA_PADRAO) else {
+            continue;
+        };
+        for linha in linhas_de_tras(&dados) {
+            let Ok(Value::Object(o)) = serde_json::from_slice::<Value>(linha) else {
+                continue;
+            };
+            if o.get("type").and_then(Value::as_str) != Some("event_msg") {
+                continue;
+            }
+            let tipo = match o
+                .get("payload")
+                .and_then(|p| p.get("type"))
+                .and_then(Value::as_str)
+            {
+                Some("task_started") => "task_started",
+                Some("task_complete") => "task_complete",
+                Some("turn_aborted") => "turn_aborted",
+                _ => continue,
+            };
+            let Some(ts) = o.get("timestamp").and_then(data_de) else {
+                continue;
+            };
+            if ultimo.is_none_or(|(t, _)| ts > t) {
+                ultimo = Some((ts, tipo));
+            }
+            break;
+        }
+    }
+    let (ts, tipo) = ultimo?;
+    match tipo {
+        "task_complete" => Some(Resumo {
+            situacao: Situacao::Ocioso,
+            ts,
+        }),
+        "task_started" if agora - ts < 600 => Some(Resumo {
+            situacao: Situacao::Ativo,
+            ts,
+        }),
+        _ => None,
+    }
+}
+
+// ---- Antigravity ----
+
+/// Estado pelo fim do `transcript.jsonl` de uma trajetória. `lancado` é o início do processo
+/// nativo vivo; sem ele, nada é confirmado. `permissao` é o status do último passo (2 = pendente).
+pub fn antigravity_estado(
+    cauda: &[u8],
+    modificado: i64,
+    lancado: Option<i64>,
+    permissao: Option<i64>,
+    agora: i64,
+) -> Option<Resumo> {
+    let lancado = lancado?;
+    if modificado < lancado || modificado > agora + 1 {
+        return None;
+    }
+    for linha in linhas_de_tras(cauda) {
+        let Ok(Value::Object(ev)) = serde_json::from_slice::<Value>(linha) else {
+            continue;
+        };
+        let Some(tipo) = ev.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        if matches!(
+            tipo,
+            "EPHEMERAL_MESSAGE" | "CONVERSATION_HISTORY" | "KNOWLEDGE_ARTIFACTS" | "CHECKPOINT"
+        ) {
+            continue;
+        }
+        let ts = ev.get("created_at").and_then(data_de)?;
+        if ts < lancado || ts > agora + 1 {
+            return None;
+        }
+        if tipo == "PLANNER_RESPONSE" {
+            let chamadas = ev
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .filter(|c| !c.is_empty());
+            if let Some(chamadas) = chamadas {
+                for c in chamadas {
+                    let nome = c
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_lowercase();
+                    let pergunta = nome.contains("ask_question") || nome == "askquestion";
+                    let artefato = [
+                        "multi_replace_file_content",
+                        "write_to_file",
+                        "replace_file_content",
+                    ]
+                    .iter()
+                    .any(|n| nome.contains(n));
+                    let pede = c
+                        .get("arguments")
+                        .and_then(|a| a.get("ArtifactMetadata"))
+                        .and_then(|a| a.get("RequestFeedback"))
+                        .and_then(Value::as_bool)
+                        == Some(true);
+                    if pergunta || (artefato && pede) {
+                        return Some(Resumo {
+                            situacao: Situacao::Aguardando,
+                            ts,
+                        });
+                    }
+                }
+            } else {
+                if agora - ts > 15 {
+                    return None;
+                }
+                return Some(Resumo {
+                    situacao: Situacao::Ocioso,
+                    ts,
+                });
+            }
+        } else if !matches!(
+            tipo,
+            "USER_INPUT" | "TOOL_CALL" | "TOOL_RESPONSE" | "TOOL_RESULT"
+        ) {
+            return None;
+        }
+        if agora - ts > 60 {
+            return None;
+        }
+        let situacao = if permissao == Some(2) {
+            Situacao::Aguardando
+        } else {
+            Situacao::Ativo
+        };
+        return Some(Resumo { situacao, ts });
+    }
+    None
+}
+
+/// Antigravity: trajetórias de `<home>/.gemini/antigravity*/brain` mexidas depois do início do
+/// processo nativo vivo (`agy` ou `antigravity`). Sem processo com hora de início, nada.
+pub fn ler_antigravity(home: &Path, procs: &[Proc], agora: i64) -> Option<Resumo> {
+    let lancado = procs
+        .iter()
+        .filter(|p| {
+            let n = p.nome();
+            n == "agy" || n.contains("antigrav")
+        })
+        .filter_map(|p| p.inicio)
+        .min()?;
+    let instalacoes: Vec<PathBuf> = entradas(&home.join(".gemini"))
+        .into_iter()
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("antigravity"))
+        })
+        .take(20)
+        .collect();
+    let mut arquivos = Vec::new();
+    for instalacao in &instalacoes {
+        let brain = instalacao.join("brain");
+        for trajetoria in entradas(&brain).into_iter().take(2000) {
+            let transcript = trajetoria
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl");
+            let m = mtime(&transcript);
+            if m >= lancado && m <= agora + 1 && dentro_de(&transcript, &brain) {
+                arquivos.push(transcript);
+            }
+        }
+    }
+    let lidos = mais_novos(arquivos, 8)
+        .into_iter()
+        .filter_map(|f| {
+            let dados = cauda(&f, CAUDA_EVENTOS)?;
+            antigravity_estado(&dados, mtime(&f), Some(lancado), None, agora)
+        })
+        .collect::<Vec<_>>();
+    agregar(lidos)
+}

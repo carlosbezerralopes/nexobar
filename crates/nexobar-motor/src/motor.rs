@@ -7,7 +7,7 @@
 
 use crate::agenda;
 use crate::config::{Carregador, Config, Recarga};
-use crate::provedor::{ContaAlvo, Falha, LeituraIa, Provedor};
+use crate::provedor::{Atividade, ContaAlvo, Falha, LeituraIa, Provedor};
 use crate::relogio::Relogio;
 use crate::sensores::{Leitura, Sensores};
 use nexobar_armazem::CODIGO_JA_EM_EXECUCAO;
@@ -257,6 +257,8 @@ pub struct Motor {
     /// Contas do `ia.json` da execução anterior, usadas na primeira descoberta.
     salvas: Vec<Conta>,
     contas: Vec<ContaEstado>,
+    /// Atividade lida no último tique, por `id` de conta. Nunca vem do `ia.json` anterior.
+    atividades: HashMap<String, Atividade>,
     tx: Sender<Retorno>,
     rx: Receiver<Retorno>,
     inicio: i64,
@@ -395,6 +397,7 @@ impl Motor {
             config,
             salvas: Vec::new(),
             contas: Vec::new(),
+            atividades: HashMap::new(),
             tx,
             rx,
             inicio,
@@ -751,6 +754,33 @@ impl Motor {
         self.ia_atual = Some(novo);
     }
 
+    /// Pergunta a cada provedor a atividade das contas dele. Pânico do provedor vira "sem
+    /// atividade": não derruba o serviço. Atividade com texto ou data fora do contrato é descartada.
+    fn ler_atividades(&mut self, agora: i64) {
+        let mut novas = HashMap::new();
+        for conta in &self.contas {
+            let Some(provedor) = self
+                .provedores
+                .iter()
+                .find(|p| p.cliente() == conta.cliente)
+            else {
+                continue;
+            };
+            let lida = catch_unwind(AssertUnwindSafe(|| provedor.atividade(&conta.alvo, agora)))
+                .ok()
+                .flatten()
+                .filter(|a| {
+                    a.ts > 0
+                        && (1..=40).contains(&a.fonte.chars().count())
+                        && !a.fonte.chars().any(char::is_control)
+                });
+            if let Some(a) = lida {
+                novas.insert(conta.alvo.id.clone(), a);
+            }
+        }
+        self.atividades = novas;
+    }
+
     fn construir_ia(&self, agora: i64) -> Ia {
         let contas = self
             .contas
@@ -767,7 +797,13 @@ impl Motor {
                 } else {
                     c.janelas.clone()
                 };
+                let atividade = self.atividades.get(&c.alvo.id);
                 Conta {
+                    atividade: atividade.map_or(Nulavel::Ausente, |a| {
+                        Nulavel::Valor(a.estado.como_texto().to_string())
+                    }),
+                    atividade_ts: atividade.map_or(Nulavel::Ausente, |a| Nulavel::Valor(a.ts)),
+                    fonte: atividade.map_or(Nulavel::Ausente, |a| Nulavel::Valor(a.fonte.clone())),
                     cliente: c.cliente.clone(),
                     id: Some(c.alvo.id.clone()),
                     principal: Some(c.alvo.principal),
@@ -822,6 +858,7 @@ impl Motor {
         let faixas = self.config.efetivo.faixas;
         let leitura = self.sensores.ler();
         let leitura = self.sanear_leitura(leitura, agora);
+        self.ler_atividades(agora);
         let hora = self.relogio.local(agora);
         let extra = self.mesclar_complementos(agora, faixas.maquina_s);
         let atual = self.montar_atual(leitura, agora, hora.iso, extra);

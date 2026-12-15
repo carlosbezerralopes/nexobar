@@ -34,6 +34,37 @@ pub struct LeituraIa {
     pub janelas: Vec<Janela>,
 }
 
+/// Estado da sessão local de um cliente (`atividade` do `ia.json`). "Ocioso" e "não sei" não
+/// existem aqui: a conta fica sem o campo, que o leitor mostra como "não informada".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EstadoAtividade {
+    /// A sessão trabalha (`ativo`).
+    Ativo,
+    /// A sessão espera o usuário (`aguardando`).
+    Aguardando,
+}
+
+impl EstadoAtividade {
+    /// Valor no contrato.
+    pub fn como_texto(self) -> &'static str {
+        match self {
+            EstadoAtividade::Ativo => "ativo",
+            EstadoAtividade::Aguardando => "aguardando",
+        }
+    }
+}
+
+/// Atividade observada numa conta. Não leva prompt, caminho nem nome de arquivo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Atividade {
+    /// Estado.
+    pub estado: EstadoAtividade,
+    /// Epoch da última observação do estado (do evento, não da leitura).
+    pub ts: i64,
+    /// De onde veio (`sessao-local`), de 1 a 40 caracteres.
+    pub fonte: String,
+}
+
 /// Natureza da falha, que decide a espera da próxima tentativa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TipoFalha {
@@ -91,4 +122,11 @@ pub trait Provedor: Send + Sync + Debug {
     /// Consulta uma conta. Roda numa thread própria: pode demorar, mas o provedor impõe o próprio
     /// tempo limite e encerra os processos que abriu. `agora` é o epoch do início da consulta.
     fn consultar(&self, conta: &ContaAlvo, agora: i64) -> Result<LeituraIa, Falha>;
+
+    /// Atividade da sessão local da conta (R2e). O motor chama a cada tique da máquina, na thread
+    /// dele: só leia arquivos pequenos e limitados, sem abrir processo e sem pegar a trava
+    /// `ia.<cliente>.lock`. `None` = a fonte não informa.
+    fn atividade(&self, _conta: &ContaAlvo, _agora: i64) -> Option<Atividade> {
+        None
+    }
 }

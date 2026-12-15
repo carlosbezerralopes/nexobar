@@ -10,18 +10,20 @@
 //! - o `servico.json` liga e desliga cada cliente (`provedores.<nome>`): cliente desligado não
 //!   tem conta e nunca abre processo.
 
+use crate::atividade;
 use crate::erro::Erro;
 use crate::janelas::janelas_do_contrato;
 use crate::localizar::{Executavel, Localizador};
 use crate::modelo::Leitura;
 use crate::processo::{Chamada, Motivo, Troca, rodar_rpc, rodar_texto};
+use crate::sessoes::Processos;
 use crate::{antigravity, codex, copilot, kiro};
 use nexobar_contrato::Servico;
 use nexobar_contrato::servico::Efetivo;
-use nexobar_motor::{ContaAlvo, Falha, LeituraIa, Provedor};
+use nexobar_motor::{Atividade, ContaAlvo, Falha, LeituraIa, Provedor};
 use serde_json::json;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -171,6 +173,8 @@ pub struct ProvedorCli {
     pasta_base: PathBuf,
     /// `codex.pasta_trabalho` do último `servico.json` que o motor mostrou.
     pasta_codex: Mutex<Option<PathBuf>>,
+    /// Home e lista de processos para a atividade (R2e). Sem isso, o provedor não informa atividade.
+    atividade: Option<(PathBuf, Arc<dyn Processos>)>,
 }
 
 impl ProvedorCli {
@@ -182,7 +186,15 @@ impl ProvedorCli {
             tempo: cliente.tempo(),
             pasta_base: std::env::temp_dir().join("NexoBar").join("quota-clients"),
             pasta_codex: Mutex::new(None),
+            atividade: None,
         }
+    }
+
+    /// Liga a leitura da atividade das sessões locais em `home`.
+    #[must_use]
+    pub fn com_atividade(mut self, home: PathBuf, processos: Arc<dyn Processos>) -> Self {
+        self.atividade = Some((home, processos));
+        self
     }
 
     /// Troca o prazo da consulta (os testes usam prazo curto).
@@ -339,6 +351,17 @@ impl Provedor for ProvedorCli {
             janelas,
         })
     }
+
+    fn atividade(&self, _conta: &ContaAlvo, agora: i64) -> Option<Atividade> {
+        let (home, processos) = self.atividade.as_ref()?;
+        let resumo = match self.cliente {
+            Cliente::Codex => atividade::ler_codex(home, agora),
+            Cliente::Kiro => atividade::ler_kiro(home, agora),
+            Cliente::Antigravity => atividade::ler_antigravity(home, &processos.listar(), agora),
+            Cliente::Copilot => None,
+        };
+        resumo?.para_contrato()
+    }
 }
 
 /// Os quatro provedores reais, na ordem codex, kiro, antigravity, copilot.
@@ -351,6 +374,28 @@ pub fn provedores_sem_terminal(localizador: &Arc<dyn Localizador>) -> Vec<Arc<dy
     ]
     .into_iter()
     .map(|c| Arc::new(ProvedorCli::novo(c, Arc::clone(localizador))) as Arc<dyn Provedor>)
+    .collect()
+}
+
+/// Como [`provedores_sem_terminal`], com a atividade das sessões locais de `home`.
+pub fn provedores_sem_terminal_com_atividade(
+    localizador: &Arc<dyn Localizador>,
+    home: &Path,
+    processos: &Arc<dyn Processos>,
+) -> Vec<Arc<dyn Provedor>> {
+    [
+        Cliente::Codex,
+        Cliente::Kiro,
+        Cliente::Antigravity,
+        Cliente::Copilot,
+    ]
+    .into_iter()
+    .map(|c| {
+        Arc::new(
+            ProvedorCli::novo(c, Arc::clone(localizador))
+                .com_atividade(home.to_path_buf(), Arc::clone(processos)),
+        ) as Arc<dyn Provedor>
+    })
     .collect()
 }
 
