@@ -164,3 +164,28 @@ impl Drop for Vigia {
         }
     }
 }
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn vigia_sinaliza_a_parada_so_no_panico() {
+        let normal: &'static Evento = Box::leak(Box::new(Evento::novo().expect("evento")));
+        std::thread::spawn(move || {
+            let _vigia = Vigia(normal);
+        })
+        .join()
+        .expect("thread");
+        assert!(!normal.esperar(0), "fim normal não sinaliza");
+
+        let panico: &'static Evento = Box::leak(Box::new(Evento::novo().expect("evento")));
+        let r = std::thread::spawn(move || {
+            let _vigia = Vigia(panico);
+            panic!("leitura falhou");
+        })
+        .join();
+        assert!(r.is_err());
+        assert!(panico.esperar(0), "pânico sinaliza a parada");
+    }
+}

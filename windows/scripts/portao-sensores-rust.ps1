@@ -10,11 +10,6 @@
       "indisponível: módulo PawnIO ausente". Sem os módulos, o --once nunca abre o driver, nem num shell elevado.
 #>
 
-# Prefixos da CRT dinâmica: casam por substring (api-ms-win-crt-runtime-l1-1-0.dll e outras).
-$script:NexoBarCrtDinamica = @('VCRUNTIME140', 'MSVCP140', 'api-ms-win-crt')
-# DLLs de rede: casam pelo nome completo.
-$script:NexoBarDllsDeRede = @('WS2_32.dll', 'WINHTTP.dll', 'WININET.dll', 'MSWSOCK.dll', 'DNSAPI.dll', 'IPHLPAPI.dll', 'URLMON.dll')
-
 function Assert-NexoBarSensoresRust {
     [CmdletBinding()]
     param(
@@ -22,11 +17,15 @@ function Assert-NexoBarSensoresRust {
         # Pasta de trabalho da fumaça; uma subpasta nova é criada e apagada no fim.
         [Parameter(Mandatory)][string]$WorkDirectory
     )
+    # Prefixos da CRT dinâmica: casam por substring (api-ms-win-crt-runtime-l1-1-0.dll e outras).
+    $crtDinamica = @('VCRUNTIME140', 'MSVCP140', 'api-ms-win-crt')
+    # DLLs de rede: casam pelo nome completo.
+    $dllsDeRede = @('WS2_32.dll', 'WINHTTP.dll', 'WININET.dll', 'MSWSOCK.dll', 'DNSAPI.dll', 'IPHLPAPI.dll', 'URLMON.dll')
     $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($Exe))
-    foreach ($forbidden in $script:NexoBarCrtDinamica) {
+    foreach ($forbidden in $crtDinamica) {
         if ($text.IndexOf($forbidden, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "NexoBar.Sensors.exe depende de ${forbidden}: CRT não estática." }
     }
-    foreach ($forbidden in $script:NexoBarDllsDeRede) {
+    foreach ($forbidden in $dllsDeRede) {
         if ($text.IndexOf($forbidden, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "NexoBar.Sensors.exe importa ${forbidden}: rede." }
     }
     $smokeDir = Join-Path $WorkDirectory ('smoke-' + [Guid]::NewGuid().ToString('N'))
