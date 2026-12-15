@@ -4,7 +4,7 @@ O NexoBar cria um PTY sem abrir Terminal.app, inicia a CLI oficial já instalada
 
 ## Configuração
 
-Personalizar… → Pastas das CLIs. Claude exige pasta existente já confiável no cliente. Codex permite escolher uma pasta, mas seu app-server funciona no diretório temporário do NexoBar quando o campo fica vazio. Preferências separadas em Application Support/NexoBar/cli-directories.json. Uma escolha não altera configurações de confiança dos clientes. Pasta ausente/inválida, setup, trust ou login fazem a consulta ficar indisponível.
+Personalizar… → Contas de IA → Pastas das CLIs. Claude exige pasta existente já confiável no cliente. Codex permite escolher uma pasta, mas seu app-server funciona no diretório temporário do NexoBar quando o campo fica vazio. Preferências separadas em Application Support/NexoBar/cli-directories.json. Uma escolha não altera configurações de confiança dos clientes. Pasta ausente/inválida, setup, trust ou login fazem a consulta ficar indisponível.
 
 ## Processo e leitura
 

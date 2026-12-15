@@ -125,7 +125,9 @@ struct IndicatorConfiguration: Codable, Identifiable, Equatable {
     /// order CPU · Memória · GPU move to CPU · GPU · SSD · RAM. Customized names and orders are kept.
     /// Runs once: the saved file then contains the SSD and is never migrated again.
     /// Indicators the saved file does not know enter off: an update never adds a visible indicator unasked.
+    /// An empty saved list (no indicator chosen yet) is not a choice: it keeps the defaults.
     static func migrated(_ saved: [Self]) -> [Self] {
+        guard !saved.isEmpty else { return defaults }
         let known = Set(saved.map(\.id))
         return upgraded(saved).map { item in
             var item = item
