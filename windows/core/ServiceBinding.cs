@@ -11,6 +11,7 @@ public sealed class ServiceBinding
     private readonly string home;
     private string baseline = "";
     private ServiceTuning baselineTuning = ServiceTuning.Default;
+    private string? baselineClaudeFolder, baselineCodexFolder;
     public ServicePaths Paths { get; }
     public ServiceConfigFile Config { get; }
     // Edited by the service page; written by Persist.
@@ -59,6 +60,7 @@ public sealed class ServiceBinding
             }
         var fileIgnored = (claude?["ignoradas"] as JsonArray)?.Select(Text).Select(t => t is null ? null : ClaudeSources.Normalize(t)).OfType<string>().ToList() ?? [];
         baseline = Snapshot(fileClaudeFolder, fileCodexFolder, fileMainLabel ?? MainLabel, fileAccounts, fileIgnored);
+        baselineClaudeFolder = fileClaudeFolder; baselineCodexFolder = fileCodexFolder;
 
         if (fileClaudeFolder is not null) preferences.ClaudeWorkingDirectory = fileClaudeFolder;
         if (fileCodexFolder is not null) preferences.CodexWorkingDirectory = fileCodexFolder;
@@ -88,7 +90,24 @@ public sealed class ServiceBinding
         });
         if (failure is not null) return failure;
         baselineTuning = tuning; baseline = CurrentSnapshot(); preferences.ServiceMigrated = true;
+        baselineClaudeFolder = ClaudeSources.Normalize(preferences.ClaudeWorkingDirectory); baselineCodexFolder = ClaudeSources.Normalize(preferences.CodexWorkingDirectory);
         return null;
+    }
+
+    // A folder changed in the Options is written as it is now, cleared (null) included. One that did not change is written only to hand a profile folder over to a file that has none.
+    private static void SetFolder(JsonObject block, string? current, string? baseFolder)
+    {
+        bool changed = !string.Equals(current, baseFolder, StringComparison.OrdinalIgnoreCase);
+        if (changed || (current is not null && !block.ContainsKey("pasta_trabalho")) || (current is not null && block["pasta_trabalho"] is null)) block["pasta_trabalho"] = current;
+        else if (!block.ContainsKey("pasta_trabalho")) block["pasta_trabalho"] = null;
+    }
+
+    // For the bar's startup: hands the profile's accounts and folders to servico.json once, before anything reads them from there. Returns an error text; the flag is set only on success.
+    public static string? MigrateIfNeeded(Preferences preferences, ServicePaths paths, string? home = null)
+    {
+        if (preferences.ServiceMigrated) return null;
+        var binding = new ServiceBinding(preferences, paths, home);
+        return binding.Open() ?? binding.Persist();
     }
 
     private bool WriteAccounts(JsonObject doc)
@@ -97,8 +116,7 @@ public sealed class ServiceBinding
         var claude = doc["claude"] as JsonObject ?? new JsonObject(); doc["claude"] = claude;
         var codex = doc["codex"] as JsonObject ?? new JsonObject(); doc["codex"] = codex;
         string? claudeFolder = ClaudeSources.Normalize(preferences.ClaudeWorkingDirectory), codexFolder = ClaudeSources.Normalize(preferences.CodexWorkingDirectory);
-        if (claudeFolder is not null || claude["pasta_trabalho"] is null) claude["pasta_trabalho"] = claudeFolder;
-        if (codexFolder is not null || codex["pasta_trabalho"] is null) codex["pasta_trabalho"] = codexFolder;
+        SetFolder(claude, claudeFolder, baselineClaudeFolder); SetFolder(codex, codexFolder, baselineCodexFolder);
         var existing = (claude["contas"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
         var contas = new JsonArray();
         var principal = existing.FirstOrDefault(e => Text(e["id"]) == ClaudeSources.MainId)?.DeepClone() as JsonObject ?? new JsonObject { ["id"] = ClaudeSources.MainId, ["pasta"] = ClaudeSources.MainConfigDir(home), ["principal"] = true };

@@ -953,6 +953,27 @@ foreach (var (input, expected) in new[] { (-1,0), (0,0), (4,4), (12,12), (13,12)
     var freshOut = freshBinding.Persist() is null ? JsonNode.Parse(File.ReadAllText(freshPaths.ConfigFile))!.AsObject() : null;
     Check(freshOut is not null && freshOut["v"]!.ToJsonString() == "1" && freshOut["publicar"]!.ToJsonString() == "false" && freshOut["claude"]!["contas"]![0]!["id"]!.ToString() == "claude", "service: a missing servico.json is created by the first persist");
 
+    // Clearing a folder reaches the file and stays cleared; migrating at startup needs no Options window; Remover is a persistent ignore.
+    var cfgClear = new ServicePaths(Path.Combine(svcRoot, "limpa"), Path.Combine(svcRoot, "limpa-tel"));
+    var clearing = new Preferences { CodexWorkingDirectory = work, ClaudeWorkingDirectory = work, ClaudeAccounts = [new("Pessoal", accountA), new("Outra", accountB)] };
+    Check(ServiceBinding.MigrateIfNeeded(clearing, cfgClear, svcHome) is null && clearing.ServiceMigrated && JsonNode.Parse(File.ReadAllText(cfgClear.ConfigFile))!["codex"]!["pasta_trabalho"]!.ToString() == work, "service: MigrateIfNeeded hands the profile to servico.json at startup and sets the flag");
+    string migratedBytes = File.ReadAllText(cfgClear.ConfigFile);
+    Check(ServiceBinding.MigrateIfNeeded(clearing, cfgClear, svcHome) is null && File.ReadAllText(cfgClear.ConfigFile) == migratedBytes, "service: MigrateIfNeeded does nothing once migrated");
+    var clearBinding = new ServiceBinding(clearing, cfgClear, svcHome); clearBinding.Open();
+    clearing.CodexWorkingDirectory = null; clearing.ClaudeWorkingDirectory = null;
+    Check(clearBinding.Persist() is null && JsonNode.Parse(File.ReadAllText(cfgClear.ConfigFile))!["codex"]!["pasta_trabalho"] is null && JsonNode.Parse(File.ReadAllText(cfgClear.ConfigFile))!["claude"]!["pasta_trabalho"] is null, "service: a cleared CLI folder is written as null");
+    var reopened = new Preferences { ServiceMigrated = true }; new ServiceBinding(reopened, cfgClear, svcHome).Open();
+    Check(reopened.CodexWorkingDirectory is null && reopened.ClaudeWorkingDirectory is null && reopened.ClaudeAccounts.Count == 2, "service: a cleared folder stays cleared when the Options open again");
+    var removing = new ServiceBinding(reopened, cfgClear, svcHome); removing.Open();
+    reopened.IgnoreClaudeAccount(accountA);
+    Check(removing.Persist() is null, "service: Remover do NexoBar persists");
+    var removed = JsonNode.Parse(File.ReadAllText(cfgClear.ConfigFile))!.AsObject();
+    Check(removed["claude"]!["contas"]!.AsArray().Select(n => n!["id"]!.ToString()).SequenceEqual(["claude", ClaudeSources.IdFor(accountB)]) && removed["claude"]!["ignoradas"]!.AsArray().Select(n => n!.ToString()).SequenceEqual([accountA]), "service: a removed account leaves contas and enters ignoradas, the other stays");
+    var stale = new Preferences { ClaudeAccounts = [new("Pessoal", accountA), new("Outra", accountB)] }; var staleBinding = new ServiceBinding(stale, cfgClear, svcHome);
+    Check(staleBinding.Open() is null && stale.ClaudeAccounts.Select(a => a.ConfigDir).SequenceEqual([accountB]) && stale.IgnoredClaudeDirs.SequenceEqual([accountA]), "service: a stale mirror does not bring a removed account back");
+    var tabbed = new JsonObject { ["v"] = 1, ["ia_s"] = 150 };
+    Check(!ServiceTuning.FromDocument(tabbed).WriteChanges(tabbed, ServiceTuning.FromDocument(tabbed)) && tabbed["ia_s"]!.ToJsonString() == "150", "service: a value that was not edited is not rewritten");
+
     // Profile fields: the migration flag is saved, the source path is not.
     string profilePath = Path.Combine(svcRoot, "perfil", "indicators.json"); var profile = new Preferences { ServiceMigrated = true }; profile.Save(profilePath);
     var profileBack = Preferences.Load(profilePath);

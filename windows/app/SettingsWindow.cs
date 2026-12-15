@@ -151,12 +151,16 @@ internal sealed class SettingsWindow : Window
         pageHost.Child = page.Content;
         page.OnShown();
     }
-    // Pages valid: write servico.json first (the profile keeps its mirror either way), then let the bar save. A servico.json problem is shown but never blocks the profile.
+    // Pages valid: write servico.json first (the profile keeps its mirror either way), then let the bar save. A servico.json problem never blocks Aplicar, Fechar or the X:
+    // an unreadable file is already warned about on the service page, and a failed write is shown once.
+    private string? lastServiceWarning;
     private string? Commit()
     {
         if (ValidateAll() is { } invalid) return invalid;
         string? serviceError = service.Persist();
-        return apply() ?? serviceError;
+        string? error = apply();
+        if (serviceError is not null && service.Error is null && serviceError != lastServiceWarning) { lastServiceWarning = serviceError; MessageBox.Show(this, serviceError, "NexoBar"); }
+        return error;
     }
     private string? ValidateAll() => SettingsValidation.Folders(preferences) ?? pages.Values.Select(p => p.Validate()).FirstOrDefault(m => m is not null);
 }

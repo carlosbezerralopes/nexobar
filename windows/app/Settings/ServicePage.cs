@@ -74,6 +74,8 @@ internal sealed class ServicePage : ISettingsPage
         AutomationProperties.SetName(box, name);
         void Commit()
         {
+            // Leaving the box untouched keeps the value as it is (an ia_s that is not a whole number of minutes is not rounded by tabbing through).
+            if (box.Text.Trim() == get(service.Tuning).ToString()) return;
             int value = int.TryParse(box.Text.Trim(), out int n) ? Math.Clamp(n, minimum, maximum) : get(service.Tuning);
             service.Tuning = set(service.Tuning, value).Normalized();
             foreach (var refresh in refreshFields) refresh();
