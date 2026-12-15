@@ -58,3 +58,10 @@ sensors.json
 
 # The public certificate that signs the WidBar companion is meant to be versioned.
 !windows/setup/publisher.cer
+
+# Saída do Cargo. O lockfile fica versionado.
+/target/
+
+# Binários Rust: o `bin/` acima não pode engolir `src/bin/`.
+!crates/**/src/bin/
+!xtask/src/bin/
