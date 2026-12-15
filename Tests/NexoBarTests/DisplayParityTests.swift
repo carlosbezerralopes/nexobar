@@ -80,6 +80,40 @@ final class DisplayParityTests: XCTestCase {
         XCTAssertEqual(migrated.first { $0.id == .memory }?.label, "Mem")
     }
 
+    private static func enabledByID(_ items: [IndicatorConfiguration]) -> [IndicatorID: Bool] {
+        Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.enabled) })
+    }
+
+    func testEmptySavedListKeepsDefaults() async throws {
+        XCTAssertEqual(Self.enabledByID(IndicatorConfiguration.migrated([])), Self.enabledByID(IndicatorConfiguration.defaults))
+        let folder = directory(); defer { try? FileManager.default.removeItem(at: folder) }
+        try legacyFile([], in: folder)
+        await MainActor.run {
+            XCTAssertEqual(Self.enabledByID(Dashboard(directory: folder).items), Self.enabledByID(IndicatorConfiguration.defaults))
+        }
+    }
+
+    func testMissingFileKeepsDefaults() async throws {
+        let folder = directory(); defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        await MainActor.run {
+            XCTAssertEqual(Self.enabledByID(Dashboard(directory: folder).items), Self.enabledByID(IndicatorConfiguration.defaults))
+        }
+    }
+
+    func testPartialSavedListWithoutSSDLeavesUnknownIndicatorsOff() {
+        let saved = [IndicatorConfiguration(id: .cpu, enabled: true, label: "CPU"),
+                     IndicatorConfiguration(id: .gpu, enabled: true, label: "GPU"),
+                     IndicatorConfiguration(id: .memory, enabled: true, label: "RAM")]
+        let enabled = Self.enabledByID(IndicatorConfiguration.migrated(saved))
+        XCTAssertEqual(enabled[.cpu], true)
+        XCTAssertEqual(enabled[.gpu], true)
+        XCTAssertEqual(enabled[.memory], true)
+        XCTAssertEqual(enabled[.ssd], false)
+        XCTAssertEqual(enabled[.ssdTemperature], false)
+        XCTAssertEqual(enabled[.claude], false)
+    }
+
     func testFormatsMatchWindows() {
         XCTAssertEqual(BarText.memory(used: 12.3 * 1_073_741_824, total: 32 * 1_073_741_824, locale: ptBR), "12,3/32 GB")
         XCTAssertEqual(BarText.memory(used: 12 * 1_073_741_824, total: 32 * 1_073_741_824, locale: ptBR), "12/32 GB")
