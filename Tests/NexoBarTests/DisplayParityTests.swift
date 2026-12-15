@@ -183,6 +183,13 @@ final class DisplayParityTests: XCTestCase {
         XCTAssertEqual(ClaudeUsageParser.plan("Claude Code v3\nOpus 5.5 · Claude Max\n❯"), "Max")
         XCTAssertEqual(ClaudeUsageParser.plan("Sonnet 5.5 · Claude Team   \n"), "Team")
         XCTAssertNil(ClaudeUsageParser.plan("Current session\n42% used"))
+        XCTAssertEqual(ClaudeUsageParser.plan("Opus 5.5 · Claude Pro\n"), "Pro")
+    }
+
+    func testClaudeCodeProductNameIsNeverThePlan() {
+        XCTAssertNil(ClaudeUsageParser.plan("Opus 5.5 · Claude Code\n❯"))
+        XCTAssertNil(ClaudeUsageParser.plan("Opus 5.5 · Claude Code   "))
+        XCTAssertEqual(ClaudeUsageParser.plan("Opus 5.5 · Claude Code\nSonnet 5.5 · Claude Max\n"), "Max")
         XCTAssertEqual(BarText.temperature("67 °C"), "67°")
     }
 
