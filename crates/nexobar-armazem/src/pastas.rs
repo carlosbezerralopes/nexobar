@@ -192,15 +192,12 @@ impl Pastas {
     }
 }
 
-/// `<pasta>-vivo`, ao lado da pasta de teste.
+/// `vivo`, ao lado da pasta de teste (`telemetria\`, `servico\`, `vivo\`: o mesmo desenho do
+/// perfil isolado do app do Windows).
 fn irma_privada(telemetria: &Path) -> PathBuf {
-    match telemetria.file_name() {
-        Some(nome) => {
-            let mut novo = nome.to_os_string();
-            novo.push("-vivo");
-            telemetria.with_file_name(novo)
-        }
-        None => telemetria.join("vivo"),
+    match telemetria.parent() {
+        Some(pai) if !pai.as_os_str().is_empty() => pai.join("vivo"),
+        _ => telemetria.join("vivo"),
     }
 }
 
@@ -226,7 +223,13 @@ fn restringir_ao_usuario(pasta: &Path) -> std::io::Result<()> {
     use std::process::Command;
     const SEM_JANELA: u32 = 0x0800_0000;
     let falha = |m: &str| std::io::Error::other(m.to_string());
-    let quem = Command::new("whoami")
+    // Caminho absoluto: um PATH adulterado não troca o utilitário que fixa a ACL.
+    let sistema = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("System32");
+    let quem = Command::new(sistema.join("whoami.exe"))
         .args(["/user", "/fo", "csv", "/nh"])
         .creation_flags(SEM_JANELA)
         .output()?;
@@ -239,7 +242,7 @@ fn restringir_ao_usuario(pasta: &Path) -> std::io::Result<()> {
             s.starts_with("S-1-") && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         })
         .ok_or_else(|| falha("SID do usuário não identificado"))?;
-    let saida = Command::new("icacls")
+    let saida = Command::new(sistema.join("icacls.exe"))
         .arg(pasta)
         .args(["/inheritance:r", "/grant:r"])
         .arg(format!("*{sid}:(OI)(CI)F"))
@@ -339,7 +342,7 @@ mod testes {
         ];
         let p = Pastas::resolver(So::Linux, amb(&e)).unwrap();
         assert_eq!(p.atual(), Path::new("/t/atual.json"));
-        assert_eq!(p.vivo, Path::new("/t-vivo"));
+        assert_eq!(p.vivo, Path::new("/vivo"));
         assert_eq!(p.servico_json(), Path::new("/c/servico.json"));
         assert_eq!(p.ia_lock("claude"), Path::new("/t/ia.claude.lock"));
         let vazia = [("TELEMETRIA_DIR", ""), ("HOME", "/h")];
