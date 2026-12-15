@@ -460,7 +460,7 @@ Check(Measure(43).Invalidate().Caption(false).Contains("insuficiente na mediçã
     }
     else Check(true, "widbar sources not reachable from this run (checked by build.ps1 and setup/build.ps1)");
 }
-// Entrega do clique: pipe, protocolo ou flyout de reserva.
+// Entrega do clique: pipe, partida do executável instalado ou flyout de reserva.
 {
     var settings = new AppCommand(AppCommand.Settings, "widgets", "2", "cpu");
     string activationKey = "fixture-" + Guid.NewGuid();
@@ -469,32 +469,64 @@ Check(Measure(43).Invalidate().Caption(false).Contains("insuficiente na mediçã
     {
         int launches = 0;
         var route = await AppActivation.DeliverAsync(settings, command => AppCommandClient.SendAsync(command, activationKey, TimeSpan.FromSeconds(2)),
-            () => Task.FromResult(true), _ => { launches++; return Task.FromResult(true); });
+            _ => { launches++; return Task.FromResult(LaunchOutcome.Started); });
         var delivered = await received.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Check(route == ActivationRoute.Pipe && launches == 0 && delivered.Slot == "2" && delivered.Indicator == "cpu" && delivered.Page == "widgets",
             "activation: running app receives slot and indicator through the pipe");
     }
     Uri? launched = null; int launchCount = 0;
-    var protocol = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.NoServer), () => Task.FromResult(true),
-        uri => { launched = uri; launchCount++; return Task.FromResult(true); });
-    Check(protocol == ActivationRoute.Protocol && launchCount == 1 && launched?.OriginalString == settings.ToUri(), "activation: no server with protocol launches the nexobar uri");
+    var log = new List<string>();
+    var started = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.NoServer),
+        uri => { launched = uri; launchCount++; return Task.FromResult(LaunchOutcome.Started); }, log.Add);
+    Check(started == ActivationRoute.Launch && launchCount == 1 && launched?.OriginalString == settings.ToUri() && launched.OriginalString.Contains("slot=2"),
+        "activation: no server starts the installed app with page and slot");
+    Check(log.Contains("pipe: NoServer") && log.Contains("partida: Started"), "activation: log separates the pipe result from the start result");
+    log.Clear();
+    var notFound = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.Failed), _ => Task.FromResult(LaunchOutcome.NotFound), log.Add);
+    Check(notFound == ActivationRoute.Fallback && log.Contains("partida: NotFound"), "activation: missing executable falls back and logs not found");
+    log.Clear();
+    var failed = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.NoServer), _ => Task.FromResult(LaunchOutcome.Failed), log.Add);
+    Check(failed == ActivationRoute.Fallback && log.Contains("partida: Failed"), "activation: failed start falls back and logs the failure");
     launchCount = 0;
-    var noProtocol = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.Failed), () => Task.FromResult(false),
-        _ => { launchCount++; return Task.FromResult(true); });
-    Check(noProtocol == ActivationRoute.Fallback && launchCount == 0, "activation: no protocol falls back without launching");
-    var refused = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.NoServer), () => Task.FromResult(true), _ => Task.FromResult(false));
-    Check(refused == ActivationRoute.Fallback, "activation: failed launch falls back");
-    launchCount = 0;
-    var rejected = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.Rejected), () => Task.FromResult(true),
-        _ => { launchCount++; return Task.FromResult(true); });
+    var rejected = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.Rejected),
+        _ => { launchCount++; return Task.FromResult(LaunchOutcome.Started); });
     Check(rejected == ActivationRoute.Fallback && launchCount == 0, "activation: rejected command falls back");
-    var ignored = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.Ignored), () => Task.FromResult(true), _ => Task.FromResult(true));
+    var ignored = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.Ignored), _ => Task.FromResult(LaunchOutcome.Started));
     Check(ignored == ActivationRoute.Pipe, "activation: debounced command still counts as delivered");
-    var thrown = await AppActivation.DeliverAsync(settings, _ => throw new InvalidOperationException(), () => throw new InvalidOperationException(), _ => Task.FromResult(true));
+    var thrown = await AppActivation.DeliverAsync(settings, _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException());
     Check(thrown == ActivationRoute.Fallback, "activation: a throwing route falls back");
     Check(AppActivation.CellName("2", "CPU") == "Personalizar Slot 2: CPU", "activation: cell automation name");
-    Check(AppActivation.ParseExecutable("\"C:\\Apps\\NexoBar.exe\" \"%1\"") == "C:\\Apps\\NexoBar.exe" && AppActivation.ParseExecutable("") is null && AppActivation.ParseExecutable("\"C:\\x\\a.bat\" %1") is null,
-        "activation: registered command yields the executable path");
+
+    // Resolução do executável sem o registro de classes: install-state.json, depois a maior versão em versions\.
+    string root = Path.Combine(Path.GetTempPath(), "NexoBar", "activation-" + Guid.NewGuid().ToString("N"), "Programs", "NexoBar");
+    string Exe(string version) { string dir = Path.Combine(root, "versions", version); Directory.CreateDirectory(dir); string exe = Path.Combine(dir, "NexoBar.exe"); File.WriteAllText(exe, ""); return exe; }
+    void State(string? executable) => File.WriteAllText(Path.Combine(root, "install-state.json"),
+        JsonSerializer.Serialize(new { Product = "NexoBar", Version = "0.7.3", Executable = executable }));
+    try
+    {
+        Directory.CreateDirectory(root);
+        Check(AppActivation.ResolveExecutable(root) == new InstalledExecutable(null, ExecutableSource.None), "activation: empty install root resolves nothing");
+        string v9 = Exe("0.7.9"), v10 = Exe("0.7.10"); Exe("rascunho");
+        Check(AppActivation.ResolveExecutable(root) == new InstalledExecutable(v10, ExecutableSource.Versions), "activation: versions fallback picks the highest numeric version");
+        State(v9);
+        Check(AppActivation.ResolveExecutable(root) == new InstalledExecutable(v9, ExecutableSource.InstallState), "activation: install-state.json Executable wins");
+        string outside = Path.Combine(Path.GetDirectoryName(root)!, "NexoBarOutro", "NexoBar.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(outside)!); File.WriteAllText(outside, "");
+        State(outside);
+        Check(AppActivation.ResolveExecutable(root).Source == ExecutableSource.Versions, "activation: executable outside the install root is refused");
+        State(Path.Combine(root, "versions", "0.7.9", "..", "..", "..", "NexoBarOutro", "NexoBar.exe"));
+        Check(AppActivation.ResolveExecutable(root).Source == ExecutableSource.Versions, "activation: dot-dot escape is refused");
+        string other = Path.Combine(root, "versions", "0.7.9", "outro.exe"); File.WriteAllText(other, "");
+        State(other);
+        Check(AppActivation.ResolveExecutable(root).Source == ExecutableSource.Versions, "activation: only NexoBar.exe is accepted");
+        State(Path.Combine(root, "versions", "0.8.0", "NexoBar.exe"));
+        Check(AppActivation.ResolveExecutable(root).Source == ExecutableSource.Versions, "activation: missing state executable falls back to versions");
+        File.WriteAllText(Path.Combine(root, "install-state.json"), "{ quebrado");
+        Check(AppActivation.ResolveExecutable(root) == new InstalledExecutable(v10, ExecutableSource.Versions), "activation: corrupt install-state falls back to versions");
+        Check(AppActivation.Redact(v10, root) == @"%LOCALAPPDATA%\Programs\NexoBar" + v10[root.Length..] && !AppActivation.Redact(v10, root).Contains(Path.GetTempPath().TrimEnd('\\', '/')),
+            "activation: logged path hides the user profile");
+    }
+    finally { try { Directory.Delete(Path.GetDirectoryName(Path.GetDirectoryName(root)!)!, true); } catch (Exception) { } }
 }
 Console.WriteLine($"{passed} bridge checks passed; same-user roundtrip only, cross-user ACL needs Windows native validation.");
 

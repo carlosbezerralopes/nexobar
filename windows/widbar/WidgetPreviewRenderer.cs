@@ -24,9 +24,25 @@ internal sealed class WidgetPreviewRenderer
     internal IReadOnlyList<IReadOnlyList<int>> LineCounts { get; private set; } = [];
     internal double RowGap { get; private set; }
     internal double RequiredHeight => PreviewLayoutMeasurement.Required(LineCounts, IconHeight, LineHeight, 0, 0, RowGap);
+    private int openMenus;
+    // An open context menu is anchored to its button; rebuilding the cells would close it (A5b: menu gone after 1-2.4 s).
+    internal bool MenuOpen => openMenus > 0;
+    internal event Action? MenuClosed;
+    internal bool HasBlocks => blocks.Count > 0;
     internal void Clear()
     {
         blocks.Clear(); rows.Clear(); LineCounts = [];
+    }
+    // Same cells (ids, labels, order, line counts): new readings go into the existing elements, so buttons and menus survive.
+    internal bool Refresh(IReadOnlyList<WidgetCell<DisplayIndicator>> cells, WidgetInstanceSettings instance, DisplaySnapshot options, DateTimeOffset now)
+    {
+        if (cells.Count != blocks.Count) return false;
+        for (int i = 0; i < cells.Count; i++)
+            if (cells[i].Item.Id != blocks[i].Item.Id || cells[i].Item.Label != blocks[i].Item.Label ||
+                Lines(cells[i].Item, instance, options, now).Count != blocks[i].Texts.Length) return false;
+        for (int i = 0; i < cells.Count; i++) blocks[i] = blocks[i] with { Item = cells[i].Item };
+        UpdateText(instance, options, now);
+        return true;
     }
     internal void Build(Grid root, IReadOnlyList<WidgetCell<DisplayIndicator>> cells, WidgetInstanceSettings instance,
         DisplaySnapshot options, DateTimeOffset now, Action<AppCommand>? activate = null, string slot = "1", bool demonstration = false, string? highlight = null)
@@ -73,7 +89,7 @@ internal sealed class WidgetPreviewRenderer
                 {
                     // The cell margin moves to the button, so the 1:1 layout and the measured height do not change.
                     var margin = cell.Margin; cell.Margin = new Thickness(0);
-                    var button = CreateButton(cell, margin, item, slot, activate);
+                    var button = CreateButton(cell, margin, item, slot, activate, MenuOpened, MenuDismissed);
                     target = button; placed = button;
                 }
                 SetDescription(target, item, options, now, demonstration);
@@ -87,7 +103,14 @@ internal sealed class WidgetPreviewRenderer
         LineCounts = counts;
         if (highlight is not null) AddHighlight(root, highlight);
     }
-    private static Button CreateButton(Grid cell, Thickness margin, DisplayIndicator item, string slot, Action<AppCommand> activate)
+    private void MenuOpened() => openMenus++;
+    private void MenuDismissed()
+    {
+        openMenus = Math.Max(0, openMenus - 1);
+        if (openMenus == 0) MenuClosed?.Invoke();
+    }
+    private static Button CreateButton(Grid cell, Thickness margin, DisplayIndicator item, string slot, Action<AppCommand> activate,
+        Action opened, Action closed)
     {
         var button = new Button { Content = cell, Template = BareTemplate.Value, Padding = new Thickness(0), BorderThickness = new Thickness(0),
             Margin = margin, MinWidth = 0, MinHeight = 0, UseSystemFocusVisuals = true, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
@@ -104,13 +127,23 @@ internal sealed class WidgetPreviewRenderer
         Add("Detalhe de " + item.Label, new AppCommand(AppCommand.Detail, null, null, item.Id));
         Add("Personalizar este slot…", new AppCommand(AppCommand.Settings, "widgets", slot));
         Add("Abrir o NexoBar", new AppCommand(AppCommand.Settings));
-        button.ContextFlyout = menu;
-        // The host reacts to PointerPressed and PointerReleased, so the right button is consumed there and the menu opens from the press.
+        menu.Opened += (_, _) => opened();
+        menu.Closed += (_, _) => closed();
+        // No ContextFlyout: WinUI would open it again on RightTapped. The keyboard (Shift+F10, menu key) comes through ContextRequested.
+        button.ContextRequested += (_, e) =>
+        {
+            e.Handled = true;
+            if (menu.IsOpen) return;
+            if (e.TryGetPosition(button, out var point)) menu.ShowAt(button, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = point });
+            else menu.ShowAt(button);
+        };
+        // The right button is consumed on press and release and the menu opens from the press; an unhandled right click
+        // would reach the host window as WM_CONTEXTMENU (see ContextMenuGuard).
         button.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
         {
             if (!e.GetCurrentPoint(button).Properties.IsRightButtonPressed) return;
             e.Handled = true;
-            menu.ShowAt(button, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetCurrentPoint(button).Position });
+            if (!menu.IsOpen) menu.ShowAt(button, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetCurrentPoint(button).Position });
         }), true);
         button.AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
         {

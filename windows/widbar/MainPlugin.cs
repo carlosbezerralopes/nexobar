@@ -26,11 +26,13 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private readonly DispatcherTimer renderTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private CancellationTokenSource? polling;
     private Task? pollTask;
-    private bool flyoutOpen, disposed, highlightShown;
+    private bool flyoutOpen, disposed, highlightShown, rebuildPending;
+    private string? builtKey;
+    private nint guardedWindow;
     private readonly WidgetGroup group;
     private string slotId;
     public MainPlugin() : this(WidgetGroup.All) { }
-    public MainPlugin(WidgetGroup group) { this.group = group; slotId = instanceSettings.ResolvedSlot(group); }
+    public MainPlugin(WidgetGroup group) { this.group = group; slotId = instanceSettings.ResolvedSlot(group); renderer.MenuClosed += MenuClosed; }
     public override string Id => WidgetGroups.PluginId(group);
     // Catalog items are generic slots; the content comes from the NexoBar app.
     public override string Name => "NexoBar · Slot " + WidgetGroups.DefaultSlot(group);
@@ -57,8 +59,35 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         preview = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         preview.Loaded += PreviewLoaded; preview.Unloaded += PreviewUnloaded;
         preview.SizeChanged += PreviewSizeChanged; preview.LayoutUpdated += PreviewLayoutUpdated;
+        // Stable barrier (the preview grid outlives every rebuild): a right click between cells never leaves the widget.
+        preview.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(SwallowRight), true);
+        preview.AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(SwallowRight), true);
+        preview.AddHandler(UIElement.RightTappedEvent, new Microsoft.UI.Xaml.Input.RightTappedEventHandler((_, e) => e.Handled = true), true);
+        preview.ContextRequested += (_, e) => e.Handled = true;
+        builtKey = null;
         Render();
         return preview;
+    }
+    private static void SwallowRight(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(sender as UIElement);
+        if (point.Properties.IsRightButtonPressed || point.Properties.PointerUpdateKind == Microsoft.UI.Input.PointerUpdateKind.RightButtonReleased)
+            e.Handled = true;
+    }
+    private void GuardContextMenu()
+    {
+        if (guardedWindow != 0 || preview?.XamlRoot?.ContentIslandEnvironment is not { } environment) return;
+        try
+        {
+            nint hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(environment.AppWindowId);
+            if (ContextMenuGuard.Attach(hwnd)) guardedWindow = hwnd;
+            ActivationLog.Write("guarda do menu de contexto: " + (guardedWindow != 0 ? "ativa" : "falhou"));
+        }
+        catch (Exception error) { ActivationLog.Write("guarda do menu de contexto: exceção " + AppActivation.Describe(error)); }
+    }
+    private void MenuClosed()
+    {
+        if (rebuildPending && !disposed) Render();
     }
     public override UIElement? CreateFlyoutContent()
     {
@@ -110,7 +139,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         measurement = measurement?.Invalidate();
         PreviewChanged?.Invoke();
     }
-    private void PreviewLoaded(object sender, RoutedEventArgs e) => measurementDirty = true;
+    private void PreviewLoaded(object sender, RoutedEventArgs e) { measurementDirty = true; GuardContextMenu(); }
     private void PreviewUnloaded(object sender, RoutedEventArgs e) => InvalidateMeasurement();
     private void PreviewSizeChanged(object sender, SizeChangedEventArgs e) => measurementDirty = true;
     private void PreviewLayoutUpdated(object? sender, object e)
@@ -243,7 +272,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 Options = snapshot is null ? null : snapshot.WidgetOptions with { HighlightUntil = null }, snapshot?.MemoryNominal, snapshot?.StackedQuotas,
                 snapshot?.DetailedCountdown, snapshot?.ShowQuotaReset, snapshot?.GpuMemory, ShowNames = instanceSettings.ShowNamesFor(snapshot?.WidgetOptions.ShowNames),
                 Width = PreviewLogicalWidth,
-                Cells = cells.Select(cell => new { cell.Row, cell.Column, cell.Item.Id, cell.Item.ShowTemperature,
+                Cells = cells.Select(cell => new { cell.Row, cell.Column, cell.Item.Id, cell.Item.Label, cell.Item.ShowTemperature,
                     Lines = cell.Item.Reading.Windows?.Count(window => window.AccountWindow) ?? 1 }) });
             if (layoutShape != shape) { layoutRevision++; layoutShape = shape; InvalidateMeasurement(); }
             measurementCurrent = false;
@@ -251,9 +280,22 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             string? highlight = WidgetFrames.HighlightLabel(snapshot, now);
             highlightShown = highlight is not null;
             if (IsPreviewVisible && snapshot is { WidgetEnabled: true } value && cells.Count > 0)
-                renderer.Build(preview, cells, instanceSettings, value, now, Activate, slotId, highlight: highlight);
+            {
+                // Rebuild only when the cells change. A rebuild closes an open menu, so it waits for the menu to close.
+                string key = shape + "\n" + slotId + "\n" + highlight;
+                bool same = builtKey == key && renderer.HasBlocks;
+                if (same && renderer.Refresh(cells, instanceSettings, value, now)) rebuildPending = false;
+                else if (renderer.MenuOpen) rebuildPending = true;
+                else
+                {
+                    renderer.Build(preview, cells, instanceSettings, value, now, Activate, slotId, highlight: highlight);
+                    builtKey = key; rebuildPending = false;
+                }
+            }
+            else if (renderer.MenuOpen) rebuildPending = true;
             else
             {
+                builtKey = null; rebuildPending = false;
                 renderer.Clear();
                 preview.Children.Clear(); preview.RowDefinitions.Clear(); preview.ColumnDefinitions.Clear();
                 if (IsPreviewVisible) preview.Children.Add(Text(DisplayBridge.IsFresh(snapshot, now) ? WidgetFrames.EmptyText(snapshot) ?? "NexoBar · indisponível" : "NexoBar · indisponível"));
@@ -274,15 +316,23 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     // Only a user click reaches the app. The periodic read never activates anything.
     [System.Runtime.InteropServices.DllImport("user32.dll")] [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool AllowSetForegroundWindow(int processId);
-    private static Task<ActivationRoute> DeliverCoreAsync(AppCommand command) => AppActivation.DeliverAsync(command,
-        // The process that received the click may give the foreground right to the app it just reached.
-        cmd => AppCommandClient.SendAsync(cmd, isolationKey: null, connectTimeout: TimeSpan.FromMilliseconds(300), onServerProcess: pid => AllowSetForegroundWindow(pid)),
-        () => Task.FromResult(OperatingSystem.IsWindows() && AppActivation.RegisteredExecutable() is not null),
-        AppActivation.LaunchRegistered);
+    private Task<ActivationRoute> DeliverCoreAsync(AppCommand command)
+    {
+        ActivationLog.Write("clique: slot " + slotId + ", comando " + command.ToUri());
+        return AppActivation.DeliverAsync(command,
+            // The process that received the click may give the foreground right to the app it just reached.
+            cmd => AppCommandClient.SendAsync(cmd, isolationKey: null, connectTimeout: TimeSpan.FromMilliseconds(300), onServerProcess: pid => AllowSetForegroundWindow(pid)),
+            uri => AppActivation.LaunchInstalled(uri, ActivationLog.Write), ActivationLog.Write);
+    }
     private async Task<string?> DeliverAsync(AppCommand command)
     {
-        try { return await DeliverCoreAsync(command) == ActivationRoute.Fallback ? AppActivation.FallbackText : null; }
-        catch (Exception) { return AppActivation.FallbackText; }
+        try
+        {
+            var route = await DeliverCoreAsync(command);
+            ActivationLog.Write("rota final: " + route);
+            return route == ActivationRoute.Fallback ? AppActivation.FallbackText : null;
+        }
+        catch (Exception error) { ActivationLog.Write("entrega: exceção " + AppActivation.Describe(error)); return AppActivation.FallbackText; }
     }
     private async void Activate(AppCommand command)
     {
@@ -300,8 +350,11 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         disposed = true;
         if (Context is not null) Context.PreviewVisibilityChanged -= VisibilityChanged;
         renderTimer.Stop(); renderTimer.Tick -= RenderTick;
+        renderer.MenuClosed -= MenuClosed;
+        if (guardedWindow != 0) { ContextMenuGuard.Detach(guardedWindow); guardedWindow = 0; }
         polling?.Cancel();
-        if (pollTask is not null) await pollTask.ConfigureAwait(false);
+        // Stay on the UI thread: the rest of the dispose touches XAML elements.
+        if (pollTask is not null) await pollTask;
         polling?.Dispose(); polling = null;
         DisconnectPreview(); PreviewChanged = null;
         snapshot = null; settingsVisualOptions = null; preview = null;
