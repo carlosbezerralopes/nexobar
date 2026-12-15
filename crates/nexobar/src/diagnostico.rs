@@ -46,7 +46,7 @@ fn pegar_trava(caminho: &Path, espera: Duration) -> Result<Trava, ExitCode> {
             }
             Err(ErroTrava::Io(e)) => {
                 eprintln!(
-                    "nexobar diagnosticar-claude: sem acesso à trava ({})",
+                    "nexobar diagnosticar-claude: sem acesso à trava ({}); o serviço já rodou nesta pasta de telemetria?",
                     e.kind()
                 );
                 return Err(ExitCode::FAILURE);
