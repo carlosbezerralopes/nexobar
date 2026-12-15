@@ -9,7 +9,7 @@ using TextBox = System.Windows.Controls.TextBox;
 
 namespace NexoBar.Windows;
 
-// CLI folders and Claude accounts. NexoBar never reads a password or token: it opens a terminal for the person to sign in
+// CLI folders and Claude accounts (kept in servico.json by ServiceBinding, written when the window applies). NexoBar never reads a password or token: it opens a terminal for the person to sign in
 // and asks `claude auth status` one account at a time. The full e-mail is read here and nowhere else.
 internal sealed class AccountsPage : ISettingsPage
 {
@@ -17,6 +17,7 @@ internal sealed class AccountsPage : ISettingsPage
     private readonly Preferences preferences;
     private readonly StackPanel accountList = new();
     private readonly TextBlock claudeNote = SettingsControls.Note("", warn: true), codexNote = SettingsControls.Note("", warn: true);
+    private readonly TextBlock cadenceNote = SettingsControls.Note("");
     private readonly Dictionary<string, ClaudeAccountState> accountStates = [];
     private readonly Dictionary<string, TextBlock> stateBlocks = [];
     private readonly Dictionary<string, Border> stateBadges = [];
@@ -44,7 +45,7 @@ internal sealed class AccountsPage : ISettingsPage
 
         root.Children.Add(SettingsControls.Section("Contas do Claude"));
         root.Children.Add(SettingsControls.Note("Cada conta tem uma pasta própria de configuração e vira um indicador. O NexoBar só cria a pasta vazia e abre o terminal para você entrar; ele não lê nem guarda senha ou token. Contas que já estão logadas em pastas como ~\\.claude e ~\\.claude-<nome> são detectadas sozinhas, e contas repetidas não são consultadas duas vezes."));
-        root.Children.Add(SettingsControls.Note("Consulta temporária a cada 5 min ou por Atualizar Claude, uma conta por vez; nenhum terminal fica aberto entre as consultas."));
+        root.Children.Add(cadenceNote);
         root.Children.Add(accountList);
         root.Children.Add(NewAccountRow());
         root.Children.Add(SettingsControls.Note("E-mail completo só nesta página. No widget, nos logs e no diagnóstico ele aparece mascarado."));
@@ -61,6 +62,7 @@ internal sealed class AccountsPage : ISettingsPage
 
     public void OnShown()
     {
+        cadenceNote.Text = $"Consulta temporária a cada {context.Service.Tuning.AiMinutes} min (página Serviço e telemetria) ou por Atualizar Claude, uma conta por vez; nenhum terminal fica aberto entre as consultas. As pastas e as contas ficam no servico.json.";
         RefreshFolderNote();
         // Accounts may change elsewhere; rebuild when the list differs.
         if (AccountSnapshot() != snapshot) RebuildAccounts();

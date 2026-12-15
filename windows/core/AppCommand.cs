@@ -14,7 +14,7 @@ public sealed record AppCommand(string Action, string? Page = null, string? Slot
     public const string Settings = "settings";
     public const string Detail = "detail";
     public const int MaximumUriLength = 2048;
-    public static IReadOnlyList<string> Pages { get; } = ["overview", "widgets", "indicators", "stripTray", "format", "accounts", "about"];
+    public static IReadOnlyList<string> Pages { get; } = ["overview", "widgets", "indicators", "stripTray", "format", "accounts", "service", "about"];
 
     private static readonly string[] ValuedForeignFlags = ["--data-directory", "--output", "--claude-id"];
 

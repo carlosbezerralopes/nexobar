@@ -10,6 +10,7 @@ namespace NexoBar.Windows;
 internal sealed class SettingsWindow : Window
 {
     private readonly Preferences preferences;
+    private readonly ServiceBinding service;
     private readonly Func<string?> apply;
     private readonly Func<bool> widgetConnected;
     private readonly Func<string, DateTimeOffset?> slotLastRead;
@@ -34,6 +35,8 @@ internal sealed class SettingsWindow : Window
         this.preferences = preferences; this.apply = apply; this.widgetConnected = widgetConnected ?? (() => false); this.officialName = officialName ?? (_ => null);
         this.slotLastRead = slotLastRead ?? (_ => null);
         this.publishFrames = publishFrames ?? (() => { });
+        // servico.json holds the service tuning and the CLI folders and Claude accounts; join them with the profile before any page reads it.
+        service = new(preferences, ServicePaths.Resolve(preferences.SourcePath)); service.Open();
         SettingsTheme.Apply(this, preferences.SettingsTheme);
         var work = SystemParameters.WorkArea;
         Title = "NexoBar · Personalizar"; Width = Math.Min(1240, work.Width - 40); Height = Math.Min(780, work.Height - 40); MinWidth = Math.Min(980, work.Width - 40); MinHeight = Math.Min(640, work.Height - 40);
@@ -49,7 +52,7 @@ internal sealed class SettingsWindow : Window
         base.OnClosing(e);
         if (applied || e.Cancel) return;
         applied = true; Focus();
-        try { if (ValidateAll() is null) apply(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        try { if (ValidateAll() is null) Commit(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
     private IReadOnlyList<SettingsPageInfo> Pages(SettingsContext context) =>
     [
@@ -59,11 +62,12 @@ internal sealed class SettingsWindow : Window
         new("stripTray", "Faixa e bandeja", "\uE90E", "faixa bandeja opacidade monitor reservar área útil transparência taskbar", c => new StripTrayPage(c)),
         new("format", "Formato dos valores", "\uE8D2", "memória gpu cotas empilhadas renovação tempo percentual tema escuro", c => new FormatPage(c)),
         new("accounts", "Contas de IA", "\uE77B", "claude codex pasta conta contas login e-mail terminal nova conta", c => new AccountsPage(c)),
+        new("service", "Serviço e telemetria", "\uE9D2", "serviço telemetria frequência máquina ia retenção histórico publicar arquivo pasta estado atualizar pedido segundos minutos dias", c => new ServicePage(c)),
         new("about", "Sobre e diagnóstico", "\uE946", "diagnóstico requisitos inicialização iniciar com o windows canal sobre", c => new AboutPage(c)),
     ];
     private void BuildShell()
     {
-        var context = new SettingsContext(preferences, apply, widgetConnected, officialName, slotLastRead, publishFrames, this, Show);
+        var context = new SettingsContext(preferences, apply, widgetConnected, officialName, slotLastRead, publishFrames, this, Show, service);
         catalog = Pages(context);
         foreach (var info in catalog)
         {
@@ -102,11 +106,11 @@ internal sealed class SettingsWindow : Window
         var save = SettingsControls.Primary(this, "Aplicar", () =>
         {
             Focus();
-            string? error = ValidateAll() ?? apply();
+            string? error = Commit();
             if (error is not null) MessageBox.Show(error, "NexoBar");
         });
         var close = new Button { Content = "Fechar", Margin = new Thickness(10, 0, 0, 0), Padding = new Thickness(18, 6, 18, 6), MinWidth = 88 };
-        close.Click += (_, _) => { Focus(); string? error = ValidateAll() ?? apply(); if (error is null) { applied = true; Close(); } else MessageBox.Show(error, "NexoBar"); };
+        close.Click += (_, _) => { Focus(); string? error = Commit(); if (error is null) { applied = true; Close(); } else MessageBox.Show(error, "NexoBar"); };
         buttons.Children.Add(save); buttons.Children.Add(close);
         DockPanel.SetDock(buttons, Dock.Right); footer.Children.Add(buttons);
         footer.Children.Add(new TextBlock { Text = "Os widgets recebem as mudanças em até 3 s. Fechar pelo X também salva.", Foreground = SettingsTheme.Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
@@ -140,12 +144,19 @@ internal sealed class SettingsWindow : Window
     {
         var info = catalog.FirstOrDefault(p => p.Key == key); if (info is null) return;
         if (!pages.TryGetValue(key, out var page))
-            pages[key] = page = info.Create(new SettingsContext(preferences, apply, widgetConnected, officialName, slotLastRead, publishFrames, this, Show));
+            pages[key] = page = info.Create(new SettingsContext(preferences, apply, widgetConnected, officialName, slotLastRead, publishFrames, this, Show, service));
         navigating = true;
         foreach (ListBoxItem item in navigation.Items) if ((string)item.Tag == key) navigation.SelectedItem = item;
         navigating = false;
         pageHost.Child = page.Content;
         page.OnShown();
+    }
+    // Pages valid: write servico.json first (the profile keeps its mirror either way), then let the bar save. A servico.json problem is shown but never blocks the profile.
+    private string? Commit()
+    {
+        if (ValidateAll() is { } invalid) return invalid;
+        string? serviceError = service.Persist();
+        return apply() ?? serviceError;
     }
     private string? ValidateAll() => SettingsValidation.Folders(preferences) ?? pages.Values.Select(p => p.Validate()).FirstOrDefault(m => m is not null);
 }

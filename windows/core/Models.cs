@@ -26,6 +26,10 @@ public sealed class Preferences
     public string? MonitorId { get; set; }
     public string? ClaudeWorkingDirectory { get; set; }
     public string? CodexWorkingDirectory { get; set; }
+    // True once the CLI folders and Claude accounts were handed to servico.json (ServiceBinding). Those fields stay here as a mirror for the bar until the UI reads the service files.
+    public bool ServiceMigrated { get; set; }
+    // Where this profile was loaded from or saved to; the service files of an isolated profile sit beside it. Not part of the file.
+    [System.Text.Json.Serialization.JsonIgnore] public string? SourcePath { get; set; }
     public DisplayOptions Displays { get; set; } = new();
     public bool MemoryNominal { get; set; } = true;
     public bool StackedQuotas { get; set; } = true;
@@ -165,6 +169,10 @@ public sealed class Preferences
     }
     public static Preferences Load(string path)
     {
+        var loaded = LoadFile(path); loaded.SourcePath = path; return loaded;
+    }
+    static Preferences LoadFile(string path)
+    {
         try
         {
             if (!File.Exists(path) || new FileInfo(path).Length > 128 * 1024) return Fresh();
@@ -191,6 +199,7 @@ public sealed class Preferences
     static Preferences Fresh() { var fresh = new Preferences(); fresh.EnsureWidgetSlots(); return fresh; }
     public void Save(string path)
     {
+        SourcePath = path;
         Displays ??= new();
         Displays.Normalize();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
