@@ -90,6 +90,32 @@ void DiscoveryCases()
     Check(!File.Exists(shimMarker), "discovery never executes npm shims");
 }
 DiscoveryCases();
+void QuotaDiscoveryCases()
+{
+    string root = Path.Combine(args[0], "quota-discovery-" + Guid.NewGuid().ToString("N"));
+    string home = Path.Combine(root, "home"), process = Path.Combine(root, "old path");
+    string[] registered = [Path.Combine(root, "npm"), Path.Combine(root, "Kiro-Cli"), Path.Combine(root, "agy", "bin")];
+    string registeredPath = string.Join(Path.PathSeparator, registered.Select(path => $"\"{path}\""));
+    string[] clients = ["codex.cmd", "kiro-cli.exe", "agy.exe"];
+    for (int i = 0; i < clients.Length; i++)
+    {
+        Directory.CreateDirectory(registered[i]);
+        File.WriteAllText(Path.Combine(registered[i], clients[i]), "fixture de descoberta");
+    }
+    string? Locate(string client) => OwnedCommand.LocateOnPath(client, home, process, registeredPath);
+    Check(clients.All(client => OwnedCommand.LocateOnPath(Path.GetFileNameWithoutExtension(client), home, process, null) is null),
+        "o PATH antigo não tem as três CLIs");
+    for (int i = 0; i < clients.Length; i++)
+        Check(Locate(Path.GetFileNameWithoutExtension(clients[i])) == Path.Combine(registered[i], clients[i]),
+            "PATH registrado recupera " + clients[i]);
+    Directory.CreateDirectory(process);
+    string processCodex = Path.Combine(process, "codex.cmd");
+    File.WriteAllText(processCodex, "fixture de descoberta");
+    File.WriteAllText(Path.Combine(registered[0], "codex.exe"), "fixture de descoberta");
+    Check(Locate("codex") == processCodex, "o PATH do processo preserva precedência sobre o registrado");
+    Check(Locate("antigravity") is null, "o executável da IDE não substitui agy");
+}
+QuotaDiscoveryCases();
 async Task Gone(string folder)
 {
     foreach (string file in new[] { "root.pid", "child.pid" })

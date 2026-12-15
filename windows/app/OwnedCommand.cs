@@ -13,22 +13,48 @@ internal sealed class OwnedCommand : IDisposable
     private readonly HashSet<SafeFileHandle> jobs = [];
     private readonly object gate = new();
     private static readonly object spawnGate = new();
-    internal static string? Locate(string binary)
+    internal static string? Locate(string binary) => Locate(binary, out _);
+    private static string? Locate(string binary, out string? childPath)
     {
-        if (binary == "claude") return LocateClaudeNative(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            Environment.GetEnvironmentVariable("PATH"), Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        childPath = null;
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string? processPath = Environment.GetEnvironmentVariable("PATH");
+        if (binary == "claude") return LocateClaudeNative(home,
+            processPath, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        string? registeredPath = null;
+        if (binary is "codex" or "kiro-cli" or "agy")
+        {
+            // Explorer can launch the app with a PATH that predates a per-user CLI installation.
+            registeredPath = string.Join(Path.PathSeparator, PathEntries(Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine))
+                .Concat(PathEntries(Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User))));
+            // A shim may need node.exe from a registered directory too.
+            childPath = string.Join(Path.PathSeparator, PathEntries(processPath).Concat(PathEntries(registeredPath))
+                .Distinct(StringComparer.OrdinalIgnoreCase));
+        }
+        return LocateOnPath(binary, home, processPath, registeredPath);
+    }
+    private static IEnumerable<string> PathEntries(string? path) =>
+        (path ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(entry => entry.Trim('"')).Where(Path.IsPathFullyQualified);
+
+    internal static string? LocateOnPath(string binary, string home, string? processPath, string? registeredPath)
+    {
         string[] directories = [Path.Combine(home, ".local", "bin"), Path.Combine(home, ".cargo", "bin"),
-            .. (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)];
-        foreach (string extension in new[] { ".exe", ".cmd" })
-            foreach (string directory in directories)
-            {
-                string path;
-                try { path = Path.GetFullPath(Path.Combine(directory.Trim('"'), binary + extension)); }
-                catch (Exception e) when (e is ArgumentException or NotSupportedException) { continue; }
-                if (File.Exists(path)) return path;
-            }
-        return null;
+            .. PathEntries(processPath)];
+        return Search(directories) ?? Search(PathEntries(registeredPath).ToArray());
+
+        string? Search(string[] candidates)
+        {
+            foreach (string extension in new[] { ".exe", ".cmd" })
+                foreach (string directory in candidates)
+                {
+                    string path;
+                    try { path = Path.GetFullPath(Path.Combine(directory, binary + extension)); }
+                    catch (Exception e) when (e is ArgumentException or NotSupportedException) { continue; }
+                    if (File.Exists(path)) return path;
+                }
+            return null;
+        }
     }
     internal static string? LocateClaudeNative(string home, string? searchPath, string appData)
     {
@@ -68,7 +94,7 @@ internal sealed class OwnedCommand : IDisposable
     }
     internal async Task<string> Run(string binary, string[] args, NexoBar.Core.RpcExchange? rpc, CancellationToken cancellation, string? workingDirectory = null)
     {
-        string path = Locate(binary) ?? throw new IOException("CLI não instalada no PATH");
+        string path = Locate(binary, out string? childPath) ?? throw new IOException("CLI não instalada no PATH");
         string commandLine;
         string executable;
         if (path.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
@@ -100,7 +126,7 @@ internal sealed class OwnedCommand : IDisposable
                 try
                 {
                     var startup = new StartupInfo { Cb = Marshal.SizeOf<StartupInfo>(), Flags = 0x100, Input = input.Child.DangerousGetHandle(), Output = output.Child.DangerousGetHandle(), Error = error.Child.DangerousGetHandle() };
-                    IntPtr environment = EnvironmentBlock();
+                    IntPtr environment = EnvironmentBlock(childPath);
                     try
                     {
                         if (!CreateProcess(executable, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, true,
@@ -196,10 +222,11 @@ internal sealed class OwnedCommand : IDisposable
         }
     }
     private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
-    private static IntPtr EnvironmentBlock()
+    private static IntPtr EnvironmentBlock(string? childPath)
     {
         var environment = Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
             .Where(e => e.Key is string && e.Value is string).ToDictionary(e => (string)e.Key, e => (string)e.Value!, StringComparer.OrdinalIgnoreCase);
+        if (childPath is not null) environment["PATH"] = childPath;
         foreach (var pair in new Dictionary<string, string> { ["GH_PROMPT_DISABLED"] = "1", ["GIT_TERMINAL_PROMPT"] = "0", ["CI"] = "1", ["BROWSER"] = "false", ["NO_COLOR"] = "1" }) environment[pair.Key] = pair.Value;
         return Marshal.StringToHGlobalUni(string.Join('\0', environment.OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase).Select(e => e.Key + "=" + e.Value)) + "\0\0");
     }
