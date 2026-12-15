@@ -128,6 +128,7 @@ impl Sensores for SensoresMacos {
 fn rodar_ps() -> Option<String> {
     let mut filho = Command::new("/bin/ps")
         .args(["-Aceo", "pid=,pcpu=,rss=,comm="])
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

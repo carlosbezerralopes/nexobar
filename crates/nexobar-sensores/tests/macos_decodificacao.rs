@@ -413,13 +413,16 @@ fn sem_smc_as_temperaturas_ficam_nulas_com_motivo_e_nunca_zero() {
     assert_eq!(j["ventoinhas_rpm"], Json::Null);
 }
 
-fn python() -> Option<&'static str> {
-    ["python3", "python"].into_iter().find(|p| {
-        std::process::Command::new(p)
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-    })
+fn python() -> &'static str {
+    ["python3", "python"]
+        .into_iter()
+        .find(|p| {
+            std::process::Command::new(p)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
+        .expect("Python 3 ausente: o oráculo do contrato não pode ser dispensado")
 }
 
 fn raiz() -> PathBuf {
@@ -429,10 +432,7 @@ fn raiz() -> PathBuf {
 /// O oráculo do contrato (`scripts/conferir-telemetria.py`) aceita o `atual.json` montado.
 #[test]
 fn o_conferidor_do_contrato_aceita_o_atual_do_mac() {
-    let Some(py) = python() else {
-        eprintln!("sem Python 3: o conferidor do contrato não rodou");
-        return;
-    };
+    let py = python();
     let mut m = Montador::novo();
     let _ = m.montar(&coleta(0));
     let ts = std::time::SystemTime::now()
@@ -444,11 +444,19 @@ fn o_conferidor_do_contrato_aceita_o_atual_do_mac() {
         std::env::temp_dir().join(format!("nexobar-mac-decodificacao-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&pasta);
     std::fs::create_dir_all(&pasta).unwrap();
+    let arquivo = pasta.join("atual.json");
     std::fs::write(
-        pasta.join("atual.json"),
+        &arquivo,
         format!("{}\n", serde_json::to_string(&atual).unwrap()),
     )
     .unwrap();
+    // O conferidor exige 0700 na pasta e 0600 no arquivo (contrato, seção de permissões).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&pasta, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&arquivo, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let o = std::process::Command::new(py)
         .arg(raiz().join("scripts/conferir-telemetria.py"))
         .arg("--pasta")
