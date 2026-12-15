@@ -11,7 +11,7 @@ fn main() {
     use nexobar_sensores::SensoresWindows;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    let mut s = SensoresWindows::novo();
+    let mut s = SensoresWindows::novo().com_servico_de_sensores();
     std::thread::sleep(Duration::from_secs(2));
     let _descartada = s.ler();
     std::thread::sleep(Duration::from_secs(2));

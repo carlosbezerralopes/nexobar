@@ -4,6 +4,7 @@ mod d3dkmt;
 mod disco;
 mod nvml;
 mod pdh;
+mod pipe;
 mod processos;
 mod sistema;
 
@@ -69,8 +70,13 @@ impl SensoresWindows {
         }
     }
 
-    /// Liga a temperatura da CPU (o helper elevado, pelo pipe `NexoBar.Sensors.v1`, é a
-    /// unidade R4b). Sem ela, `cpu.temp` é `null` com `motivo`.
+    /// Liga a temperatura da CPU pelo serviço `NexoBar Sensores` (pipe `NexoBar.Sensors.v1`).
+    /// Sem o serviço, ou com amostra velha ou inválida, `cpu.temp` é `null` com `motivo`.
+    pub fn com_servico_de_sensores(self) -> Self {
+        self.com_temperatura_cpu(pipe::temperatura_cpu)
+    }
+
+    /// Liga uma fonte de temperatura da CPU própria. Sem ela, `cpu.temp` é `null` com `motivo`.
     pub fn com_temperatura_cpu(
         mut self,
         fonte: impl FnMut() -> Option<f64> + Send + 'static,

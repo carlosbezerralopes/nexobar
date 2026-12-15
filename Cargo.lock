@@ -187,6 +187,7 @@ dependencies = [
  "libloading",
  "nexobar-contrato",
  "nexobar-motor",
+ "serde",
  "serde_json",
  "windows-sys",
 ]
