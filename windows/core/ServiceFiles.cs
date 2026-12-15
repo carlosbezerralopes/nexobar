@@ -29,6 +29,13 @@ public sealed record TelemetryEnvironment(Func<string, string?> Variable, string
 
 public sealed record ServiceGpu(string Id, string? Name, string? Pci, GpuVendor Vendor, bool Integrated, double? TotalMb);
 
+// The old in-process collectors run only when no service is writing the files and none has ever been seen here (its heartbeat file is not there).
+// A service that stopped, crashed or is being replaced by the installer leaves the values unavailable; the app never queries a provider in its place.
+public static class ServiceFallback
+{
+    public static bool ShouldCollect(ServiceState state, bool serviceExpected) => state == ServiceState.Absent && !serviceExpected;
+}
+
 public sealed record ServiceProbe(ServiceState State, ServiceView? View, bool ServiceExpected, string Detail);
 
 public sealed record AiAccount(string Client, string Id, string? Label, string? Plan, string? Key, long? Read, string? Error,

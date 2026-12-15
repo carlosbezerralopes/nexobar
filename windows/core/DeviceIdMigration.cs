@@ -71,13 +71,27 @@ public static class DeviceIdMigration
                 if (files.FirstOrDefault() is { } hit) { Match(old.id, hit); learned[old.id] = hit.Id; olds.Remove(old); files.Remove(hit); }
         }
 
+        // B2. An old identifier that Phase B could not pair describes a GPU that Phase A matched by address: the old collector ran while the service
+        // was away and Discover added it again. It is the same GPU, so the alias is learned and the duplicate goes (with its slot entries).
+        var duplicates = new HashSet<string>(StringComparer.Ordinal);
+        var spare = gpus.Where(g => matchedFile.Contains(g.Id)).ToList();
+        var leftovers = legacy.Where(x => !matchedPref.Contains(x.id)).ToList();
+        foreach (var vendor in leftovers.Select(x => x.hint!.Vendor).Distinct().ToArray())
+            foreach (var old in leftovers.Where(x => x.hint!.Vendor == vendor).OrderBy(x => x.hint!.Integrated == true ? 0 : 1).ThenBy(x => x.hint!.Ordinal).ThenBy(x => x.index).ToArray())
+            {
+                bool Fits(ServiceGpu g) => g.Vendor == vendor && (old.hint!.Device is null || g.Pci is not null && DeviceId.PciParts(g.Pci) is { } parts && parts.Device == old.hint.Device);
+                var hit = spare.FirstOrDefault(g => Fits(g) && g.Integrated == (old.hint!.Integrated ?? false)) ?? spare.FirstOrDefault(Fits);
+                if (hit is null) continue;
+                learned[old.id] = hit.Id; duplicates.Add(old.id); spare.Remove(hit);
+            }
+
         // C. A gpu:<n> that was never matched and still names a GPU in the file keeps its place; its address is stored below.
         foreach (var id in prefIds.Where(id => !matchedPref.Contains(id) && DeviceId.IsCanonical(id, "gpu") && !preferences.DevicePci.ContainsKey(id)))
             if (gpus.FirstOrDefault(g => g.Id == id && !matchedFile.Contains(g.Id)) is { } gpu) Match(id, gpu);
 
         // A target already held by another indicator: a gpu:<n> created before the migration and never matched is dropped (its slots go to the
         // migrated one); any other holder (a GPU that left, or changed order) is parked under its address so it returns by Phase A.
-        var dropped = new HashSet<string>(StringComparer.Ordinal);
+        var dropped = new HashSet<string>(duplicates, StringComparer.Ordinal);
         var taken = new HashSet<string>(prefIds.Concat(map.Values), StringComparer.Ordinal);
         foreach (string target in map.Values.ToArray())
             if (prefIds.Contains(target) && !matchedPref.Contains(target))

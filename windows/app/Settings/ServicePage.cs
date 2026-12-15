@@ -42,8 +42,10 @@ internal sealed class ServicePage : ISettingsPage
         root.Children.Add(SettingsControls.Row("Histórico a cada", "Avançado. Uma linha do histórico a cada tantos segundos, de \"Máquina a cada\" até 300 (padrão 30).",
             Number("segundos", ServiceTuning.MachineMin, ServiceTuning.HistoryMax, t => t.HistoryS, (t, v) => t with { HistoryS = v }, "Histórico em segundos")));
         var publish = SettingsControls.Switch(service.Tuning.Publish, on => service.Tuning = service.Tuning with { Publish = on }, "Publicar telemetria em arquivo");
-        refreshFields.Add(() => publish.IsChecked = service.Tuning.Publish);
-        root.Children.Add(SettingsControls.Row("Publicar telemetria em arquivo", "Os outros programas (esteira, widgets, outras máquinas) leem a pasta de telemetria. Desligado, o contrato manda o serviço gravar numa pasta privada, sem histórico, e apagar os arquivos da pasta pública (o serviço desta versão ainda não faz isso).", publish));
+        // The service has no private-folder mode yet (decision D4): turning it off would only write a key nothing honors. A file that already says off can still be turned back on.
+        void SyncPublish() { publish.IsChecked = service.Tuning.Publish; publish.IsEnabled = !service.Tuning.Publish; }
+        SyncPublish(); refreshFields.Add(SyncPublish);
+        root.Children.Add(SettingsControls.Row("Publicar telemetria em arquivo", "Os outros programas (esteira, widgets, outras máquinas) leem a pasta de telemetria. Ligado e fixo nesta versão: o modo sem publicação (pasta privada, sem histórico) ainda não existe no serviço, por isso a chave fica bloqueada.", publish));
         root.Children.Add(SettingsControls.Note("A frequência da IA é por conta: o serviço consulta a Claude, o Codex, o Kiro e o Antigravity cada um no seu ritmo, e respeita 30 s entre uma consulta e um pedido seu."));
 
         root.Children.Add(SettingsControls.Section("Estado do serviço"));

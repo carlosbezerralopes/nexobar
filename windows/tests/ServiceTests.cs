@@ -64,7 +64,12 @@ static class ServiceTests
         var late = ServiceFiles.Probe(Env(beat), DateTimeOffset.FromUnixTimeSeconds(Ts + 30));
         check(late.State == ServiceState.Waiting && late.ServiceExpected, "service: alive heartbeat with a late atual.json is Waiting, never a reason to collect");
         var dead = ServiceFiles.Probe(Env(beat), DateTimeOffset.FromUnixTimeSeconds(Ts + 200));
-        check(dead.State == ServiceState.Absent && dead.ServiceExpected, "service: a heartbeat that stopped means Absent, and a service is expected (the first CLI query waits)");
+        check(dead.State == ServiceState.Absent && dead.ServiceExpected, "service: a heartbeat that stopped means Absent, and a service is expected");
+        check(!ServiceFallback.ShouldCollect(dead.State, dead.ServiceExpected) && !ServiceFallback.ShouldCollect(late.State, late.ServiceExpected) && !ServiceFallback.ShouldCollect(ServiceState.Active, true), "service: a stale or late service never makes the app start its own CLI or sensor readers");
+        check(ServiceFallback.ShouldCollect(ServiceState.Absent, false), "service: the old collectors run only when no service was ever seen here");
+        string repoRoot = Path.GetFullPath(Path.Combine(FixturesFolder(), "..", ".."));
+        string bar = File.ReadAllText(Path.Combine(repoRoot, "windows", "app", "BarWindow.cs"));
+        check(bar.Contains("ServiceBinding.MigrateIfNeeded(") && bar.Contains("ServiceFallback.ShouldCollect(serviceState, serviceExpected)) Collect(now)") && bar.Contains("QueryLock.Acquire("), "app: the bar migrates the profile to servico.json at startup, collects only through ServiceFallback and honors the query lock");
         string onlyState = folder("m-state"); Write(onlyState, "estado.json", new JsonObject { ["v"] = 1, ["pid"] = 1, ["produtor"] = "nexobar/0.8.0 (windows)", ["ultimo_tique"] = Ts });
         check(ServiceFiles.Probe(Env(onlyState), Now).State == ServiceState.Waiting, "service: a heartbeat without atual.json yet (starting) is Waiting");
         string foreign = folder("m-foreign"); Write(foreign, "estado.json", new JsonObject { ["v"] = 1, ["pid"] = 1, ["produtor"] = "outro/1", ["ultimo_tique"] = Ts });
@@ -317,11 +322,25 @@ static class ServiceTests
         // Disks: the id is the physical drive number in both producers, so a profile with disk:0 keeps it.
         var disks = LegacyProfile(); DeviceIdMigration.Apply(disks, [IntelGpu, NvidiaGpu]);
         check(disks.Indicators.Any(x => x.Id == "disk:0" && x.Label == "SSD") && Ids(disks.Displays.WidgetSlots![0]).Contains("disk:0"), "migration: the disk id disk:<n> is the same in both producers and is kept");
+        // The old collector ran while the service was away: gpu:/gpu-nvidia/0 became a second, enabled indicator next to the migrated gpu:0.
+        var dup = LegacyProfile(); DeviceIdMigration.Apply(dup, [IntelGpu, NvidiaGpu]); dup.GpuAliases.Clear();
+        dup.Indicators.Add(new(LhmNvidia, "GPU 2")); dup.Displays.WidgetSlots![0].Items.Add(new(LhmNvidia, 2, 0)); dup.Displays.WidgetKnownIds.Add(LhmNvidia); dup.Displays.Normalize();
+        bool dupChanged = DeviceIdMigration.Apply(dup, [IntelGpu, NvidiaGpu]);
+        check(dupChanged && dup.Indicators.Count(x => x.Id.StartsWith("gpu:")) == 2 && !dup.Indicators.Any(x => x.Id == LhmNvidia) && dup.GpuAliases[LhmNvidia] == "gpu:1" && !dup.Displays.WidgetSlots![0].Items.Any(x => x.Id == LhmNvidia) && !dup.Displays.WidgetKnownIds.Contains(LhmNvidia),
+            "migration: an old id the collector re-created while the service was away is the same GPU: the alias is learned and the duplicate leaves the profile and the slots");
+        check(!DeviceIdMigration.Apply(dup, [IntelGpu, NvidiaGpu]) && !dup.Discover(fallbackReadings(dup)), "migration: after that the old collector's reading maps to one indicator");
+        // Two old NVIDIA ids and one NVIDIA GPU in the file: only the first pairs; the other stays (its hardware may return).
+        var oneOfTwo = LegacyProfile(); DeviceIdMigration.Apply(oneOfTwo, [IntelGpu, NvidiaGpu]); oneOfTwo.GpuAliases.Clear();
+        oneOfTwo.Indicators.Add(new("gpu:/gpu-nvidia/0", "GPU velha")); oneOfTwo.Indicators.Add(new("gpu:/gpu-nvidia/1", "GPU outra"));
+        DeviceIdMigration.Apply(oneOfTwo, [IntelGpu, NvidiaGpu]);
+        check(!oneOfTwo.Indicators.Any(x => x.Id == "gpu:/gpu-nvidia/0") && oneOfTwo.Indicators.Any(x => x.Id == "gpu:/gpu-nvidia/1" && x.Label == "GPU outra"), "migration: with two old ids for one GPU only one is a duplicate; the other is kept");
         // A profile with a hostile or oversized identity map loads clean.
         var hostile = new Preferences(); hostile.DevicePci = new() { ["gpu:0"] = "not a pci", ["gpu:1"] = "10de:2b85@01:00.0" }; hostile.GpuAliases = new() { ["x"] = "cpu", ["gpu:/y"] = "gpu:0" };
         string hostileFile = Path.Combine(folder("mig-bad"), "indicators.json"); hostile.Save(hostileFile);
         check(Preferences.Load(hostileFile) is { } h && h.DevicePci.Count == 1 && h.GpuAliases.Count == 1, "migration: an invalid address or alias in the profile is dropped on load");
     }
+
+    static Reading[] fallbackReadings(Preferences p) => [new Reading(p.CanonicalId(LhmNvidia), "NVIDIA GeForce RTX 5090", Now, 5, Vendor: GpuVendor.Nvidia)];
 
     static void Devices(Action<bool, string> check)
     {

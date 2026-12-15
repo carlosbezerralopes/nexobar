@@ -62,6 +62,9 @@ public sealed class ServiceBinding
         baseline = Snapshot(fileClaudeFolder, fileCodexFolder, fileMainLabel ?? MainLabel, fileAccounts, fileIgnored);
         baselineClaudeFolder = fileClaudeFolder; baselineCodexFolder = fileCodexFolder;
 
+        // The file wins where it speaks: the main account's label too, or the next Persist would write the profile's label over an outside edit.
+        if (fileMainLabel is not null && preferences.Indicators.FindIndex(p => p.Id == ClaudeSources.MainId) is >= 0 and int main)
+            preferences.Indicators[main] = preferences.Indicators[main] with { Label = Preferences.SafeLabel(fileMainLabel, "Claude") };
         if (fileClaudeFolder is not null) preferences.ClaudeWorkingDirectory = fileClaudeFolder;
         if (fileCodexFolder is not null) preferences.CodexWorkingDirectory = fileCodexFolder;
         var accounts = fileAccounts.ToList();

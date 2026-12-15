@@ -28,7 +28,6 @@ internal sealed class BarWindow : Window, IDisposable
     private ServiceState serviceState = ServiceState.Absent;
     private bool serviceExpected;
     private string serviceDetail = "Sem serviço NexoBar";
-    private readonly DateTimeOffset started = DateTimeOffset.UtcNow;
     private DateTimeOffset lastViewTime;
     private readonly Dictionary<string, DateTimeOffset> observedQuota = [];
     private readonly DispatcherTimer refresh;
@@ -92,7 +91,14 @@ internal sealed class BarWindow : Window, IDisposable
     {
         // Create the message hooks without briefly showing a disabled bar.
         new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
-        if (preferences.DetectClaudeAccounts()) Save();
+        bool detected = preferences.DetectClaudeAccounts();
+        // The profile's folders and accounts go to servico.json once, before the service (which reads only that file) has to guess them.
+        if (!preferences.ServiceMigrated)
+        {
+            string? failure = ServiceBinding.MigrateIfNeeded(preferences, ServicePaths.Resolve(preferencesPath));
+            if (failure is null) detected = true; else System.Diagnostics.Trace.TraceWarning("NexoBar: migração para servico.json adiada: " + failure);
+        }
+        if (detected) Save();
         if (!isolated) ProtocolRegistration.RepairIfOwned();
         if (preferences.Displays.BarEnabled) Show(); else Tick();
     }
@@ -103,12 +109,12 @@ internal sealed class BarWindow : Window, IDisposable
         history.Prune(now);
         watcher.Ensure(telemetry.Folders);
         ApplyService(ServiceFiles.Probe(telemetry, now, view), now);
-        if (serviceState == ServiceState.Absent) Collect(now);
+        if (ServiceFallback.ShouldCollect(serviceState, serviceExpected)) Collect(now);
         UpdateDisplays();
         Render();
         detail?.Refresh();
     }
-    // The collectors of the app itself: the behavior before the service, kept only while no service writes the files.
+    // The collectors of the app itself: the behavior before the service, kept only while no service has ever written here (ServiceFallback).
     private void Collect(DateTimeOffset now)
     {
         if (!sensorsPending)
@@ -116,8 +122,6 @@ internal sealed class BarWindow : Window, IDisposable
             sensorsPending = true;
             _ = ReadSensors(collection.Token);
         }
-        // A service was seen here before (its heartbeat file exists): give it time to start at logon before the first CLI query, so a query is never doubled.
-        if (serviceExpected && now - started < TimeSpan.FromSeconds(30)) return;
         foreach (var pref in preferences.Indicators.Where(p => p.Enabled && Preferences.IsProvider(p.Id)).ToArray())
         {
             if (pending.Contains(pref.Id) || nextPoll.GetValueOrDefault(pref.Id) > now) continue;
@@ -129,14 +133,15 @@ internal sealed class BarWindow : Window, IDisposable
     // Service mode change: a service that appears stops the collectors (and drops what they were running); one that goes away starts them again.
     private void ApplyService(ServiceProbe probe, DateTimeOffset now)
     {
-        var before = serviceState;
+        bool wasCollecting = ServiceFallback.ShouldCollect(serviceState, serviceExpected);
         serviceState = probe.State; serviceExpected = probe.ServiceExpected; serviceDetail = probe.Detail;
-        if (before == ServiceState.Absent && serviceState != ServiceState.Absent)
+        bool collecting = ServiceFallback.ShouldCollect(serviceState, serviceExpected);
+        if (wasCollecting && !collecting)
         {
             collection.Cancel(); collection = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             pending.Clear(); nextPoll.Clear(); readings.Clear(); sensorsPending = false;
         }
-        else if (before != ServiceState.Absent && serviceState == ServiceState.Absent)
+        else if (!wasCollecting && collecting)
         {
             view = null; observedQuota.Clear(); readings.Clear(); nextPoll.Clear();
         }
@@ -197,8 +202,13 @@ internal sealed class BarWindow : Window, IDisposable
         string? folder = FolderFor(id);
         ai ??= new(preferences);
         var reader = ai;
-        // Process/pipe operations start on a worker; CLI activity never blocks the WPF dispatcher.
-        var value = await Task.Run(() => reader.Read(id, token), token).ContinueWith(t =>
+        string lockFolder = telemetry.Folders.FirstOrDefault(Directory.Exists) ?? "";
+        // Process/pipe operations start on a worker; CLI activity never blocks the WPF dispatcher. The service's per-client lock is honored: a query it holds is not doubled.
+        var value = await Task.Run(() =>
+        {
+            using var gate = QueryLock.Acquire(lockFolder.Length == 0 ? null : lockFolder, ClaudeSources.IsClaudeId(id) ? "claude" : id, TimeSpan.Zero);
+            return gate is null ? AIReader.Unavailable(id, DateTimeOffset.UtcNow, "Outra consulta desta conta está em andamento") : reader.Read(id, token);
+        }, token).ContinueWith(t =>
             t.Status == TaskStatus.RanToCompletion ? t.Result : AIReader.Unavailable(id, DateTimeOffset.UtcNow, "Consulta cancelada"), TaskScheduler.Default);
         // A service took over while the query ran: its result is not shown, so the file stays the only source.
         if (disposed || token.IsCancellationRequested) return;
@@ -209,13 +219,13 @@ internal sealed class BarWindow : Window, IDisposable
         NotifyRenewals(value);
         Render(); detail?.Refresh();
     }
-    private bool HasReading(string id) => serviceState == ServiceState.Absent ? readings.ContainsKey(id) : view?.Has(id) == true;
+    private bool HasReading(string id) => ServiceFallback.ShouldCollect(serviceState, serviceExpected) ? readings.ContainsKey(id) : view?.Has(id) == true;
     private string? HardwareNameOf(string id) =>
-        (serviceState == ServiceState.Absent ? readings.GetValueOrDefault(id) : view?.Hardware(id, DateTimeOffset.UtcNow)) is { HardwareName: { Length: > 0 } hardwareName } ? hardwareName :
+        (ServiceFallback.ShouldCollect(serviceState, serviceExpected) ? readings.GetValueOrDefault(id) : view?.Hardware(id, DateTimeOffset.UtcNow)) is { HardwareName: { Length: > 0 } hardwareName } ? hardwareName :
         id == "memory" ? "Memória" : null;
     private Reading Current(string id)
     {
-        if (serviceState != ServiceState.Absent)
+        if (!ServiceFallback.ShouldCollect(serviceState, serviceExpected))
         {
             var at = DateTimeOffset.UtcNow;
             string label = preferences.Indicators.FirstOrDefault(p => p.Id == id)?.Label ?? id;
