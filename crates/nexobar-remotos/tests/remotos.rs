@@ -551,7 +551,8 @@ fn o_conferidor_python_aceita_a_saida() {
     std::thread::sleep(Duration::from_millis(300));
     r.parar();
     let pasta = c.raiz.join("telemetria");
-    fs::write(pasta.join("atual.json"), &boa).unwrap();
+    // Mesma escrita do serviço (0600 no POSIX): o conferidor exige 0600 em todo arquivo.
+    nexobar_armazem::atomico::gravar_atomico_volatil(&pasta.join("atual.json"), &boa).unwrap();
     let ts = serde_json::from_slice::<Value>(&boa).unwrap()["ts"]
         .as_i64()
         .unwrap();
@@ -592,4 +593,43 @@ fn o_conferidor_python_aceita_a_saida() {
         assert!(arquivo == "ia.json" || arquivo == "estado.json", "{texto}");
     }
     assert!(saida.status.success(), "{texto}");
+}
+
+/// Contrato (seção 3): pastas 0700 e arquivos 0600 no POSIX.
+#[cfg(unix)]
+#[test]
+fn arquivos_e_pastas_do_modulo_saem_com_0600_e_0700() {
+    use std::os::unix::fs::PermissionsExt;
+    let modo = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let c = Cenario::novo("modos");
+    c.linhas(&fixture("atual-rev2-windows.json"));
+    let lista = [entrada("m", "linux", &[&["alfa"]])];
+    let mut r = Remotos::novo(c.remotos.clone(), c.opcoes(Some(50), 60_000));
+    r.aplicar(&lista, 5, Duration::from_millis(50));
+    esperar("leitura, estado e histórico gravados", || {
+        c.json("m.json").is_some()
+            && c.estado("m").is_some()
+            && fs::read_dir(c.remotos.join("m")).is_ok_and(|mut d| d.next().is_some())
+    });
+    r.parar();
+    let historico = fs::read_dir(c.remotos.join("m"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    for p in [
+        c.raiz.join("telemetria"),
+        c.remotos.clone(),
+        c.remotos.join("m"),
+    ] {
+        assert_eq!(modo(&p), 0o700, "{p:?}");
+    }
+    for p in [
+        c.remotos.join("m.json"),
+        c.remotos.join("m.estado.json"),
+        historico,
+    ] {
+        assert_eq!(modo(&p), 0o600, "{p:?}");
+    }
 }
