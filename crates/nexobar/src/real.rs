@@ -54,6 +54,42 @@ pub(crate) fn nome_do_host() -> String {
         .unwrap_or_else(|| "windows".to_string())
 }
 
+/// O Claude real: só o `claude.exe` nativo, contas pelo `.claude.json` e terminal temporário.
+fn claude_real(home: &std::path::Path, processos: &Arc<dyn Processos>) -> Arc<dyn Provedor> {
+    let app_data = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join("AppData").join("Roaming"));
+    let localizador_claude = LocalizadorClaude {
+        home: home.to_path_buf(),
+        path: std::env::var("PATH").ok(),
+        app_data,
+    };
+    let dirs_ambiente: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .into_iter()
+        .filter(|p| p.is_absolute())
+        .collect();
+    Arc::new(ProvedorClaude::novo(
+        home.to_path_buf(),
+        dirs_ambiente,
+        Arc::new(localizador_claude),
+        Arc::clone(processos),
+    ))
+}
+
+/// O provedor do Claude sozinho, para `nexobar diagnosticar-claude`.
+pub(crate) fn provedor_claude() -> Result<Arc<dyn Provedor>, &'static str> {
+    let home = std::env::home_dir()
+        .filter(|h| h.is_absolute())
+        .ok_or("sem pasta pessoal (defina USERPROFILE)")?;
+    let processos: Arc<dyn Processos> = Arc::new(ProcessosEmCache::novo(
+        Arc::new(ProcessosDoSistema),
+        VALIDADE_PROCESSOS,
+    ));
+    Ok(claude_real(&home, &processos))
+}
+
 /// Dependências reais, ou o motivo de não haver. Com `aquecer` (passo único), os sensores já
 /// têm uma referência quando o motor lê: sem ela, `ssd.ativo` e a taxa de disco saem ausentes.
 pub(crate) fn dependencias(aquecer: bool) -> Result<Dependencias, &'static str> {
@@ -70,26 +106,7 @@ pub(crate) fn dependencias(aquecer: bool) -> Result<Dependencias, &'static str> 
         std::thread::sleep(AQUECIMENTO);
     }
     let sensores = SensoresComSessoes::novo(Box::new(hardware), Arc::clone(&processos));
-    let app_data = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join("AppData").join("Roaming"));
-    let localizador_claude = LocalizadorClaude {
-        home: home.clone(),
-        path: std::env::var("PATH").ok(),
-        app_data,
-    };
-    let dirs_ambiente: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .into_iter()
-        .filter(|p| p.is_absolute())
-        .collect();
-    let claude: Arc<dyn Provedor> = Arc::new(ProvedorClaude::novo(
-        home.clone(),
-        dirs_ambiente,
-        Arc::new(localizador_claude),
-        Arc::clone(&processos),
-    ));
+    let claude = claude_real(&home, &processos);
     let localizador: Arc<dyn Localizador> = Arc::new(
         LocalizadorSistema::do_ambiente().ok_or("sem pasta pessoal (defina USERPROFILE)")?,
     );

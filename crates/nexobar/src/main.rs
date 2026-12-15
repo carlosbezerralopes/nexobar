@@ -6,6 +6,7 @@
 //! nexobar estado
 //! nexobar config get [chave] | config set <chave> <valor>
 //! nexobar pedir <claude|codex|kiro|antigravity|copilot|todos>
+//! nexobar diagnosticar-claude [--espera <segundos>]
 //! ```
 //!
 //! - `servico`: o serviço de telemetria. `--uma-vez` roda um passo e sai. `--sintetico` usa
@@ -15,6 +16,8 @@
 //!   sistemas recusa até as unidades R3a e R5a.
 //! - `--linha`, `--conky`, `--json`: leitores do `atual.json` (ver `leitor.rs`).
 //! - `estado`, `config`, `pedir`: visualizam e editam o que o contrato deixa para a CLI.
+//! - `diagnosticar-claude`: consulta real do `/usage` por conta, sob a trava `ia.claude.lock`, sem
+//!   gravar na pasta canônica (só Windows até a R3a).
 //!
 //! Códigos de saída: 0 ok, 1 falha de E/S ou dado inválido, 2 uso, 3 serviço já em execução.
 
@@ -23,6 +26,7 @@
 #[cfg_attr(not(windows), allow(dead_code))]
 mod claude;
 mod config;
+mod diagnostico;
 mod estado;
 mod leitor;
 mod pedir;
@@ -41,7 +45,8 @@ const USO: &str = "uso: nexobar servico [--uma-vez] [--sintetico]
        nexobar --linha | --conky | --json
        nexobar estado
        nexobar config get [chave] | config set <chave> <valor>
-       nexobar pedir <claude|codex|kiro|antigravity|copilot|todos>";
+       nexobar pedir <claude|codex|kiro|antigravity|copilot|todos>
+       nexobar diagnosticar-claude [--espera <segundos>]";
 
 fn nome_do_so(so: So) -> &'static str {
     match so {
@@ -122,6 +127,66 @@ fn servico(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `nexobar diagnosticar-claude`: o provedor real do Claude, sob a trava, sem gravar na pasta
+/// canônica.
+fn diagnosticar_claude(args: &[String]) -> ExitCode {
+    let Some(espera) = diagnostico::espera_dos_argumentos(args) else {
+        eprintln!("{}", diagnostico::USO);
+        return ExitCode::from(2);
+    };
+    let Ok(pastas) = pastas_ou_falha() else {
+        return ExitCode::FAILURE;
+    };
+    let cfg = match std::fs::read(pastas.servico_json()) {
+        Ok(b) => match serde_json::from_slice::<nexobar_contrato::Servico>(&b) {
+            Ok(c) if c.v == 1 => c,
+            _ => {
+                eprintln!("nexobar diagnosticar-claude: servico.json fora do contrato");
+                return ExitCode::FAILURE;
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => nexobar_contrato::Servico {
+            v: 1,
+            ..Default::default()
+        },
+        Err(e) => {
+            eprintln!(
+                "nexobar diagnosticar-claude: servico.json ilegível ({})",
+                e.kind()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let provedor = match provedor_claude_real() {
+        Ok(p) => p,
+        Err(motivo) => {
+            eprintln!("nexobar diagnosticar-claude: {motivo}");
+            return ExitCode::from(2);
+        }
+    };
+    let agora = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    diagnostico::diagnosticar(
+        provedor.as_ref(),
+        &cfg,
+        &pastas.ia_lock("claude"),
+        espera,
+        agora,
+        &mut std::io::stdout(),
+    )
+}
+
+#[cfg(windows)]
+fn provedor_claude_real() -> Result<Arc<dyn nexobar_motor::Provedor>, &'static str> {
+    real::provedor_claude()
+}
+
+#[cfg(not(windows))]
+fn provedor_claude_real() -> Result<Arc<dyn nexobar_motor::Provedor>, &'static str> {
+    Err("ainda não há terminal do Claude para esta plataforma (R3a)")
+}
+
 /// Host e dependências reais do Windows.
 #[cfg(windows)]
 fn dependencias_reais(aquecer: bool) -> Result<(String, Dependencias), &'static str> {
@@ -160,6 +225,7 @@ fn main() -> ExitCode {
         Some("estado") if resto.is_empty() => estado::executar(),
         Some("config") => config::executar(resto),
         Some("pedir") => pedir::executar(resto),
+        Some("diagnosticar-claude") => diagnosticar_claude(resto),
         _ => {
             eprintln!("{USO}");
             ExitCode::from(2)
