@@ -1,0 +1,21 @@
+[package]
+name = "nexobar"
+version = "0.0.0"
+description = "CLI do NexoBar: `servico` (telemetria), leitores, `estado`, `config` e `pedir`."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nexobar"
+path = "src/main.rs"
+
+[dependencies]
+nexobar-armazem = { version = "0.0.0", path = "../nexobar-armazem" }
+nexobar-contrato = { version = "0.0.0", path = "../nexobar-contrato" }
+nexobar-motor = { version = "0.0.0", path = "../nexobar-motor" }
+serde_json = "1"
+
+[lints]
+workspace = true
