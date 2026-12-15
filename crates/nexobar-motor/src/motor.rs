@@ -57,6 +57,8 @@ const IDADE_TMP_CONFIG: Duration = Duration::from_secs(60);
 /// O motor pergunta aos provedores quais contas existem a cada minuto.
 const INTERVALO_DESCOBERTA_S: i64 = 60;
 /// Intervalo do laço de [`Motor::executar`]: varre pedidos e `servico.json` a cada segundo.
+/// Intervalo da leitura de atividade das sessões locais.
+const INTERVALO_ATIVIDADE_S: i64 = 10;
 const PASSO: Duration = Duration::from_secs(1);
 
 /// Quem o serviço diz que é.
@@ -257,8 +259,9 @@ pub struct Motor {
     /// Contas do `ia.json` da execução anterior, usadas na primeira descoberta.
     salvas: Vec<Conta>,
     contas: Vec<ContaEstado>,
-    /// Atividade lida no último tique, por `id` de conta. Nunca vem do `ia.json` anterior.
+    /// Atividade da última leitura, por `id` de conta. Nunca vem do `ia.json` anterior.
     atividades: HashMap<String, Atividade>,
+    ultima_atividade: Option<i64>,
     tx: Sender<Retorno>,
     rx: Receiver<Retorno>,
     inicio: i64,
@@ -398,6 +401,7 @@ impl Motor {
             salvas: Vec::new(),
             contas: Vec::new(),
             atividades: HashMap::new(),
+            ultima_atividade: None,
             tx,
             rx,
             inicio,
@@ -471,6 +475,9 @@ impl Motor {
         self.consumir_pedidos(agora);
         self.aplicar_retornos(agora);
         self.despachar(agora);
+        if self.atividade_devida(agora) {
+            self.ler_atividades(agora);
+        }
         self.atualizar_ia(agora);
         let mut passo = Passo::default();
         if self.tique_devido(agora) {
@@ -754,6 +761,18 @@ impl Motor {
         self.ia_atual = Some(novo);
     }
 
+    /// A atividade se lê a cada [`INTERVALO_ATIVIDADE_S`] (o Mac lê a cada 10 s), e de novo se o
+    /// relógio andou para trás.
+    fn atividade_devida(&mut self, agora: i64) -> bool {
+        let devida = self
+            .ultima_atividade
+            .is_none_or(|u| agora - u >= INTERVALO_ATIVIDADE_S || agora < u);
+        if devida {
+            self.ultima_atividade = Some(agora);
+        }
+        devida
+    }
+
     /// Pergunta a cada provedor a atividade das contas dele. Pânico do provedor vira "sem
     /// atividade": não derruba o serviço. Atividade com texto ou data fora do contrato é descartada.
     fn ler_atividades(&mut self, agora: i64) {
@@ -858,7 +877,6 @@ impl Motor {
         let faixas = self.config.efetivo.faixas;
         let leitura = self.sensores.ler();
         let leitura = self.sanear_leitura(leitura, agora);
-        self.ler_atividades(agora);
         let hora = self.relogio.local(agora);
         let extra = self.mesclar_complementos(agora, faixas.maquina_s);
         let atual = self.montar_atual(leitura, agora, hora.iso, extra);

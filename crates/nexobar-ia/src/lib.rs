@@ -13,7 +13,7 @@
 //! - [`contas`]: identidade e descoberta de contas do Claude, só pelo `.claude.json`.
 //! - [`clientes`]: os quatro provedores sem terminal, com queda do Kiro ACP para o v2.
 //! - [`atividade`]: atividade das sessões locais (`atividade` do `ia.json`); [`sessoes`]: processos
-//!   e `claude_sessoes`; [`outros`]: Cursor e Grok, sem ligação ao contrato.
+//!   e `claude_sessoes`; [`claude_atividade`]: a pasta de sessões de cada conta do Claude; [`outros`]: Cursor e Grok, sem ligação ao contrato.
 //! - [`localizar`]: onde estão as CLIs (função pura sobre home e PATH, injetável).
 //!
 //! Onde o Swift (Mac) e o C# (Windows) divergem, a escolha vem de `fixtures/ia/casos.json`.
@@ -23,6 +23,7 @@
 mod ansi;
 pub mod antigravity;
 pub mod atividade;
+pub mod claude_atividade;
 pub mod claude_uso;
 pub mod clientes;
 pub mod codex;

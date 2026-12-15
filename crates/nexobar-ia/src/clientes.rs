@@ -357,7 +357,13 @@ impl Provedor for ProvedorCli {
         let resumo = match self.cliente {
             Cliente::Codex => atividade::ler_codex(home, agora),
             Cliente::Kiro => atividade::ler_kiro(home, agora),
-            Cliente::Antigravity => atividade::ler_antigravity(home, &processos.listar(), agora),
+            Cliente::Antigravity => {
+                let agy = self
+                    .localizador
+                    .localizar(Cliente::Antigravity.binario())
+                    .map(|e| std::fs::canonicalize(&e.programa).unwrap_or(e.programa));
+                atividade::ler_antigravity(home, &processos.listar(), agy.as_deref(), agora)
+            }
             Cliente::Copilot => None,
         };
         resumo?.para_contrato()

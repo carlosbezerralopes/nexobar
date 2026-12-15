@@ -5,7 +5,8 @@
 use nexobar_contrato::nulavel::Nulavel;
 use nexobar_motor::sensores::{Leitura, Sensores};
 use std::fmt::Debug;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Um processo como a lista do sistema o mostra.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +63,42 @@ pub struct ProcessosFixos(pub Vec<Proc>);
 impl Processos for ProcessosFixos {
     fn listar(&self) -> Vec<Proc> {
         self.0.clone()
+    }
+}
+
+/// Cache da lista: a lista do sistema é cara (`tasklist`, `ps`) e várias fontes a pedem.
+/// Compartilhe um só `Arc` entre os sensores e os provedores.
+#[derive(Debug)]
+pub struct ProcessosEmCache {
+    base: Arc<dyn Processos>,
+    validade: Duration,
+    guardada: Mutex<Option<(Instant, Vec<Proc>)>>,
+}
+
+impl ProcessosEmCache {
+    /// Guarda a lista de `base` por `validade`.
+    pub fn novo(base: Arc<dyn Processos>, validade: Duration) -> Self {
+        Self {
+            base,
+            validade,
+            guardada: Mutex::new(None),
+        }
+    }
+}
+
+impl Processos for ProcessosEmCache {
+    fn listar(&self) -> Vec<Proc> {
+        let Ok(mut g) = self.guardada.lock() else {
+            return self.base.listar();
+        };
+        if let Some((quando, lista)) = g.as_ref()
+            && quando.elapsed() < self.validade
+        {
+            return lista.clone();
+        }
+        let lista = self.base.listar();
+        *g = Some((Instant::now(), lista.clone()));
+        lista
     }
 }
 

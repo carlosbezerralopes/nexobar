@@ -8,8 +8,10 @@
 use jiff::Timestamp;
 use nexobar_armazem::pastas::{Pastas, So};
 use nexobar_ia::atividade::{
-    Situacao, agregar, antigravity_estado, ler_antigravity, ler_claude, ler_codex, ler_kiro,
+    ClienteNativo, Situacao, agregar, antigravity_estado, binario_confiavel, ler_antigravity,
+    ler_claude, ler_codex, ler_kiro,
 };
+use nexobar_ia::claude_atividade::{ClaudeComAtividade, pasta_da_conta};
 use nexobar_ia::clientes::{Cliente, ProvedorCli};
 use nexobar_ia::localizar::LocalizadorFixo;
 use nexobar_ia::outros::{
@@ -17,8 +19,8 @@ use nexobar_ia::outros::{
     ler_grok, sessao_valida,
 };
 use nexobar_ia::sessoes::{
-    Proc, Processos, ProcessosDoSistema, ProcessosFixos, SensoresComSessoes, contar_claude,
-    e_sessao_claude, interpretar_ps, interpretar_tasklist, segundos_de_etime,
+    Proc, Processos, ProcessosDoSistema, ProcessosEmCache, ProcessosFixos, SensoresComSessoes,
+    contar_claude, e_sessao_claude, interpretar_ps, interpretar_tasklist, segundos_de_etime,
 };
 use nexobar_motor::relogio::Falso;
 use nexobar_motor::sintetico::{ProvedorSintetico, SensoresSinteticos};
@@ -301,21 +303,62 @@ fn antigravity_le_a_trajetoria_so_com_processo_vivo_e_mexida_depois_do_inicio() 
     let p = Pasta::nova();
     let t = ".gemini/antigravity-x/brain/traj-1/.system_generated/logs/transcript.jsonl";
     p.escrever(t, &agy("USER_INPUT", "", AGORA - 5), AGORA - 5);
-    let processo = |inicio: Option<i64>| {
+    let processo = |inicio: Option<i64>, linha: &str| {
         vec![Proc {
             pid: 7,
             inicio,
-            linha: "agy".into(),
+            linha: linha.into(),
             coleta: false,
         }]
     };
+    let agy_ = Some(Path::new("/opt/agy"));
+    let ler = |procs: &[Proc]| ler_antigravity(&p.0, procs, agy_, AGORA).map(|r| r.situacao);
     assert_eq!(
-        ler_antigravity(&p.0, &processo(Some(AGORA - 60)), AGORA).map(|r| r.situacao),
+        ler(&processo(Some(AGORA - 60), "/opt/agy --print")),
         Some(Situacao::Ativo)
     );
-    assert!(ler_antigravity(&p.0, &processo(None), AGORA).is_none());
-    assert!(ler_antigravity(&p.0, &processo(Some(AGORA)), AGORA).is_none());
-    assert!(ler_antigravity(&p.0, &[Proc::simples(8, "outro")], AGORA).is_none());
+    assert!(ler(&processo(None, "/opt/agy")).is_none());
+    assert!(ler(&processo(Some(AGORA), "/opt/agy")).is_none());
+    assert!(ler(&[Proc::simples(8, "outro")]).is_none());
+    // no Unix o caminho do binário precisa ser o `agy` instalado; no Windows vale o nome
+    assert_eq!(
+        ler(&processo(Some(AGORA - 60), "/tmp/agy")).is_some(),
+        cfg!(windows)
+    );
+}
+
+#[test]
+fn binario_nativo_so_vale_com_o_caminho_do_cliente() {
+    let home = Path::new("/home/fixture");
+    let ok = |c, caminho, agy| binario_confiavel(caminho, c, home, agy);
+    assert!(ok(
+        ClienteNativo::Cursor,
+        "/Applications/Cursor.app/Contents/MacOS/Cursor",
+        None
+    ));
+    assert!(!ok(ClienteNativo::Cursor, "/tmp/Cursor", None));
+    assert!(ok(
+        ClienteNativo::Antigravity,
+        "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+        None
+    ));
+    assert!(!ok(ClienteNativo::Grok, "/tmp/agent", None));
+    assert!(ok(
+        ClienteNativo::Grok,
+        "/home/fixture/.grok/downloads/grok-1/agent",
+        None
+    ));
+    assert!(!ok(
+        ClienteNativo::Antigravity,
+        "/Applications/Antigravity.app/Contents/Resources/language_server",
+        None
+    ));
+    assert!(ok(ClienteNativo::Antigravity, "/opt/agy", Some("/opt/agy")));
+    assert!(!ok(
+        ClienteNativo::Antigravity,
+        "/tmp/agy",
+        Some("/opt/agy")
+    ));
 }
 
 // ---- Claude ----
@@ -418,6 +461,18 @@ fn claude_ignora_a_coleta_dominio_de_outro_so_e_aguardando_vence_ativo() {
     );
     p.escrever("conta/sessions/a.json", &json, AGORA);
     assert!(ler_claude(&conta, std::slice::from_ref(&a), AGORA).is_none());
+    for cwd in [r"C:\Users\x\NexoBar\usage", "/tmp/NexoBar/usage"] {
+        let json = format!(
+            r#"{{"pid":100,"cwd":{},"status":"busy","startedAt":{}}}"#,
+            serde_json::to_string(cwd).unwrap(),
+            (AGORA - 500) * 1000
+        );
+        p.escrever("conta/sessions/a.json", &json, AGORA);
+        assert!(
+            ler_claude(&conta, std::slice::from_ref(&a), AGORA).is_none(),
+            "{cwd}"
+        );
+    }
     // duas sessões: uma trabalha, outra espera
     sessao_claude(&p, "a", 100, "busy", AGORA - 500, "");
     sessao_claude(&p, "b", 101, "waiting", AGORA - 400, "");
@@ -910,4 +965,103 @@ fn atividade_fora_do_contrato_e_descartada_e_a_do_ia_json_anterior_nao_volta() {
         );
         assert!(ia["contas"][0].get("atividade").is_none(), "{ia}");
     }
+}
+
+#[derive(Debug)]
+struct Contador(std::sync::atomic::AtomicUsize);
+
+impl Processos for Contador {
+    fn listar(&self) -> Vec<Proc> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        vec![Proc::simples(1, "claude")]
+    }
+}
+
+#[test]
+fn cache_de_processos_lista_o_sistema_uma_vez_por_validade() {
+    let base = Arc::new(Contador(std::sync::atomic::AtomicUsize::new(0)));
+    let cache = ProcessosEmCache::novo(base.clone(), Duration::from_millis(200));
+    for _ in 0..5 {
+        assert_eq!(cache.listar().len(), 1);
+    }
+    assert_eq!(base.0.load(Ordering::SeqCst), 1);
+    std::thread::sleep(Duration::from_millis(250));
+    cache.listar();
+    assert_eq!(base.0.load(Ordering::SeqCst), 2);
+    let curto = ProcessosEmCache::novo(base.clone(), Duration::ZERO);
+    curto.listar();
+    curto.listar();
+    assert_eq!(base.0.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn decorador_do_claude_acha_a_pasta_de_cada_conta_pelo_id() {
+    let p = Pasta::nova();
+    let json = |uuid: &str, email: &str| {
+        format!(
+            r#"{{"oauthAccount":{{"accountUuid":"{uuid}","emailAddress":"{email}","organizationType":"claude_max"}}}}"#
+        )
+    };
+    // principal: <home>/.claude.json; extra: <home>/.claude-extra/.claude.json
+    p.escrever(
+        ".claude.json",
+        &json("11111111-2222-4333-8444-555555555555", "a@example.com"),
+        AGORA,
+    );
+    p.escrever(
+        ".claude-extra/.claude.json",
+        &json("22222222-2222-4333-8444-555555555555", "b@example.com"),
+        AGORA,
+    );
+    let sessao = |pid: u32, status: &str| {
+        format!(
+            r#"{{"pid":{pid},"cwd":"/home/private-user","status":"{status}","startedAt":{},"statusUpdatedAt":{}}}"#,
+            (AGORA - 100) * 1000,
+            (AGORA - 6) * 1000
+        )
+    };
+    p.escrever(".claude/sessions/a.json", &sessao(100, "busy"), AGORA);
+    p.escrever(
+        ".claude-extra/sessions/b.json",
+        &sessao(101, "waiting"),
+        AGORA,
+    );
+
+    let base = ProvedorSintetico::claude();
+    let contas = base.contas(&nexobar_contrato::Servico::default());
+    let extra_id = contas[1].id.clone();
+    assert_eq!(
+        pasta_da_conta("claude", &p.0, &[], &[]),
+        Some(p.0.join(".claude"))
+    );
+    assert_eq!(
+        pasta_da_conta(&extra_id, &p.0, &[], &[]),
+        None,
+        "o id sintético não é de uma pasta real"
+    );
+    let real = nexobar_ia::contas::descobrir(&p.0, &[], &[], &[]);
+    assert_eq!(real.len(), 1, "{real:?}");
+    let id_real = real[0].id.clone();
+    assert_eq!(
+        pasta_da_conta(&id_real, &p.0, &[], &[]),
+        Some(p.0.join(".claude-extra"))
+    );
+
+    let procs: Arc<dyn Processos> = Arc::new(ProcessosFixos(vec![
+        claude_vivo(100, AGORA - 100),
+        claude_vivo(101, AGORA - 100),
+    ]));
+    let dec = ClaudeComAtividade::novo(Arc::new(base), p.0.clone(), vec![], vec![], procs);
+    let alvo = |id: &str| ContaAlvo {
+        id: id.to_string(),
+        rotulo: None,
+        principal: false,
+    };
+    let a = dec.atividade(&alvo("claude"), AGORA).unwrap();
+    assert_eq!((a.estado.como_texto(), a.ts), ("ativo", AGORA - 6));
+    let b = dec.atividade(&alvo(&id_real), AGORA).unwrap();
+    assert_eq!(b.estado.como_texto(), "aguardando");
+    assert!(dec.atividade(&alvo("claude:00000000"), AGORA).is_none());
+    assert_eq!(dec.cliente(), "claude");
+    assert_eq!(dec.contas(&nexobar_contrato::Servico::default()).len(), 2);
 }

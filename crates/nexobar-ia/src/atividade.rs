@@ -26,8 +26,9 @@ const TETO_SESSAO_CLAUDE: u64 = 64 * 1024;
 const TETO_SESSAO_KIRO: u64 = 128 * 1024;
 const CAUDA_PADRAO: u64 = 1024 * 1024;
 const CAUDA_EVENTOS: u64 = 64 * 1024;
-/// Marca da pasta da coleta de contas: sessão aberta nela é do próprio serviço.
-const PASTA_DA_COLETA: &str = ".ia-contas";
+/// Pastas de trabalho da coleta de `/usage`: do serviço (`.ia-contas`) e do app do Mac, que roda
+/// junto na sombra (`NexoBar/usage`). Sessão aberta nelas não é do usuário.
+const PASTAS_DA_COLETA: [&str; 2] = [".ia-contas", "NexoBar/usage"];
 
 /// O que a sessão faz agora.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +203,8 @@ pub fn ler_claude(pasta_conta: &Path, procs: &[Proc], agora: i64) -> Option<Resu
         let Some(cwd) = o.get("cwd").and_then(Value::as_str) else {
             continue;
         };
-        if cwd.contains(PASTA_DA_COLETA) || proc_.coleta {
+        let cwd_normal = cwd.replace('\\', "/");
+        if PASTAS_DA_COLETA.iter().any(|m| cwd_normal.contains(m)) || proc_.coleta {
             continue;
         }
         let bruto = o
@@ -464,15 +466,69 @@ pub fn antigravity_estado(
     None
 }
 
+/// Binário nativo de cada cliente, só por texto do caminho (porte do `trustedBinary` do Mac,
+/// sem a checagem de bundle do Info.plist, que só existe no macOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClienteNativo {
+    /// Editor Cursor.
+    Cursor,
+    /// CLI do Grok.
+    Grok,
+    /// Editor Antigravity e CLI `agy`.
+    Antigravity,
+}
+
+/// O caminho é o executável principal do cliente. `agy_instalado` é o `agy` que a busca da CLI achou.
+pub fn binario_confiavel(
+    caminho: &str,
+    cliente: ClienteNativo,
+    home: &Path,
+    agy_instalado: Option<&str>,
+) -> bool {
+    match cliente {
+        ClienteNativo::Cursor => caminho.ends_with("/Cursor.app/Contents/MacOS/Cursor"),
+        ClienteNativo::Grok => {
+            let base = format!("{}/.grok/downloads/grok-", home.to_string_lossy());
+            caminho.starts_with(&base)
+        }
+        ClienteNativo::Antigravity => {
+            caminho.ends_with("/Antigravity.app/Contents/MacOS/Antigravity")
+                || agy_instalado.is_some_and(|a| caminho == a)
+        }
+    }
+}
+
+/// `agy` ou editor Antigravity vivo. Onde a lista traz o caminho (macOS, Linux), ele precisa ser
+/// o binário confiável; no Windows, onde a lista só traz o nome da imagem, vale o nome.
+fn processo_do_antigravity(p: &Proc, home: &Path, agy_instalado: Option<&Path>) -> bool {
+    let nome = p.nome();
+    if !(nome == "agy" || nome.contains("antigrav")) {
+        return false;
+    }
+    if cfg!(windows) {
+        return true;
+    }
+    let primeiro = p.linha.split_whitespace().next().unwrap_or("");
+    let resolvido = fs::canonicalize(primeiro).map_or_else(
+        |_| primeiro.to_string(),
+        |c| c.to_string_lossy().into_owned(),
+    );
+    let primeiro = resolvido.as_str();
+    let agy = agy_instalado.map(|a| a.to_string_lossy().replace('\\', "/"));
+    binario_confiavel(primeiro, ClienteNativo::Antigravity, home, agy.as_deref())
+}
+
 /// Antigravity: trajetórias de `<home>/.gemini/antigravity*/brain` mexidas depois do início do
 /// processo nativo vivo (`agy` ou `antigravity`). Sem processo com hora de início, nada.
-pub fn ler_antigravity(home: &Path, procs: &[Proc], agora: i64) -> Option<Resumo> {
+pub fn ler_antigravity(
+    home: &Path,
+    procs: &[Proc],
+    agy_instalado: Option<&Path>,
+    agora: i64,
+) -> Option<Resumo> {
     let lancado = procs
         .iter()
-        .filter(|p| {
-            let n = p.nome();
-            n == "agy" || n.contains("antigrav")
-        })
+        .filter(|p| processo_do_antigravity(p, home, agy_instalado))
         .filter_map(|p| p.inicio)
         .min()?;
     let instalacoes: Vec<PathBuf> = entradas(&home.join(".gemini"))

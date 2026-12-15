@@ -123,9 +123,10 @@ pub trait Provedor: Send + Sync + Debug {
     /// tempo limite e encerra os processos que abriu. `agora` é o epoch do início da consulta.
     fn consultar(&self, conta: &ContaAlvo, agora: i64) -> Result<LeituraIa, Falha>;
 
-    /// Atividade da sessão local da conta (R2e). O motor chama a cada tique da máquina, na thread
-    /// dele: só leia arquivos pequenos e limitados, sem abrir processo e sem pegar a trava
-    /// `ia.<cliente>.lock`. `None` = a fonte não informa.
+    /// Atividade da sessão local da conta (R2e). O motor chama a cada 10 s, na thread dele: só
+    /// leia arquivos pequenos e limitados, não pegue a trava `ia.<cliente>.lock` e peça a lista
+    /// de processos por um cache compartilhado, nunca por um processo novo a cada chamada.
+    /// `None` = a fonte não informa.
     fn atividade(&self, _conta: &ContaAlvo, _agora: i64) -> Option<Atividade> {
         None
     }
