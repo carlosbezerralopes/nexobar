@@ -6,6 +6,8 @@
 - [Modules/Sensors/values.swift](https://github.com/exelban/stats/blob/5de11712ca182d134e28c2db0b543dca0c17a407/Modules/Sensors/values.swift): associação de chaves a CPU/GPU por geração.
 - [Modules/GPU/reader.swift](https://github.com/exelban/stats/blob/5de11712ca182d134e28c2db0b543dca0c17a407/Modules/GPU/reader.swift): propriedade `PerformanceStatistics`, contadores `Device Utilization %` e `GPU Activity(%)` de `IOAccelerator`.
 
+O porte para Rust (`crates/nexobar-sensores/src/macos`, unidade R5a) adapta as mesmas partes do Stats, na mesma revisão (MIT): o layout de 80 bytes e os comandos 9 e 5 do AppleSMC (`smc.rs`) e os mapas de chaves por geração (`chaves.rs`). As assinaturas das funções privadas do IOReport e a ordem dos campos da mensagem do AppleSMC foram conferidas contra o código do [macmon](https://github.com/vladkens/macmon) (MIT), lido como referência; nenhum trecho dele foi copiado. O texto da licença do Stats, no fim deste arquivo, cobre os dois portes.
+
 O coletor é independente, sem dependência do aplicativo Stats. Não incorpora controle de ventoinhas nem comandos AppleSMC de escrita. Nenhum serviço privilegiado, driver, dependência adicional, rede ou subprocesso é iniciado pela coleta.
 
 ## Semântica

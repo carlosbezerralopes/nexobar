@@ -88,6 +88,14 @@ python3 scripts/conferir-telemetria.py --pasta $env:TELEMETRIA_DIR --config "$en
 
 Deixe o serviço criar `tel` e `cfg`: ele grava `0700` nas pastas e `0600` nos arquivos, e o conferidor exige isso no POSIX. Rode o serviço duas vezes seguidas para ver que a segunda execução, dentro de `proximo`, não consulta de novo.
 
+O crate `nexobar-sensores` traz os sensores do macOS (`SensoresMacos`: AppleSMC, IOReport, IOKit, `IOBlockStorageDriver`, Metal, mach e `sysctl`), porta de `HardwareSensors.swift`, `GPUEnergy.swift`, `MachineMonitor.swift`, `SSDMonitor.swift` e `MacTelemetry.swift`. Todo o `unsafe` fica em `macos::sys`; o resto (chaves do AppleSMC, canais do IOReport, estatísticas do registro, montagem da leitura) é código puro. Compilação cruzada e testes têm três níveis de prova:
+
+- `cargo test -p nexobar-sensores --test macos_decodificacao` roda em qualquer sistema, com os dados de `crates/nexobar-sensores/tests/fixtures/macos` (vetores derivados dos testes do app Swift e das medições de [HARDWARE-NOTICES](HARDWARE-NOTICES.md), não capturas novas; o campo `origem` de cada arquivo diz isso). `cargo run -p nexobar-sensores --example gravar-smc` num Mac grava as trocas reais do AppleSMC no mesmo formato, para trocar a fixture.
+- `cargo check` e `cargo clippy -p nexobar-sensores --all-targets --target aarch64-apple-darwin` (e `x86_64-apple-darwin`) conferem tipos, `cfg` e lints. Não conferem símbolos, ligação nem valores.
+- `cargo test -p nexobar-sensores --test nativo_macos -- --ignored --nocapture --test-threads=1` roda só num Mac, sem root, e compara a leitura com `sysctl`, `vm_stat`, `ioreg`, `df`, `ps` e, se `NEXOBAR_SWIFT_BIN` apontar para o executável do app, com o `--diagnose` do Swift. `cargo run -p nexobar-sensores --example ler -- <pasta>` grava um `atual.json` para o conferidor do contrato.
+
+O `nexobar servico` ainda não usa `SensoresMacos`: a ligação fica para a unidade do serviço no macOS (R5c).
+
 Regras do workspace:
 
 - `Cargo.lock` é versionado. Use `--locked` em toda compilação e teste.
