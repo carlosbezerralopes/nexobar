@@ -19,7 +19,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1612,4 +1612,155 @@ fn sem_publicar_pedidos_e_trava_de_consulta_ficam_na_pasta_privada() {
     motor.passo();
     assert!(!pedidos.join("ia-codex.pedido").exists());
     assert_eq!(codex.total(), 2);
+}
+
+// ---- trava: soltura no Drop ----
+
+/// Outro fio do processo lança processos sem parar: entre o `fork` e o `exec`, cada filho
+/// herda os fds abertos, inclusive o do `servico.lock`.
+fn lancar_processos(parar: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let exe = std::env::current_exe().unwrap();
+        while !parar.load(Ordering::Relaxed) {
+            let _ = Command::new(&exe)
+                .arg("--list")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    })
+}
+
+/// Provedor lento que conta as consultas em voo.
+fn provedor_lento(em_voo: &Arc<AtomicUsize>) -> Roteiro {
+    let r = Roteiro::claude();
+    let em_voo = em_voo.clone();
+    r.definir(move |_, agora| {
+        em_voo.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(3));
+        em_voo.fetch_sub(1, Ordering::SeqCst);
+        Ok(leitura(agora))
+    });
+    r
+}
+
+#[test]
+fn abrir_e_dropar_em_laco_nunca_encontra_a_trava_presa() {
+    let parar = Arc::new(AtomicBool::new(false));
+    let spawner = lancar_processos(parar.clone());
+    let fios: Vec<_> = (0..4)
+        .map(|_| {
+            std::thread::spawn(|| {
+                let p = Pasta::nova();
+                let em_voo = Arc::new(AtomicUsize::new(0));
+                let r = relogio(T0);
+                for i in 0..40 {
+                    let sincrono = i % 2 == 0;
+                    let execucao = if sincrono {
+                        Execucao::Sincrona
+                    } else {
+                        Execucao::Threads
+                    };
+                    let prov = provedor_lento(&em_voo);
+                    let mut motor = abrir(&p, &r, &[&prov], execucao)
+                        .unwrap_or_else(|e| panic!("ciclo {i}: {e}"));
+                    motor.passo();
+                    drop(motor);
+                    assert_eq!(
+                        em_voo.load(Ordering::SeqCst),
+                        0,
+                        "ciclo {i}: consulta sobreviveu ao motor"
+                    );
+                    r.avancar(400);
+                }
+            })
+        })
+        .collect();
+    for f in fios {
+        f.join().unwrap();
+    }
+    parar.store(true, Ordering::Relaxed);
+    spawner.join().unwrap();
+}
+
+#[test]
+fn na_mesma_pasta_nunca_ha_dois_motores_vivos() {
+    let p = Arc::new(Pasta::nova());
+    let vivos = Arc::new(AtomicUsize::new(0));
+    let abertos = Arc::new(AtomicUsize::new(0));
+    let parar = Arc::new(AtomicBool::new(false));
+    let spawner = lancar_processos(parar.clone());
+    let fios: Vec<_> = (0..4)
+        .map(|_| {
+            let (p, vivos, abertos) = (p.clone(), vivos.clone(), abertos.clone());
+            std::thread::spawn(move || {
+                let r = relogio(T0);
+                for _ in 0..40 {
+                    match abrir(&p, &r, &[], Execucao::Sincrona) {
+                        Ok(mut motor) => {
+                            assert_eq!(vivos.fetch_add(1, Ordering::SeqCst), 0, "dois motores");
+                            abertos.fetch_add(1, Ordering::SeqCst);
+                            motor.passo();
+                            std::thread::sleep(Duration::from_millis(1));
+                            vivos.fetch_sub(1, Ordering::SeqCst);
+                            drop(motor);
+                        }
+                        Err(ErroAbrir::JaEmExecucao { .. }) => std::thread::yield_now(),
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+            })
+        })
+        .collect();
+    for f in fios {
+        f.join().unwrap();
+    }
+    parar.store(true, Ordering::Relaxed);
+    spawner.join().unwrap();
+    assert!(abertos.load(Ordering::SeqCst) > 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn partida_corrige_para_0700_e_0600_o_que_o_servico_possui() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Pasta::nova();
+    let modo = |c: &Path| fs::metadata(c).unwrap().permissions().mode() & 0o7777;
+    let por = |c: &Path, m: u32| fs::set_permissions(c, fs::Permissions::from_mode(m)).unwrap();
+    let tel = p.pastas().telemetria;
+    let cfg = p.pastas().config;
+    let logs = tel.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&cfg).unwrap();
+    let antigos = [
+        tel.join("atual.json"),
+        tel.join("servico.lock"),
+        logs.join("servico-2026-12-14.log"),
+        cfg.join("servico.json"),
+    ];
+    for f in &antigos {
+        fs::write(f, b"").unwrap();
+        por(f, 0o644);
+    }
+    for d in [&tel, &logs, &cfg] {
+        por(d, 0o755);
+    }
+    let r = relogio(T0);
+    let mut motor = abrir(&p, &r, &[], Execucao::Sincrona).unwrap();
+    motor.passo();
+    drop(motor);
+    for d in [
+        &tel,
+        &logs,
+        &cfg,
+        &tel.join("complementos"),
+        &tel.join("pedidos"),
+    ] {
+        assert_eq!(modo(d), 0o700, "{d:?}");
+    }
+    let mut arquivos = antigos.to_vec();
+    arquivos.extend(["ia.json", "estado.json"].map(|n| tel.join(n)));
+    for f in arquivos.iter().filter(|f| f.exists()) {
+        assert_eq!(modo(f), 0o600, "{f:?}");
+    }
 }
