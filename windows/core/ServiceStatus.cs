@@ -67,16 +67,10 @@ public sealed record ServiceStatus(
 // "Atualizar agora": a request file for the service. The service decides when to query (it respects 30 s since the last try); the UI never queries.
 public static class ServiceRequests
 {
-    public static readonly IReadOnlyList<string> Clients = ["claude", "codex", "kiro", "antigravity", "copilot"];
+    // One writer for the request files (ServiceFiles.Request); this wrapper only turns the result into a message for the page.
     public static string? Ask(ServicePaths paths, string client = "todos")
     {
-        if (client != "todos" && !Clients.Contains(client)) return "Cliente de IA desconhecido.";
-        try
-        {
-            Directory.CreateDirectory(paths.RequestsDirectory);
-            using var _ = new FileStream(Path.Combine(paths.RequestsDirectory, $"ia-{client}.pedido"), FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-            return null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return "Não foi possível criar o pedido: " + e.Message; }
+        if (client != "todos" && !ServiceFiles.Clients.Contains(client, StringComparer.Ordinal)) return "Cliente de IA desconhecido.";
+        return ServiceFiles.Request(paths.StateDirectory, client == "todos" ? null : client) ? null : "Não foi possível criar o pedido em " + paths.RequestsDirectory + ".";
     }
 }
