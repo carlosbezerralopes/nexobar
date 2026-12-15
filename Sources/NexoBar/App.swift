@@ -337,6 +337,17 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             }
             else { openSettingsForLaunch() }
             DispatchQueue.main.asyncAfter(deadline: .now() + min(max(delay, 1), 60)) { [weak self] in
+                // cacheDisplay não desenha o material de seleção da barra lateral (sai preta): a janela das
+                // configurações é capturada como o sistema a mostra, e o bitmap abaixo fica só para o detalhe.
+                if detailID == nil, let window = self?.settingsWindow {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                    process.arguments = ["-x", "-o", "-l", String(window.windowNumber), destination.path]
+                    if (try? process.run()) != nil {
+                        process.waitUntilExit()
+                        if process.terminationStatus == 0 { print("Capture OK: settings, \(Int(window.frame.width))x\(Int(window.frame.height)), popover=false"); return }
+                    }
+                }
                 guard let view = detailID == nil ? self?.settingsWindow?.contentView : self?.popover.contentViewController?.view else { print("Capture failed: view unavailable"); return }
                 view.layoutSubtreeIfNeeded()
                 guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { print("Capture failed: empty bitmap bounds \(view.bounds)"); return }
