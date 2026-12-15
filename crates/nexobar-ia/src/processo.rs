@@ -71,7 +71,7 @@ struct Filho {
     encerrado: bool,
 }
 
-fn preparar(c: &Chamada, com_entrada: bool, flags_extras: u32) -> Command {
+fn preparar(c: &Chamada, com_entrada: bool) -> Command {
     let mut cmd = Command::new(&c.programa);
     cmd.args(&c.args)
         .current_dir(&c.pasta)
@@ -88,12 +88,11 @@ fn preparar(c: &Chamada, com_entrada: bool, flags_extras: u32) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(SEM_JANELA | flags_extras);
+        cmd.creation_flags(SEM_JANELA);
     }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let _ = flags_extras;
         cmd.process_group(0);
     }
     cmd
@@ -101,7 +100,7 @@ fn preparar(c: &Chamada, com_entrada: bool, flags_extras: u32) -> Command {
 
 fn iniciar(c: &Chamada, com_entrada: bool) -> Result<Filho, Motivo> {
     let grupo = Grupo::novo();
-    let filho = preparar(c, com_entrada, grupo.flags_de_criacao())
+    let filho = preparar(c, com_entrada)
         .spawn()
         .map_err(|_| Motivo::Es("CLI não pôde ser iniciada"))?;
     let mut f = Filho {
@@ -109,7 +108,7 @@ fn iniciar(c: &Chamada, com_entrada: bool) -> Result<Filho, Motivo> {
         grupo,
         encerrado: false,
     };
-    // O processo nasce suspenso e só roda depois de entrar no Job: nenhum descendente escapa.
+    // Adoção logo depois do `spawn` (ver `Grupo`): a árvore inteira cai com o Job.
     if f.grupo.adotar(&f.filho).is_err() {
         f.matar_arvore();
         return Err(Motivo::Es("CLI não pôde ser iniciada"));

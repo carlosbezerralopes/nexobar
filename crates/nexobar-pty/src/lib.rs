@@ -29,10 +29,12 @@ use std::time::Duration;
 
 /// Job de um processo sem terminal, para quem não usa o ConPTY (as CLIs de IA do `nexobar-ia`).
 ///
-/// No Windows: crie o grupo, some [`Grupo::flags_de_criacao`] ao `creation_flags` do comando,
-/// chame [`Grupo::adotar`] logo depois do `spawn` e [`Grupo::matar`] para derrubar a árvore.
-/// Soltar o grupo também a mata (kill-on-close). Nenhum descendente nasce fora do Job, porque o
-/// processo só roda depois de adotado. Em outros sistemas o grupo não faz nada.
+/// No Windows: crie o grupo, chame [`Grupo::adotar`] logo depois do `spawn` e [`Grupo::matar`] para
+/// derrubar a árvore. Soltar o grupo também a mata (kill-on-close). Fica uma janela de
+/// microssegundos entre o `spawn` e a adoção: a `std` não cria o processo suspenso nem expõe a
+/// thread inicial, e uma varredura de threads para retomá-lo custou ~1 s sob carga (medido). Um
+/// descendente só nasce depois da inicialização da CLI, bem depois da adoção. Em outros sistemas o
+/// grupo não faz nada.
 #[derive(Debug)]
 pub struct Grupo(sys::Grupo);
 
@@ -48,12 +50,7 @@ impl Grupo {
         Self(sys::Grupo::novo())
     }
 
-    /// Flags de criação (`CREATE_SUSPENDED` com Job ativo; zero sem ele).
-    pub fn flags_de_criacao(&self) -> u32 {
-        self.0.flags_de_criacao()
-    }
-
-    /// Põe o processo recém-criado no Job e o retoma. Em erro, o chamador mata o processo.
+    /// Põe o processo recém-criado no Job. Em erro, o chamador mata o processo.
     pub fn adotar(&self, filho: &std::process::Child) -> io::Result<()> {
         self.0.adotar(filho)
     }

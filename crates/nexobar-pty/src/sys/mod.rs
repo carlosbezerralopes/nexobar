@@ -27,10 +27,6 @@ mod outro {
             Self
         }
 
-        pub(crate) fn flags_de_criacao(&self) -> u32 {
-            0
-        }
-
         pub(crate) fn adotar(&self, _filho: &std::process::Child) -> std::io::Result<()> {
             Ok(())
         }

@@ -307,7 +307,9 @@ fn kiro_prazo_esgotado_nao_aciona_a_queda() {
         &p,
         Cliente::Kiro,
         exe,
-        Duration::from_millis(800),
+        // O primeiro processo de um executável recém-compilado pode levar mais de 1 s para
+        // iniciar (verificação do antivírus, com os testes em paralelo).
+        Duration::from_millis(3000),
     ))
     .unwrap_err();
     assert!(t.elapsed() < Duration::from_secs(8));
@@ -473,7 +475,7 @@ fn confere_acao_com_neto(p: &Pasta, exe: Executavel, acao: &str) {
     exe.args_iniciais.insert(pos + 1, acao.into());
     exe.args_iniciais.insert(pos + 2, "--pid-arquivo".into());
     exe.args_iniciais.insert(pos + 3, pid_arq.clone().into());
-    let pv = provedor(p, Cliente::Antigravity, exe, Duration::from_millis(1500));
+    let pv = provedor(p, Cliente::Antigravity, exe, Duration::from_millis(4000));
     let f = consultar(&pv).unwrap_err();
     assert!(f.mensagem.contains("prazo"), "{}", f.mensagem);
     let pid: u32 = fs::read_to_string(&pid_arq)
