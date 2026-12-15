@@ -130,6 +130,8 @@ fn tentados(p: &Pasta) -> Vec<(String, i64)> {
         .collect()
 }
 
+/// Fora do Windows ainda não há sensores reais: o serviço recusa e não grava nada.
+#[cfg(not(windows))]
 #[test]
 fn sem_sintetico_recusa_e_nao_grava_nada() {
     let p = Pasta::nova();
@@ -137,6 +139,37 @@ fn sem_sintetico_recusa_e_nao_grava_nada() {
     assert_eq!(o.status.code(), Some(2), "{}", texto(&o));
     assert!(texto(&o).contains("--sintetico"));
     assert!(!p.tel().exists() && !p.cfg().exists());
+}
+
+/// No Windows o serviço usa os sensores reais. O teste desliga os cinco provedores no
+/// `servico.json` antes da partida: nenhuma CLI de IA abre, nenhuma consulta ocorre.
+#[cfg(windows)]
+#[test]
+fn sem_sintetico_le_o_hardware_real_sem_consultar_ia() {
+    let p = Pasta::nova();
+    fs::create_dir_all(p.cfg()).unwrap();
+    fs::write(
+        p.cfg().join("servico.json"),
+        r#"{"v":1,"provedores":{"claude":false,"codex":false,"kiro":false,"antigravity":false,"copilot":false}}"#,
+    )
+    .unwrap();
+    let o = p.rodar(&["servico", "--uma-vez"]);
+    assert_eq!(o.status.code(), Some(0), "{}", texto(&o));
+    let atual = p.json("atual.json");
+    assert_ne!(atual["host"], "host-sintetico");
+    assert!(atual["produtor"].as_str().unwrap().ends_with("(windows)"));
+    assert!(atual["cpu"]["uso"].is_number(), "{atual}");
+    assert!(atual["ram"]["total_gb"].is_number(), "{atual}");
+    assert!(atual["gpus"].is_array(), "{atual}");
+    assert!(
+        p.json("ia.json")["contas"].as_array().unwrap().is_empty(),
+        "provedor desligado não tem conta"
+    );
+    assert!(
+        p.json("estado.json")
+            .get("consultando")
+            .is_none_or(|c| c.as_array().is_none_or(Vec::is_empty))
+    );
 }
 
 #[test]

@@ -148,7 +148,10 @@ version = "0.0.0"
 dependencies = [
  "nexobar-armazem",
  "nexobar-contrato",
+ "nexobar-ia",
  "nexobar-motor",
+ "nexobar-pty",
+ "nexobar-sensores",
  "serde_json",
 ]
 

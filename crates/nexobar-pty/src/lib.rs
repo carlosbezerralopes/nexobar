@@ -258,7 +258,7 @@ impl Drop for Pty {
 
 /// Bloco de ambiente do cliente: o do processo atual, sem `CI` nem
 /// `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, com `CLAUDE_CONFIG_DIR` da conta (ou sem ela),
-/// `TERM`, `DISABLE_AUTOUPDATER` e um `BROWSER` que não abre navegador. Chaves sem distinção de
+/// `TERM`, `DISABLE_AUTOUPDATER`, `IA_CONTAS_COLETA` e um `BROWSER` que não abre navegador. Chaves sem distinção de
 /// maiúsculas, em ordem (exigência do bloco Unicode do Windows).
 pub fn ambiente(
     herdado: impl IntoIterator<Item = (OsString, OsString)>,
@@ -290,6 +290,8 @@ pub fn ambiente(
     }
     por("TERM", "xterm-256color".into());
     por("DISABLE_AUTOUPDATER", "1".into());
+    // Marca da coleta de IA (contrato, seção 2): os leitores de sessão ignoram o processo.
+    por("IA_CONTAS_COLETA", "1".into());
     // A sessão nunca abre navegador: comando fixo que sai sem fazer nada.
     por("BROWSER", "cmd.exe /d /c exit 1".into());
     mapa.sort_by(|a, b| a.0.cmp(&b.0));
@@ -370,7 +372,14 @@ mod testes {
         let chaves: Vec<_> = sem.iter().map(|(k, _)| k.to_string_lossy()).collect();
         assert_eq!(
             chaves,
-            ["aaa", "BROWSER", "DISABLE_AUTOUPDATER", "Path", "TERM"]
+            [
+                "aaa",
+                "BROWSER",
+                "DISABLE_AUTOUPDATER",
+                "IA_CONTAS_COLETA",
+                "Path",
+                "TERM"
+            ]
         );
         assert!(sem.contains(&("TERM".into(), "xterm-256color".into())));
         let com = ambiente(herdado, Some(std::path::Path::new("conta")));
