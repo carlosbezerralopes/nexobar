@@ -92,7 +92,7 @@ Só os recursos com código no Mac em `main`. "Sem tela" quer dizer que não é 
 | E07 Identidade da marca | Barra de menus |
 | E08 Interação por monitor | Barra de menus |
 | E09 a E12 Cliques e tooltip | Fora (barra) |
-| E13 a E16 Menu de contexto | Fora (M4b); "Personalizar barra…" abre Indicadores |
+| E13 a E16 Menu de contexto | Menu de contexto (M4b, seção 6): "Personalizar…" abre as configurações na última página aberta |
 | E17, E18 "+N" e estado vazio | Fora (barra); o estado vazio abre a Visão geral |
 | E19 Lista de configuração | Indicadores (ligar, nome, ordem, temperatura) e Formato dos valores (memória) |
 | E20 Renomear indicador | Indicadores |
@@ -106,10 +106,47 @@ Só os recursos com código no Mac em `main`. "Sem tela" quer dizer que não é 
 | `QuotaBarLayout.primary` removido (DP13). O valor salvo `primary` migra para o layout horizontal; os demais campos de `appearance.json` ficam. | `StatusStrip.swift`, `Appearance.swift`, `PreferencesTests` |
 | `openSettings(page:)` abre numa página; `--settings-page <id>` e `--appearance light\|dark` servem às capturas. | `App.swift` |
 | Contas de IA mostra o que o app já faz: pastas das CLIs, aviso de renovação e estado de cada cliente. Várias contas ficam para o serviço. | `AccountsPage` |
-| Widgets descreve os widgets de mesa; a posição dos workers continua no menu do widget (`WorkerPositionView`). | `WidgetsPage` |
+| Widgets é a página das posições do widget dos workers (`posicoes.json`). Clicar num cartão abre esta página na posição clicada, em vez da janela `WorkerPositionView`, que saiu. | `WidgetsPage` (`Settings/WidgetsPage.swift`), `SettingsNavigation.openWidget(position:)` |
 
 ## 5. Pendências
 
 - Página **Serviço e telemetria** (plano, seção 5): depende do core em Rust.
 - Várias contas do Claude, "Nova conta" e "Remover do NexoBar": dependem do serviço.
-- Página Widgets com as posições dos workers e as opções da fila, e o menu de contexto com os quatro itens comuns: M4b.
+- Opções do widget da fila: nenhuma existe no app (o widget não tem configuração). A página só o descreve.
+- "Personalizar barra…" do botão da janela de detalhe (`Views.swift`) ainda usa o texto antigo; o menu de contexto já usa "Personalizar…".
+
+## 6. M4b: página Widgets e menu de contexto
+
+**Página Widgets.** Duas partes: o widget dos workers (posição de cada cartão, PC, apelido e contas de IA, e "Acordar" quando o PC está desligado) e o widget da fila, sem opções. A página não grava a cada tecla: o editor de posição tem **Salvar** (exceção à regra "sem Aplicar" da seção 1; sem ele, o apelido regravaria o arquivo e recarregaria o widget a cada letra). Salvar grava `posicoes.json` no formato de sempre e recarrega o widget dos workers. "Acordar" não fecha as configurações.
+
+**Clique num cartão.** `nexobar://workers/posicao/<n>` seleciona a posição e abre a página Widgets (`openSettings(page: .widgets)`). A URL, o `posicoes.json` e o widget não mudam.
+
+**Menu de contexto (`showContext`, `App.swift`).** Itens comuns no fim, nesta ordem: "Personalizar…", "Atualizar Claude", "Reler cotas", "Sair".
+
+Antes (ordem de cima para baixo; os itens com `(…)` aparecem só em certos casos):
+
+1. `(ocultos com valor, separador)`
+2. "Personalizar barra…"
+3. Submenus CPU, GPU e SSD: "Mostrar temperatura"; no SSD, também "Mostrar leitura/escrita" e "Mostrar espaço livre"
+4. "Limites de IA: horizontal" e "Limites de IA: duas linhas"
+5. "Mostrar plano", "Mostrar tempo até renovar", "Detalhar tempo restante", "Avisar quando a cota renovar"
+6. separador
+7. `(com indicador)` "Atualizar <nome>" (só IA), "Ocultar <nome>"
+8. "Atualizar todas as cotas"
+9. separador
+10. "Sair do NexoBar"
+
+Depois:
+
+1. `(ocultos com valor, separador)`
+2. Submenus CPU, GPU e SSD (sem mudança)
+3. Os quatro de limites e formato (sem mudança)
+4. separador
+5. `(com indicador)` "Atualizar <nome>" (só IA diferente de Claude), "Ocultar <nome>"
+6. "Personalizar…" (era "Personalizar barra…"; agora está no grupo dos comuns, no fim)
+7. "Atualizar Claude" (novo; chama `refreshAI(id: .claude)`; desabilitado com o Claude desligado)
+8. "Reler cotas" (era "Atualizar todas as cotas"; mesma ação, `refreshAI()`)
+9. separador
+10. "Sair" (era "Sair do NexoBar")
+
+Nenhum atalho foi removido. Com o Claude selecionado, "Atualizar Claude" é o contextual de antes: aparece uma vez. Não há arquivo de pedido: "Atualizar Claude" e "Reler cotas" chamam a mesma ação de atualizar que o app já tinha.
