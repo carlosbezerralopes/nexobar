@@ -12,11 +12,13 @@ As preferências em `%LOCALAPPDATA%/NexoBar/indicators.json` recebem somente os 
 
 `versions/<v>/nucleo/` recebe `nexobar.exe` (CLI: `estado`, `config`, `pedir`, leitores) e `nexobar-servico.exe` (a mesma imagem com o subsistema do PE em WINDOWS, para não abrir console), os dois assinados com `CN=NexoBar` e carimbo de tempo, com a CRT estática, e `LICENCAS-RUST.txt`. O setup confere cada arquivo por SHA256 como o resto do pacote.
 
-A tarefa agendada **NexoBar Serviço** (Agendador de Tarefas, no perfil do usuário, **sem administrador**) roda `nucleo\nexobar-servico.exe servico` no logon do usuário: token interativo, privilégio mínimo, oculta, sem limite de tempo, vale na bateria, uma instância e reinício a cada 1 min em falha. O serviço é um por usuário e nunca roda elevado.
+A tarefa agendada **NexoBar Serviço** (Agendador de Tarefas, no perfil do usuário, **sem administrador**) roda `nucleo\nexobar-servico.exe servico` no logon do usuário: token interativo, privilégio mínimo, oculta, sem limite de tempo, vale na bateria, uma instância e reinício a cada 1 min em falha. O serviço é um por usuário e nunca roda elevado. O nome da tarefa é fixo e fica na pasta raiz do Agendador: se existir uma tarefa com esse nome de **outro usuário do Windows** (acesso negado ou principal diferente), o instalador não a lê, não a para e não a sobrescreve; o serviço deste usuário fica pendente (aviso no log e saída `4`). Um nome por usuário (SID) exige migrar a tarefa antiga e está pendente.
 
 Troca de versão com o serviço rodando (plano 5.4): o payload é conferido em uma pasta de preparo; o instalador **para a tarefa e os processos `nucleo\*.exe` desta instalação** e só então move as pastas; depois do commit, aponta a tarefa para a pasta nova, a executa e, por último, remove as versões antigas. Se algo falha antes do commit, a tarefa volta para a pasta antiga e é reiniciada. Se a tarefa não consegue apontar para a pasta nova, o app continua instalado, a execução fica incompleta e a versão anterior é preservada, mesmo depois dos 14 dias. Um setup que reutiliza a mesma versão com a tarefa já correta e rodando não para nem reinicia nada.
 
-Na janela, **Serviço de telemetria** vem marcado. Desmarcado (ou `/sem-servico`), uma tarefa que já existe é atualizada (nunca fica apontando para uma pasta removida), mas nenhuma é criada; a tarefa que o usuário desabilitou continua desabilitada e só é iniciada se estava rodando. Marcado (ou `/silent` sem `/sem-servico`), a tarefa é criada ou atualizada, habilitada e iniciada.
+Na janela, **Serviço de telemetria** vem marcado. Desmarcado (ou `/sem-servico`), uma tarefa que já existe é atualizada (nunca fica apontando para uma pasta removida), mas nenhuma é criada; a tarefa que o usuário desabilitou continua desabilitada e só é iniciada se estava rodando. Marcado, a tarefa é criada ou atualizada, habilitada e iniciada. Uma tarefa desabilitada nunca é iniciada (o `Run` falharia). O `/silent` sem `/sem-servico` segue a janela: com a tarefa desabilitada, a escolha do serviço começa desmarcada, a tarefa é só apontada para a versão nova e continua desabilitada; marcar a caixa (a janela) é o pedido explícito de habilitar. O registro e o início são passos separados: se só o início falhar, a tarefa nova continua registrada, a execução fica incompleta e o serviço sobe no próximo logon. Uma falha da tarefa também não impede a instalação do WidBar.
+
+**Remover a tarefa.** O instalador não tem fluxo de desinstalação: apagar a pasta do NexoBar deixa a tarefa tentando executar um `.exe` ausente a cada logon (reinício a cada 1 min). Antes de apagar, remova-a: `Unregister-ScheduledTask -TaskName 'NexoBar Serviço' -Confirm:$false` (ou `schtasks /delete /tn "NexoBar Serviço" /f`).
 
 ## Instalação silenciosa e conferência
 
@@ -25,7 +27,7 @@ NexoBar-Setup-x64.exe /silent [/config <servico.json>] [/sem-widbar] [/sem-autos
 NexoBar-Setup-x64.exe /check [/log <arquivo>]
 ```
 
-`/silent` refaz o fluxo da janela sem interface e sem `MessageBox`; erros vão para o console de origem e para `/log`. Sem opção, vale o que a janela mostra: instalação nova liga faixa, WidBar e companion, o atalho de inicialização do app e o serviço; em atualização, as preferências de exibição e o atalho de inicialização existentes são mantidos (o arquivo de preferências só é regravado quando um valor muda).
+`/silent` refaz o fluxo da janela sem interface e sem `MessageBox`; erros (inclusive o de uso, com a opção `/log` antes do erro) vão para o console de origem e para `/log`. O EXE é um programa de janela: o PowerShell e o cmd **não o aguardam** nem preenchem o código de saída quando ele é chamado direto. Use `$p = Start-Process -Wait -PassThru .\NexoBar-Setup-x64.exe -ArgumentList '/silent'; $p.ExitCode` (no cmd, `start /wait NexoBar-Setup-x64.exe /silent` e `%ERRORLEVEL%`); a saída no console só aparece quando o processo foi iniciado de um console, então prefira `/log`. Sem opção, vale o que a janela mostra: instalação nova liga faixa, WidBar e companion, o atalho de inicialização do app e o serviço; em atualização, as preferências de exibição e o atalho de inicialização existentes são mantidos (o arquivo de preferências só é regravado quando um valor muda).
 
 | Opção | Efeito |
 |---|---|
@@ -36,7 +38,9 @@ NexoBar-Setup-x64.exe /check [/log <arquivo>]
 | `/sem-sensores` | Não instala o serviço de sensores e o driver PawnIO. |
 | `/log <arquivo>` | Acrescenta as linhas, com data e hora, ao arquivo. |
 
-Elevação: o certificado em `TrustedPeople` (só com o widget) e o serviço de sensores precisam de administrador. Já elevado, o EXE os executa no próprio processo; senão, abre o UAC, que o usuário aprova uma vez. UAC recusado ou indisponível (sessão SSH, sem desktop) deixa o item pendente.
+Elevação: o certificado em `TrustedPeople` (só com o widget) e o serviço de sensores precisam de administrador. Já elevado, o EXE os executa no próprio processo; senão, abre o UAC, que o usuário aprova uma vez (sem resposta em 5 min, o item fica pendente). Qualquer falha ao abrir o UAC (recusado, sessão SSH, sem desktop) deixa o item pendente, nunca derruba a instalação. O `/silent` só pede administrador para os sensores quando o serviço `NexoBarSensors` não está rodando ou os arquivos em Arquivos de Programas diferem do manifesto.
+
+Setup **elevado** não reabre o NexoBar (ele herdaria o token de administrador, e tudo o que ele abre): o log pede para abri-lo pelo menu Iniciar.
 
 Códigos de saída de `/silent`: `0` tudo instalado e o serviço gravando arquivos novos (espera até 30 s); `1` falha antes ou durante a instalação do app, ou plano recusado (downgrade, recibo desconhecido); `2` argumento inválido; `4` app instalado com pendências (companion, certificado, sensores ou serviço), listadas no log. `3010` não é usado: nenhum passo exige reinício. `/check` só lê e sai `0` ou `1`.
 
@@ -50,7 +54,7 @@ Códigos de saída de `/silent`: `0` tudo instalado e o serviço gravando arquiv
 6. `estado.json`: `pid` vivo e com essa imagem, `produtor` `nexobar/<v> (windows)`, `ultimo_tique` com no máximo 3 × `maquina_s` (2 a 15, padrão 5; no mínimo 10 s);
 7. `atual.json` gravado dentro da mesma janela.
 
-O `/check` lê a pasta canônica de telemetria. O modo "Publicar desligado" com pasta privada (D4) ainda não existe no serviço; quando existir, o `/check` e a espera do `/silent` precisam seguir a pasta que o serviço usa.
+O `/check` lê a pasta canônica de telemetria. O modo "Publicar desligado" com pasta privada (D4) ainda não existe no serviço (a chave fica bloqueada na página Serviço do app). Quando existir, o `/check`, a espera do `/silent`, o pedido de atualização e o "Abrir pasta" da página Serviço precisam seguir a pasta ativa (a de `servico.json`/`publicar`), e o contrato precisa dizer onde ficam `pedidos/` e `ia.<cliente>.lock` no modo privado. Pendência atrelada ao D4.
 
 As pastas de telemetria e de configuração seguem `TELEMETRIA_DIR`, `NEXOBAR_CONFIG` e, sem elas, `%USERPROFILE%\.local\state\telemetria` e `%USERPROFILE%\.config\nexobar`.
 

@@ -56,7 +56,13 @@ finally { Pop-Location }
 
 $built = Join-Path $target 'release/nexobar.exe'
 if (!(Test-Path -LiteralPath $built)) { throw 'nexobar.exe não foi produzido.' }
-if (Test-Path -LiteralPath $OutputDirectory) { Remove-Item -LiteralPath $OutputDirectory -Recurse -Force }
+# A pasta de saída é apagada: só uma pasta vazia ou uma saída anterior deste script (apenas os três arquivos abaixo) é aceita.
+if (Test-Path -LiteralPath $OutputDirectory) {
+    $own = @('nexobar.exe', 'nexobar-servico.exe', 'LICENCAS-RUST.txt')
+    $foreign = @(Get-ChildItem -LiteralPath $OutputDirectory -Force | Where-Object { $own -notcontains $_.Name -or $_.PSIsContainer })
+    if ($foreign.Count -gt 0) { throw "OutputDirectory '$OutputDirectory' não está vazia e tem arquivos que este script não gerou ($($foreign[0].Name)); informe uma pasta nova ou vazia." }
+    Remove-Item -LiteralPath $OutputDirectory -Recurse -Force
+}
 New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
 $cli = Join-Path $OutputDirectory 'nexobar.exe'
 $service = Join-Path $OutputDirectory 'nexobar-servico.exe'
