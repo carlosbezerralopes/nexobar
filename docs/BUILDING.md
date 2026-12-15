@@ -47,6 +47,52 @@ Linha de comando, protocolo `nexobar:` e clique do WidBar estão em [linha de co
 
 Após extrair no Windows, `pwsh -NoProfile -File smoke-windows.ps1 -OpenUI` diagnostica sensores e abre a GUI com preferências isoladas. `-TestConPty` executa clientes sintéticos; a consulta real `-QueryClaude` é opt-in e exige `-ClaudeFolder` já confiável. Leia os [parâmetros e verificações completas](../windows/README.md#compilar-e-verificar) antes da execução. O smoke padrão não consulta Claude.
 
+## Núcleo Rust (workspace)
+
+O workspace Cargo fica na raiz. Os crates `nexobar-contrato`, `nexobar-armazem` e `nexobar-motor` formam o serviço de telemetria do [contrato](SERVICO-TELEMETRIA.md); o binário `nexobar` (`crates/nexobar`) o executa. O binário `nexobar` tem estes comandos:
+
+- `servico`: o serviço, com sensores e provedores de IA sintéticos (os reais chegam por unidade).
+- `--linha`, `--conky` e `--json`: leitores que só leem `atual.json`. Sem arquivo válido e fresco, mostram `indisponível`; nunca medem o hardware.
+- `estado`: situação do serviço (pela trava `servico.lock`) e o resumo de `estado.json`.
+- `config get [chave]` e `config set <chave> <valor>`: as chaves do menu (`publicar`, `maquina_s`, `ia_s`, `retencao_dias`, `historico_s` e `provedores.<cliente>`). `remotos` e `acordar` ficam de fora: só o `~/.agents` os grava.
+- `pedir <claude|codex|kiro|antigravity|copilot|todos>`: cria o pedido de consulta em `pedidos/`.
+
+O `--linha` e o `--conky` seguem o `telemetria.sh` para a mesma leitura, com as larguras em bytes do bash. Diferenças: valor ausente vira `—` (o script imprimia vazio ou `null`), e `--json` devolve o `atual.json` como está, sem medir o hardware de novo (o `telemetria.sh --json` mede). Para comparar a sombra com o coletor antigo, `python3 scripts/sombra-telemetria.py --nova <pasta> --antiga <pasta> --saida <pasta>` grava um relatório Markdown (ver o cabeçalho do script). A sombra roda o serviço novo com a IA desligada, então ela não compara o `ia.json`; `--com-ia` o inclui. Em build de release, defina `NEXOBAR_VERSAO` (por exemplo `NEXOBAR_VERSAO=0.8.0 cargo build --release`) para o `produtor` levar a versão do app; sem ela, vale `0.0.0`.
+
+Requisitos: `rustup` e Python 3 (`python3` ou `python`) para o conferidor do contrato. A raiz fixa a toolchain em `rust-toolchain.toml`; o `rustup` a instala sozinho. No Windows, o linker MSVC vem do Visual Studio 2022 Build Tools (carga de trabalho C++ e Windows SDK).
+
+```powershell
+cargo build --locked
+cargo xtask conferir
+```
+
+`cargo xtask conferir` roda, nesta ordem e parando na primeira falha: `cargo fmt --all --check`, `clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check` e `python3 scripts/conferir-telemetria.py --teste`. Ele precisa do `cargo-deny` instalado (`cargo install cargo-deny --locked`) e de rede para atualizar a base de avisos.
+
+`nexobar servico [--uma-vez] [--sintetico]`:
+
+| Opção | Efeito |
+|---|---|
+| `--uma-vez` | Roda um passo (consultas vencidas, tique, histórico, retenção, `estado.json`) e sai. |
+| `--sintetico` | Usa sensores e provedores fictícios. Exige `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` com pastas de teste: sem as duas, o serviço recusa e nada é gravado. Sem `--sintetico`, o serviço recusa até existirem os sensores reais. |
+
+Códigos de saída: `0` ok, `1` falha de gravação ou de pasta, `2` uso, `3` serviço já em execução (`serviço já em execução (pid N)`). Para conferir o que o serviço grava, use pastas novas e rode o conferidor do contrato:
+
+```powershell
+$env:TELEMETRIA_DIR = "<pasta de teste>/tel"
+$env:NEXOBAR_CONFIG = "<pasta de teste>/cfg"
+cargo run --locked -p nexobar -- servico --uma-vez --sintetico
+python3 scripts/conferir-telemetria.py --pasta $env:TELEMETRIA_DIR --config "$env:NEXOBAR_CONFIG/servico.json"
+```
+
+Deixe o serviço criar `tel` e `cfg`: ele grava `0700` nas pastas e `0600` nos arquivos, e o conferidor exige isso no POSIX. Rode o serviço duas vezes seguidas para ver que a segunda execução, dentro de `proximo`, não consulta de novo.
+
+Regras do workspace:
+
+- `Cargo.lock` é versionado. Use `--locked` em toda compilação e teste.
+- Código novo fica sem `unsafe`. O lint `unsafe_code` é `deny`. Um módulo `sys` que precise de FFI declara o próprio `allow` e documenta a razão.
+- Crates puros declaram `#![forbid(unsafe_code)]` na raiz.
+- `deny.toml` aceita só as licenças listadas. Licença GPL fica fora da política.
+
 ## Preferências e interação
 
 | Plataforma | Preferências |

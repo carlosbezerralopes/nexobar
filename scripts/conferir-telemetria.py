@@ -57,6 +57,7 @@ ATIVIDADES = frozenset({"ativo", "aguardando"})  # ausente = não informada
 TAM_FONTE = 40
 TAM_NOME = 80
 TAM_TIPO = 24
+RE_PCI = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{4}@[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$")
 ESTADOS_REMOTO = frozenset({"conectando", "conectado", "desconectado"})
 FAIXAS_SERVICO = {"maquina_s": (2, 15), "ia_s": (120, 3600), "retencao_dias": (1, 365)}
 CAMPOS_PRESENCA = ("v", "host", "cpu", "ram", "ssd", "gpu", "ventoinhas_rpm",
@@ -198,8 +199,9 @@ def checar_atual(doc, arq, rel, agora=None):
         else:
             cad = c
     for bloco in ("cpu", "ram", "ssd", "gpu"):
-        if bloco in doc and not isinstance(doc[bloco], dict):
-            rel.erro(arq, "bloco-invalido", f"{bloco} precisa ser objeto")
+        # `null` é válido: o `telemetria.sh` e o serviço gravam `"gpu": null` sem GPU.
+        if doc.get(bloco) is not None and not isinstance(doc[bloco], dict):
+            rel.erro(arq, "bloco-invalido", f"{bloco} precisa ser objeto ou null")
     for bloco, prefixo in (("gpus", "gpu"), ("discos", "disk")):
         lista = doc.get(bloco)
         if lista is None:
@@ -212,9 +214,18 @@ def checar_atual(doc, arq, rel, agora=None):
                 rel.erro(arq, "id-invalido", f"{bloco}: id deve ser {prefixo}:N")
             if isinstance(item, dict):
                 checar_bloco_hw(item, f"{bloco}[{item.get('id')}]", arq, rel)
+                if bloco == "gpus" and "pci" in item and not (isinstance(item["pci"], str) and RE_PCI.match(item["pci"])):
+                    rel.erro(arq, "pci-invalido", f"gpus[{item.get('id')}].pci: formato <vendor>:<device>@<bus>:<dev>.<fn>, hexadecimal minúsculo")
     for bloco in ("cpu", "ram", "ssd", "gpu"):
         if isinstance(doc.get(bloco), dict):
             checar_bloco_hw(doc[bloco], bloco, arq, rel)
+    # `gpu` descreve a GPU principal de `gpus[]` (maior vram_total_mb); nome que não está na
+    # lista indica um sensor que confundiu as duas (os leitores legados leem só `gpu`).
+    if isinstance(doc.get("gpu"), dict) and isinstance(doc.get("gpus"), list):
+        nome_gpu = doc["gpu"].get("nome")
+        nomes_gpus = {i.get("nome") for i in doc["gpus"] if isinstance(i, dict) and isinstance(i.get("nome"), str)}
+        if isinstance(nome_gpu, str) and nomes_gpus and nome_gpu not in nomes_gpus:
+            rel.aviso(arq, "gpu-fora-de-gpus", f"gpu.nome {nome_gpu!r} não é o nome de nenhum item de gpus[]")
     if agora is not None and type(doc.get("ts")) is int:
         limite = max(3 * cad, 15)
         idade = agora - doc["ts"]
@@ -826,7 +837,8 @@ def autoteste():
         # Adendo G01a: fixtures novas aceitas.
         for nome_f, tipo_f in (("ia-rev2-copilot.json", "ia"), ("ia-rev2-janela-modelo.json", "ia"),
                                ("ia-rev2-atividade.json", "ia"), ("atual-rev2-mac.json", "atual"),
-                               ("estado-consultando.json", "estado"), ("servico-remoto-acordar.json", "servico")):
+                               ("estado-consultando.json", "estado"), ("servico-remoto-acordar.json", "servico"),
+                               ("atual-rev2-gpu-pci.json", "atual")):
             caso(f"G01a: {nome_f} aceito sem aviso", (FIXTURES / nome_f).read_bytes(), tipo_f,
                  sem_erro=True, sem_aviso=True)
         # Adendo G01a: negativos.
@@ -870,6 +882,29 @@ def autoteste():
              linha(dict(atual_w, gpu=dict(atual_w["gpu"], temp_media="morno"))), "atual", erros=("temp-invalida",))
         caso("G01a: nome de dispositivo vazio recusado",
              linha(dict(atual_w, cpu=dict(atual_w["cpu"], nome=""))), "atual", erros=("nome-invalido",))
+        gp = fixture("atual-rev2-gpu-pci.json")
+        for rotulo_p, valor_p in (("maiúsculo", "10DE:2684@01:00.0"), ("sem função", "10de:2684@01:00"),
+                                  ("função 8", "10de:2684@01:00.8"), ("número", 5), ("vazio", ""),
+                                  ("vendor curto", "10d:2684@01:00.0")):
+            gp["gpus"][1]["pci"] = valor_p
+            caso(f"pci {rotulo_p} recusado", linha(gp), "atual", erros=("pci-invalido",))
+        gp = fixture("atual-rev2-gpu-pci.json")
+        gp["gpus"][1]["id"] = "gpu:pci-10de:2684@01:00.0"
+        caso("gpus[].id no formato gpu:pci-... recusado (id continua gpu:<n>)", linha(gp), "atual", erros=("id-invalido",))
+        gp = fixture("atual-rev2-windows.json")
+        gp.update(gpu=None, ia=None, top_cpu=None, ventoinhas_rpm=None, cpu=None, ram=None, ssd=None)
+        caso("blocos opcionais null (máquina sem GPU nem IA): sem erro", linha(gp), "atual", sem_erro=True)
+        gp = fixture("atual-rev2-windows.json")
+        gp["gpu"] = "x"
+        caso("gpu que não é objeto nem null recusado", linha(gp), "atual", erros=("bloco-invalido",))
+        gp = fixture("atual-rev2-windows.json")
+        gp["gpu"]["nome"] = "Outra GPU"
+        caso("gpu.nome fora de gpus[]: aviso, não erro", linha(gp), "atual", avisos=("gpu-fora-de-gpus",), sem_erro=True)
+        gp = fixture("atual-rev2-windows.json")
+        caso("gpu.nome igual a um item de gpus[]: sem aviso", linha(gp), "atual", sem_erro=True, sem_aviso=True)
+        gp = fixture("atual-rev2-windows.json")
+        gp["gpu"]["pci"] = "x"
+        caso("pci só vale em gpus[]: bloco gpu não é conferido", linha(gp), "atual", sem_erro=True)
         caso("G01a: tipo de disco que não é texto recusado",
              linha(dict(atual_w, discos=[dict(atual_w["discos"][0], tipo=1)])), "atual", erros=("tipo-invalido",))
         caso("G01a: consultando com id inválido recusado", linha({"v": 1, "pid": 1, "produtor": "p", "consultando": ["claude", "x"]}),

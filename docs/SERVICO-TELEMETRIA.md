@@ -17,16 +17,19 @@ As fixtures de `fixtures/telemetria/` são o exemplo normativo de cada arquivo. 
 
 | | macOS | Windows | Linux |
 |---|---|---|---|
-| Binário | `NexoBar.app/Contents/MacOS/nexobar-servico` (alvo executável sobre uma biblioteca `NexoBarKit`) | `NexoBar.exe --service` (mesmo executável, modo sem janela) | `nexobar` (Python 3, só biblioteca padrão) em `~/.local/lib/nexobar/`, comando `~/.local/bin/nexobar` |
+| Binário | `NexoBar.app/Contents/MacOS/nexobar-servico` (binário Rust; link `~/.local/bin/nexobar` para o mesmo arquivo) | `versions\<v>\nucleo\nexobar-servico.exe` (binário Rust sem janela) e `nucleo\nexobar.exe` (CLI) | `~/.local/bin/nexobar servico` (binário Rust, glibc) |
 | Quem inicia | LaunchAgent do usuário `com.nexobar.servico` (`KeepAlive`) | Tarefa agendada do usuário "NexoBar Serviço": no logon, sem janela, com reinício em falha. O app inicia o serviço se ele não responde. | Unidade `systemd --user` `nexobar.service` (`Restart=always`), gravada por `nexobar instalar-servico` |
-| Sensores | IOKit (SMC, IOReport, `IOBlockStorageDriver`) | `HardwareReader` e `SensorClient` para o `NexoBar.Sensors` elevado | `/proc`, `/sys/class/hwmon`, `nvidia-smi`, `lsblk`, `udevadm` |
-| IA | PTY `/usage`, `codex app-server`, ACP do Kiro, `agy` | ConPTY `/usage`, `codex app-server`, ACP do Kiro, `agy` | PTY `/usage`, `codex app-server`, ACP do Kiro, `agy` |
-| Instância única | `flock(LOCK_EX\|LOCK_NB)` em `servico.lock` | `FileStream` com `FileShare.None` em `servico.lock` | `fcntl.flock` em `servico.lock` |
+| Sensores | IOKit (SMC, IOReport, `IOBlockStorageDriver`) | `GetSystemTimes`, `GlobalMemoryStatusEx`, PDH, D3DKMT, NVML e IOCTL de disco, sem elevação; temperatura da CPU pelo pipe `NexoBar.Sensors.v1` do helper elevado (só leitura) | `/proc`, `/sys/class/hwmon`, `/sys/block`, NVML por `dlopen` |
+| IA | PTY `/usage` (só o Claude usa PTY), `codex app-server`, ACP do Kiro, `agy`, `gh api` | ConPTY `/usage`, `codex app-server`, ACP do Kiro, `agy`, `gh api` | PTY `/usage`, `codex app-server`, ACP do Kiro, `agy`, `gh api` |
+| Instância única | `flock(LOCK_EX\|LOCK_NB)` em `servico.lock` | abertura exclusiva (`dwShareMode` 0) de `servico.lock` | `flock(LOCK_EX\|LOCK_NB)` em `servico.lock` |
 
+- Um só código (binário Rust) serve as três plataformas. O contrato de arquivos é a única fronteira com os leitores: eles continuam em Swift, C#/WPF, GJS e conky, e só leem arquivos. Os produtores anteriores (Swift, C#, Python) gravam o mesmo contrato até a virada de cada máquina.
+- `produtor` do binário Rust: `nexobar/<versão> (<so>)`, com `<so>` em `macos`, `windows` ou `linux` (exemplo: `nexobar/0.8.0 (windows)`). O valor é informativo: nenhum leitor decide por ele. No `estado.json`, o conferidor exige `produtor` não vazio; no `atual.json`, só texto. A versão vem de `NEXOBAR_VERSAO`, que o build de release define; sem ela, o binário grava a do crate (`0.0.0`, build de desenvolvimento). Valores antigos (`nexobar-windows/0.8.0`, `nexobar-macos/0.8.0`) continuam válidos.
+- O serviço grava o texto no formato do contrato. Windows grava ASCII com `\uXXXX`; Linux e macOS gravam UTF-8. Os testes comparam a igualdade semântica com as fixtures, não os bytes.
 - A segunda instância sai com código 3 e a mensagem "serviço já em execução (pid N)". O sistema solta a trava quando o processo morre. Não existe arquivo de PID como fonte de verdade.
 - O serviço roda como o usuário, nunca como root, `LocalSystem` ou daemon de sistema. A consulta de IA usa a sessão do cliente desse usuário.
 - A coleta de IA tem marca de processo: todo processo da coleta herda `IA_CONTAS_COLETA=1`, o Claude roda com `argv[0]` `ia-contas-claude` e a pasta de trabalho é `.ia-contas`. As três plataformas mantêm essa marca.
-- `--diagnose-claude` continua uma ferramenta manual. Ele espera a trava `ia.claude.lock`, consulta e não grava na pasta canônica.
+- `nexobar diagnosticar-claude` continua uma ferramenta manual. Ele espera a trava `ia.claude.lock`, consulta e não grava na pasta canônica.
 
 ## 3. Pastas e arquivos
 
@@ -68,7 +71,7 @@ Exemplo normativo: `servico-padrao.json`.
 - JSON inválido: o serviço mantém a configuração anterior e registra o erro.
 - Escrita: temporário e troca atômica. O serviço confere o `mtime` a cada tique e recarrega. A mudança vale em até `maquina_s`.
 - Arquivo ausente: o serviço usa os padrões e cria o arquivo na primeira execução.
-- `contas[].id` do Claude: `claude` para a principal; `claude:` mais 8 caracteres hexadecimais minúsculos do SHA-256 da pasta normalizada em minúsculas (vetor `idConta` em `vetor-chave-mascara.json`). Nova pasta de conta: `~/.claude-<nome>`.
+- `contas[].id` do Claude: `claude` para a principal; `claude:` mais 8 caracteres hexadecimais minúsculos do SHA-256 da pasta normalizada em minúsculas (vetor `idConta` em `vetor-chave-mascara.json`). Normalização (a do `ClaudeSources.Normalize` do Windows): tira os espaços das pontas e os separadores finais (`\` e `/`); `D:/x` vira `D:\x`; no Windows, o caminho completo também passa por `GetFullPath`. Caminho completo é `D:\x`, `D:/x`, `\\servidor\x` (e `/x` fora do Windows). Texto que não é caminho completo, tem controle ou passa de 260 caracteres entra como veio. `D:\Dados\Claude\`, `d:\dados\claude` e `D:/dados/claude/` dão o mesmo `id`. Nova pasta de conta: `~/.claude-<nome>`.
 - `remotos` é a única chave que ferramentas externas escrevem. O menu a mostra, mas não a edita.
 - `remotos[].acordar` (opcional): lista de argumentos do comando que acorda a máquina remota. O primeiro item é o executável; o visualizador o chama sem shell e acrescenta nada. Só o `~/.agents` grava. O comando vem só do `servico.json`, nunca de arquivo de dados: o visualizador ignora `acordar` que não estiver na configuração. Sem `acordar`, o visualizador não mostra "Acordar". Exemplo: `servico-remoto-acordar.json`. Até o gerador gravar o campo, o visualizador do macOS usa o `acordar.sh` atual como reserva.
 
@@ -79,7 +82,7 @@ Exemplo normativo: `servico-padrao.json`.
 **Tique da máquina (a cada `maquina_s`):**
 1. Lê o hardware.
 2. Mescla os complementos válidos (seção 7) e a cópia do `ia.json` no bloco `ia`.
-3. Grava o `atual.json` por temporário e troca atômica (`rename` no POSIX; `File.Move(..., overwrite: true)` no Windows, com falha tolerada: o tique seguinte grava).
+3. Grava o `atual.json` por temporário e troca atômica (`rename`). No Windows, um leitor que não compartilha `DELETE` pode recusar a troca (códigos 5, 32 e 33): o arquivo fica com o conteúdo anterior, inteiro, e o tique seguinte grava. Destino somente leitura ou que é pasta também dá o código 5, mas é falha permanente e vira erro. Três trocas recusadas seguidas do mesmo arquivo viram erro no `estado.json`. Na partida, o serviço apaga os temporários que uma execução morta deixou (`.<nome>.<pid>.<n>.tmp`).
 4. A cada `historico_s`, acrescenta uma linha ao `AAAA-MM-DD.jsonl`.
 5. Consome os pedidos, confere o `mtime` da configuração e grava o `estado.json`.
 6. Uma vez por hora, apaga `*.jsonl` e `logs/*.log` com mais de `retencao_dias` (também em `remotos/*/`).
@@ -92,7 +95,7 @@ Exemplo normativo: `servico-padrao.json`.
 - Uma consulta de Claude por vez, com trava por cliente `ia.<cliente>.lock` durante a consulta.
 - Na partida, o serviço carrega o `ia.json` existente. Conta com `erro == null` e `agora < proximo` não é consultada de novo.
 
-**`atual.json` (`v: 1`, `rev: 2`).** Uma linha de JSON, UTF-8 sem BOM, terminada em `\n`, até 64 KiB. Exemplos: `atual-rev1-linux.json` (formato anterior, sem `rev`), `atual-rev2-windows.json`, `atual-rev2-complementos.json` (Linux, com os blocos `fila`, `zscaler`, `ltx` e `perfil` no formato do `telemetria.sh`).
+**`atual.json` (`v: 1`, `rev: 2`).** Uma linha de JSON, UTF-8 sem BOM, terminada em `\n`, até 64 KiB. Exemplos: `atual-rev1-linux.json` (formato anterior, sem `rev`), `atual-rev2-windows.json`, `atual-rev2-gpu-pci.json` (duas GPUs com `pci`, `produtor` do binário Rust), `atual-rev2-complementos.json` (Linux, com os blocos `fila`, `zscaler`, `ltx` e `perfil` no formato do `telemetria.sh`).
 
 - Campos v1 que os leitores já usam: `v, host, ts, hora, cpu, ram, ssd, gpu, ventoinhas_rpm, perfil, top_cpu, claude_sessoes, uptime_s, fila, ia`.
 - Campos novos e opcionais: `rev`, `produtor`, `cadencia_s`, `gpus[]`, `discos[]`.
@@ -101,14 +104,16 @@ Exemplo normativo: `servico-padrao.json`.
 | Campo | Tipo | Quem grava | Quem lê |
 |---|---|---|---|
 | `cpu.nome` | texto, 1 a 80 caracteres | serviço (modelo do processador) | rótulo do indicador de CPU |
-| `gpus[].nome`, `discos[].nome` | texto, 1 a 80 caracteres | serviço (modelo do dispositivo). Windows e Linux já gravam `nome`; no Windows o disco segue `C:` | rótulo do indicador (`gpu` e `ssd` herdam o primeiro item) |
+| `gpus[].nome`, `discos[].nome` | texto, 1 a 80 caracteres | serviço (modelo do dispositivo). Windows e Linux já gravam `nome`; no Windows o disco segue `C:` | rótulo do indicador (`ssd` herda o primeiro item; `gpu`, a GPU principal) |
+| `gpus[].pci` | texto no formato `<vendor>:<device>@<bus>:<dev>.<fn>`: `vendor` e `device` com 4 dígitos hexadecimais, `bus` e `dev` com 2, `fn` de 0 a 7; hexadecimal em minúsculas (exemplo: `10de:2684@01:00.0`) | serviço, quando o sistema informa o endereço PCI do adaptador | identidade estável da GPU. O `id` continua `gpu:<n>`, ordenado por endereço PCI crescente (o `<n>` pode mudar se o hardware mudar). O leitor usa `pci` para casar de novo um perfil salvo; ausente = sem identidade estável |
 | `discos[].tipo` | texto, 1 a 24 caracteres (`ssd`, `hdd`, `nvme`, ...); sem enum fixo | serviço | detalhe |
 | `discos[].temp` | número em °C ou `null` | serviço | detalhe |
 | `cpu.temp_media`, `gpu.temp_media`, `gpus[].temp_media` | número em °C ou `null`; nunca maior que `temp` do mesmo bloco | só o macOS grava (média dos sensores); Windows e Linux deixam ausente | detalhe. `temp` continua o máximo e vai à barra |
 | `motivo` em `cpu`, `ram`, `ssd`, `gpu` e em itens de `gpus[]` e `discos[]` | texto, 1 a 120 caracteres, sem controle | serviço, quando um valor falta (ex.: `temp` `null`) | tooltip e detalhe, no lugar do valor |
 
 - `motivo` é a causa em texto simples, sem caminho nem saída de comando (por exemplo, "Mapa AppleSMC ainda não validado" no macOS, ou "exige o serviço NexoBar Sensores" no Windows). Sem `motivo`, o leitor mostra só "indisponível". Valor ausente continua não sendo zero.
-- `gpu` e `ssd` trazem o primeiro dispositivo; `gpus[]` e `discos[]` trazem todos, com o `id` do indicador.
+- `ssd` traz o primeiro dispositivo. `gpu` traz a GPU principal: o item de `gpus[]` com o maior `vram_total_mb`; sem `vram_total_mb` em nenhum item, ou em empate, o primeiro (menor endereço PCI). Os leitores legados leem só `gpu` e esperam a placa dedicada, por isso a iGPU só vira `gpu` quando é a única, ou quando as VRAM empatam. `gpus[]` e `discos[]` trazem todos, com o `id` do indicador.
+- Campo opcional de bloco (`cpu`, `ram`, `ssd`, `gpu`, `ventoinhas_rpm`, `top_cpu`, `ia`, `processos[].pid`, `top_cpu[].pid`) pode vir `null` e o escritor o grava `null` quando o sensor não existe (`"gpu": null` numa máquina sem GPU). `null` e campo ausente são valores diferentes e voltam como foram lidos. O `id` segue `gpu:<n>` e `disk:<n>`; o conferidor recusa outro formato.
 - Windows, primeira entrega: o que o coletor já lê, mais `uptime_s` e `claude_sessoes`. `top_cpu` e `ventoinhas_rpm` ficam ausentes.
 - Linux: `load1`, `swap_gb`, `top_cpu`, `gpu.processos`, `ventoinhas_rpm` e `claude_sessoes` vêm do serviço. Os blocos `fila`, `zscaler`, `ltx` e `perfil` são da infraestrutura do `~/.agents` e chegam por complementos.
 - `discos[].nome` no Windows é a letra com dois-pontos, sem barra (`C:`). `gpu.processos[].nome` leva só o nome base do executável, nunca o caminho. `top_cpu[].cmd` não leva caminho pessoal.
@@ -124,7 +129,7 @@ Exemplo normativo: `servico-padrao.json`.
 |---|---|
 | ordem | A conta `principal` de cada cliente vem primeiro. O leitor antigo, que guarda a primeira por cliente, continua certo. |
 | `id` | `claude`, `claude:<hash8>`, `codex`, `kiro`, `antigravity`, `copilot`. |
-| `chave` | 16 caracteres hexadecimais minúsculos: início do SHA-256 (UTF-8) de `(accountUuid ou "email:" + e-mail em minúsculas) + "\|" + (organizationUuid ou "")`. O leitor casa a conta por `chave`, sem ver o e-mail. `null` se o cliente não informa conta. |
+| `chave` | 16 caracteres hexadecimais minúsculos: início do SHA-256 (UTF-8) de `(accountUuid ou "email:" + e-mail em minúsculas) + "\|" + (organizationUuid ou "")`. Texto vazio vale como ausente. O leitor casa a conta por `chave`, sem ver o e-mail. `null` se o cliente não informa conta. |
 | `conta` | E-mail **mascarado**: primeiro caractere, `***` e o texto a partir do `@`. Sem `@` ou com `@` na posição 0: sem máscara (`null`). O e-mail inteiro nunca vai a arquivo. |
 | `lido`, `tentado`, `proximo`, `erro` | `lido` muda só em leitura boa. Com `erro`, `janelas` e `lido` são os da última leitura boa, sem janela de reset vencido. `erro` tem até 120 caracteres, sem saída de CLI. Com erro, `tentado` é posterior ao `lido` e `proximo = tentado + ia_s` (Claude). |
 | `janelas[].id` | `session`, `weekly`, `credits`, `bonus`; no adendo G01a, também `primary`, `secondary`, `premium`, `chat`, `completions` e `weekly_<modelo>` (`<modelo>` em minúsculas, dígitos, `.`, `_` e `-`, até 48 caracteres; o id do modelo pode ter ponto, como `weekly_gpt-5.1-codex`). Sem `session`, com `weekly` e sem `erro`: a conta não tem janela de 5 h; não é falha. O leitor ignora, sem erro, janela com id que ele não conhece. |
@@ -159,6 +164,7 @@ Vetores da `chave`, da máscara e do `id` de conta: `vetor-chave-mascara.json`. 
 |---|---|
 | `fixtures/telemetria/atual-rev1-linux.json` | `df9ed28cb0d938c6b60348574a21abad243ce248bdfeb480f0ac7bfe6c8e87d8` |
 | `fixtures/telemetria/atual-rev2-complementos.json` | `71f2ac435ca8fcf8dd3ac12644a13499ff739cee2f2aa2afd6ad70f489cb8827` |
+| `fixtures/telemetria/atual-rev2-gpu-pci.json` | `269155a620a507f768c7082861b1738d8abe5b46faac7c1f7ab6b6e29dee9d26` |
 | `fixtures/telemetria/atual-rev2-mac.json` | `9139f6411880ad4ecf4815b29b2b9687450cb6797da4010ee41da2c234bb1301` |
 | `fixtures/telemetria/atual-rev2-windows.json` | `45c4df8af59e20d204892978f3136b41f4c865e7385d550bbc5ba2b101ce825d` |
 | `fixtures/telemetria/complemento-reservado.json` | `1b47a61cd5e6d994c548315fe3ae515fc0dc799dae4ac3f2e6fa33508025de61` |
