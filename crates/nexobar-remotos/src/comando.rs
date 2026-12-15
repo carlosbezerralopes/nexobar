@@ -47,7 +47,7 @@ fn reservado(nome: &str) -> bool {
 
 /// `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`, e nome que vira caminho sem colidir: o conferidor
 /// classifica `<nome>.estado.json` pelo sufixo, então `x.estado` é recusado (`x.estado.json`
-/// seria lido como estado de `x`), radicais de dispositivo do Windows e ponto final (o Windows o
+/// seria lido como estado de `x`), `.json` final (`a.json` viraria a pasta de histórico, que o conferidor lê como arquivo), radicais de dispositivo do Windows e ponto final (o Windows o
 /// tira do nome da pasta) também.
 pub fn nome_valido(nome: &str) -> bool {
     let b = nome.as_bytes();
@@ -58,6 +58,7 @@ pub fn nome_valido(nome: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
         && !nome.ends_with('.')
         && !nome.to_ascii_lowercase().ends_with(".estado")
+        && !nome.to_ascii_lowercase().ends_with(".json")
         && !reservado(nome)
 }
 
@@ -100,6 +101,9 @@ mod testes {
             "..",
             "x.estado",
             "x.ESTADO",
+            "a.json",
+            "x.estado.json",
+            "A.JSON",
             "note.",
             "con",
             "NUL.txt",

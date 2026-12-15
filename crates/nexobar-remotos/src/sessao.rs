@@ -10,13 +10,22 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 /// O erro guardado cabe em 200 caracteres.
 const ERRO_MAX: usize = 200;
+
+/// Linhas do stdout à espera do laço; o excedente é descartado.
+const FILA_MAX: usize = 8;
+
+/// Uma linha do stderr é lida em até este tamanho.
+const LINHA_ERRO_MAX: u64 = 4096;
+
+/// Espera máxima pelo fim da thread do stderr depois do `wait`.
+const ESPERA_ERRO: Duration = Duration::from_millis(200);
 
 /// Windows: o `ssh` não abre janela de console.
 #[cfg(windows)]
@@ -41,6 +50,7 @@ pub(crate) struct Sessao {
     filho: Child,
     rx: Receiver<Evento>,
     erro: Arc<Mutex<String>>,
+    erro_fim: Option<Receiver<()>>,
 }
 
 impl Sessao {
@@ -67,18 +77,29 @@ impl Sessao {
             c.creation_flags(SEM_JANELA);
         }
         let mut filho = c.spawn()?;
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(FILA_MAX);
         let erro = Arc::new(Mutex::new(String::new()));
         if let Some(saida) = filho.stdout.take() {
             thread::spawn(move || ler_linhas(BufReader::new(saida), &tx));
         } else {
             let _ = tx.send(Evento::Fim);
         }
+        let mut erro_fim = None;
         if let Some(e) = filho.stderr.take() {
             let destino = Arc::clone(&erro);
-            thread::spawn(move || guardar_erro(BufReader::new(e), &destino));
+            let (fim_tx, fim_rx) = mpsc::channel();
+            erro_fim = Some(fim_rx);
+            thread::spawn(move || {
+                guardar_erro(BufReader::new(e), &destino);
+                let _ = fim_tx.send(());
+            });
         }
-        Ok(Self { filho, rx, erro })
+        Ok(Self {
+            filho,
+            rx,
+            erro,
+            erro_fim,
+        })
     }
 
     /// Espera um evento por até `prazo`.
@@ -95,8 +116,11 @@ impl Sessao {
     pub(crate) fn encerrar(mut self) -> String {
         let _ = self.filho.kill();
         let saida = self.filho.wait();
-        // As threads de leitura acabam sozinhas quando os pipes fecham; esperar por elas
-        // prenderia o laço se um neto (ProxyCommand) segurasse o pipe.
+        // Com o `ssh` morto, o stderr fecha e a thread acaba logo, e a última linha é a causa.
+        // O prazo curto evita prender o laço se um neto (ProxyCommand) segurar o pipe.
+        if let Some(fim) = &self.erro_fim {
+            let _ = fim.recv_timeout(ESPERA_ERRO);
+        }
         let texto = self.erro.lock().map(|g| g.clone()).unwrap_or_default();
         if !texto.is_empty() {
             return texto;
@@ -111,9 +135,9 @@ impl Sessao {
     }
 }
 
-/// Lê linhas de até [`TAM_ATUAL`] bytes. O resto de uma linha maior é descartado até o `\n`; uma
+/// Lê linhas de até [`TAM_ATUAL`] bytes (fila limitada, excedente descartado). O resto de uma linha maior é descartado até o `\n`; uma
 /// linha sem `\n` no fim (conexão que caiu no meio) não chega ao armazém.
-fn ler_linhas<R: BufRead>(mut r: R, tx: &Sender<Evento>) {
+fn ler_linhas<R: BufRead>(mut r: R, tx: &SyncSender<Evento>) {
     let limite = TAM_ATUAL as u64 + 1;
     loop {
         let mut buf = Vec::new();
@@ -121,7 +145,11 @@ fn ler_linhas<R: BufRead>(mut r: R, tx: &Sender<Evento>) {
             Ok(0) | Err(_) => break,
             Ok(_) if buf.last() == Some(&b'\n') => {
                 buf.pop();
-                if tx.send(Evento::Linha(buf)).is_err() {
+                // Fila cheia: o laço está atrás; descartar mantém a memória limitada.
+                if matches!(
+                    tx.try_send(Evento::Linha(buf)),
+                    Err(TrySendError::Disconnected(_))
+                ) {
                     return;
                 }
             }
@@ -154,20 +182,35 @@ fn descartar_ate_lf<R: BufRead>(r: &mut R) -> bool {
 }
 
 /// Guarda a última linha não vazia do stderr, sem controles e com até [`ERRO_MAX`] caracteres.
-fn guardar_erro<R: BufRead>(r: R, destino: &Mutex<String>) {
-    for linha in r.split(b'\n') {
-        let Ok(linha) = linha else { break };
-        let texto: String = String::from_utf8_lossy(&linha)
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect();
-        let texto = texto.trim();
-        if texto.is_empty() {
-            continue;
+fn guardar_erro<R: BufRead>(mut r: R, destino: &Mutex<String>) {
+    loop {
+        let mut linha = Vec::new();
+        match (&mut r).take(LINHA_ERRO_MAX).read_until(b'\n', &mut linha) {
+            Ok(0) | Err(_) => break,
+            Ok(n) if n as u64 >= LINHA_ERRO_MAX && linha.last() != Some(&b'\n') => {
+                // Linha longa: guarda o começo e descarta o resto até o `\n`.
+                let seguiu = descartar_ate_lf(&mut r);
+                guardar(&linha, destino);
+                if !seguiu {
+                    break;
+                }
+            }
+            Ok(_) => guardar(&linha, destino),
         }
-        if let Ok(mut g) = destino.lock() {
-            *g = texto.chars().take(ERRO_MAX).collect();
-        }
+    }
+}
+
+fn guardar(linha: &[u8], destino: &Mutex<String>) {
+    let texto: String = String::from_utf8_lossy(linha)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let texto = texto.trim();
+    if texto.is_empty() {
+        return;
+    }
+    if let Ok(mut g) = destino.lock() {
+        *g = texto.chars().take(ERRO_MAX).collect();
     }
 }
 
@@ -177,7 +220,7 @@ mod testes {
     use std::io::Cursor;
 
     fn eventos(entrada: Vec<u8>) -> Vec<Evento> {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         ler_linhas(Cursor::new(entrada), &tx);
         drop(tx);
         rx.iter().collect()

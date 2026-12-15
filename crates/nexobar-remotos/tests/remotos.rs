@@ -557,30 +557,39 @@ fn o_conferidor_python_aceita_a_saida() {
         .unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/conferir-telemetria.py");
     // No Mac e no Linux o executável costuma ser `python3`.
-    let saida = ["python3", "python"].iter().find_map(|py| {
+    // O atalho `python3.exe` da Microsoft Store inicia e sai com erro: vale o primeiro que
+    // responde `--version` com sucesso.
+    let python = ["python3", "python"].iter().find(|py| {
         std::process::Command::new(py)
-            .arg("-I")
-            .arg(&script)
-            .arg("--pasta")
-            .arg(&pasta)
-            .args(["--agora", &ts.to_string()])
+            .arg("--version")
             .output()
-            .ok()
+            .is_ok_and(|o| o.status.success())
     });
-    let Some(saida) = saida else {
+    let Some(python) = python else {
         eprintln!("PULADO: sem python3 nem python no PATH");
         return;
     };
+    let saida = std::process::Command::new(python)
+        .arg("-I")
+        .arg(&script)
+        .arg("--pasta")
+        .arg(&pasta)
+        .args(["--agora", &ts.to_string()])
+        .output()
+        .unwrap();
     let texto = String::from_utf8_lossy(&saida.stdout);
     // Só os avisos de `ia.json` e `estado.json` (que este teste não grava) são esperados.
     for l in texto
         .lines()
         .filter(|l| l.starts_with("ERRO") || l.starts_with("AVISO"))
     {
-        assert!(
-            l.contains("ia.json") || l.contains("estado.json"),
-            "{texto}"
-        );
+        // Formato: `NIVEL arquivo: [código] mensagem`; o arquivo vem sem prefixo.
+        let arquivo = l
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("")
+            .trim_end_matches(':');
+        assert!(arquivo == "ia.json" || arquivo == "estado.json", "{texto}");
     }
     assert!(saida.status.success(), "{texto}");
 }

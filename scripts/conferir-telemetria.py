@@ -540,6 +540,9 @@ def conferir_pasta(pasta, rel, agora, permissoes=True):
     for p in sorted((pasta / "complementos").glob("*.json")):
         checar_arquivo(p, "complemento", rel, agora, maquina, p.stat().st_mtime)
     for p in sorted((pasta / "remotos").glob("*.json")):
+        if p.is_dir():
+            rel.erro(f"remotos/{p.name}", "remoto-nome-invalido", "pasta cujo nome termina em .json; nome de remoto não pode terminar em .json")
+            continue
         if p.name.endswith(".estado.json"):
             checar_arquivo(p, "remoto-estado", rel)
         else:

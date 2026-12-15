@@ -163,20 +163,25 @@ impl Remotos {
         let maquina_s = u64::try_from(maquina_s).unwrap_or(1).max(1);
         let mut recusas = Vec::new();
         let mut desejadas: BTreeMap<String, Assinatura> = BTreeMap::new();
-        let pasta_ok = criar_pasta(&self.pasta).is_ok();
+        if criar_pasta(&self.pasta).is_err() {
+            // Falha passageira da pasta: as conexões em andamento ficam como estão.
+            return lista
+                .iter()
+                .map(|r| Recusa {
+                    nome: r.nome.clone(),
+                    motivo: "a pasta remotos/ não pôde ser criada".to_string(),
+                })
+                .collect();
+        }
         for r in lista {
-            let falha = if !pasta_ok {
-                Some("a pasta remotos/ não pôde ser criada".to_string())
-            } else {
-                match (validar(r, maquina_s), desejadas.entry(chave(&r.nome))) {
-                    (Err(m), _) => Some(m),
-                    // APFS e NTFS não distinguem maiúsculas: `Note` e `note` gravariam no mesmo
-                    // arquivo.
-                    (Ok(_), Entry::Occupied(_)) => Some("nome repetido".to_string()),
-                    (Ok(a), Entry::Vacant(v)) => {
-                        v.insert(a);
-                        None
-                    }
+            let falha = match (validar(r, maquina_s), desejadas.entry(chave(&r.nome))) {
+                (Err(m), _) => Some(m),
+                // APFS e NTFS não distinguem maiúsculas: `Note` e `note` gravariam no mesmo
+                // arquivo.
+                (Ok(_), Entry::Occupied(_)) => Some("nome repetido".to_string()),
+                (Ok(a), Entry::Vacant(v)) => {
+                    v.insert(a);
+                    None
                 }
             };
             if let Some(motivo) = falha {
@@ -212,14 +217,17 @@ impl Remotos {
                     laco::remover_arquivos(&self.pasta, &antigo);
                 }
             }
-            self.iniciar(assinatura, historico);
+            let nome = assinatura.nome.clone();
+            if let Err(motivo) = self.iniciar(assinatura, historico) {
+                recusas.push(Recusa { nome, motivo });
+            }
         }
         recusas
     }
 
-    fn iniciar(&mut self, assinatura: Assinatura, historico: Duration) {
+    fn iniciar(&mut self, assinatura: Assinatura, historico: Duration) -> Result<(), String> {
         let Some(comando) = comando_remoto(&assinatura.sistema, assinatura.maquina_s) else {
-            return;
+            return Err("sistema desconhecido (linux, macos ou windows)".to_string());
         };
         let parar = Arc::new(AtomicBool::new(false));
         let historico_ms = Arc::new(AtomicU64::new(ms(historico)));
@@ -239,16 +247,17 @@ impl Remotos {
         let thread = std::thread::Builder::new()
             .name(format!("remoto-{}", assinatura.nome))
             .spawn(move || laco::executar(&alvo))
-            .ok();
+            .map_err(|_| "a thread não iniciou".to_string())?;
         self.ativos.insert(
             chave(&assinatura.nome),
             Ativo {
                 assinatura,
                 parar,
                 historico_ms,
-                thread,
+                thread: Some(thread),
             },
         );
+        Ok(())
     }
 
     /// Nomes das máquinas em andamento, em ordem alfabética.
