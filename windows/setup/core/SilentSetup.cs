@@ -44,8 +44,8 @@ public sealed record SilentArguments(bool Silent, bool Check, string? ConfigPath
 // What the window shows before the user changes anything, and what /silent installs: the same rules for both.
 public sealed record SetupChoices(bool Bar, bool Tray, bool Widget, bool AutoStart, bool PreferencesStored, bool Service = true)
 {
-    // A task the user disabled is not turned back on by default: the service choice starts unchecked, and the task is still retargeted.
-    public static bool ServiceDefault(TaskInfo? task) => task is null || !task.Exists || task.Enabled;
+    // A task the user disabled is not turned back on by default: the service choice starts unchecked, and the task is still retargeted. Another user's task says nothing about this user's choice: the default stays on, so the install reports it pending.
+    public static bool ServiceDefault(TaskInfo? task) => task is null || !task.Exists || task.Enabled || task.OtherUser;
     public static SetupChoices Resolve(byte[]? preferences, bool receiptExists, bool startupShortcutExists, TaskInfo? task = null)
     {
         bool bar = true, tray = false, widget = WidgetChoice.Initial(null), stored = false;

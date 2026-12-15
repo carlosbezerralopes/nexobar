@@ -334,6 +334,10 @@ static class ServiceTests
         oneOfTwo.Indicators.Add(new("gpu:/gpu-nvidia/0", "GPU velha")); oneOfTwo.Indicators.Add(new("gpu:/gpu-nvidia/1", "GPU outra"));
         DeviceIdMigration.Apply(oneOfTwo, [IntelGpu, NvidiaGpu]);
         check(!oneOfTwo.Indicators.Any(x => x.Id == "gpu:/gpu-nvidia/0") && oneOfTwo.Indicators.Any(x => x.Id == "gpu:/gpu-nvidia/1" && x.Label == "GPU outra"), "migration: with two old ids for one GPU only one is a duplicate; the other is kept");
+        // Two old NVIDIA ids, one NVIDIA GPU in the file and no stored address: Phase B pairs the first; the second is not a duplicate of it and waits for its hardware.
+        var noAddress = LegacyProfile(); noAddress.Indicators.Add(new("gpu:/gpu-nvidia/1", "Segunda"));
+        DeviceIdMigration.Apply(noAddress, [IntelGpu, NvidiaGpu]);
+        check(noAddress.Indicators.Any(x => x.Id == "gpu:/gpu-nvidia/1" && x.Label == "Segunda") && noAddress.Indicators.Any(x => x.Id == "gpu:1" && x.Label == "Minha GPU"), "migration: an old id that waits for its hardware is never merged into a GPU that Phase B just paired");
         // A profile with a hostile or oversized identity map loads clean.
         var hostile = new Preferences(); hostile.DevicePci = new() { ["gpu:0"] = "not a pci", ["gpu:1"] = "10de:2b85@01:00.0" }; hostile.GpuAliases = new() { ["x"] = "cpu", ["gpu:/y"] = "gpu:0" };
         string hostileFile = Path.Combine(folder("mig-bad"), "indicators.json"); hostile.Save(hostileFile);

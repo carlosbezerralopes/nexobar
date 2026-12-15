@@ -136,6 +136,8 @@ internal sealed class BarWindow : Window, IDisposable
         bool wasCollecting = ServiceFallback.ShouldCollect(serviceState, serviceExpected);
         serviceState = probe.State; serviceExpected = probe.ServiceExpected; serviceDetail = probe.Detail;
         bool collecting = ServiceFallback.ShouldCollect(serviceState, serviceExpected);
+        // No service writing: the last files are history, not a reading (the unavailable text names the stopped service).
+        if (serviceState == ServiceState.Absent) view = null;
         if (wasCollecting && !collecting)
         {
             collection.Cancel(); collection = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);

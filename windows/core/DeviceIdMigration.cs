@@ -54,6 +54,8 @@ public static class DeviceIdMigration
         foreach (var gpu in gpus.Where(g => g.Pci is not null))
             if (prefIds.FirstOrDefault(id => !matchedPref.Contains(id) && preferences.DevicePci.TryGetValue(id, out var stored) && stored == gpu.Pci) is { } id) Match(id, gpu);
 
+        var byAddress = new HashSet<string>(matchedFile, StringComparer.Ordinal);
+
         // B. Old identifiers (no stored address, not gpu:<n>): by manufacturer and device id, then by class (integrated or not) and order.
         var legacy = prefIds.Where(id => !matchedPref.Contains(id) && !DeviceId.IsCanonical(id, "gpu") && !preferences.DevicePci.ContainsKey(id))
             .Select((id, index) => (id, index, hint: Parse(id))).Where(x => x.hint is not null).ToList();
@@ -71,10 +73,10 @@ public static class DeviceIdMigration
                 if (files.FirstOrDefault() is { } hit) { Match(old.id, hit); learned[old.id] = hit.Id; olds.Remove(old); files.Remove(hit); }
         }
 
-        // B2. An old identifier that Phase B could not pair describes a GPU that Phase A matched by address: the old collector ran while the service
+        // B2. An old identifier that Phase B could not pair describes a GPU that Phase A matched by address (never one that Phase B just paired): the old collector ran while the service
         // was away and Discover added it again. It is the same GPU, so the alias is learned and the duplicate goes (with its slot entries).
         var duplicates = new HashSet<string>(StringComparer.Ordinal);
-        var spare = gpus.Where(g => matchedFile.Contains(g.Id)).ToList();
+        var spare = gpus.Where(g => byAddress.Contains(g.Id)).ToList();
         var leftovers = legacy.Where(x => !matchedPref.Contains(x.id)).ToList();
         foreach (var vendor in leftovers.Select(x => x.hint!.Vendor).Distinct().ToArray())
             foreach (var old in leftovers.Where(x => x.hint!.Vendor == vendor).OrderBy(x => x.hint!.Integrated == true ? 0 : 1).ThenBy(x => x.hint!.Ordinal).ThenBy(x => x.index).ToArray())

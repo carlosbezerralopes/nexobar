@@ -76,9 +76,13 @@ public static class ServiceTaskXml
         try { return XDocument.Parse(xml).Descendants(Ns + "Principal").FirstOrDefault()?.Element(Ns + "UserId")?.Value is { Length: > 0 } id ? id : null; }
         catch (System.Xml.XmlException) { return null; }
     }
-    // True when the principal is this user by name or by SID; a task without a principal is treated as this user's.
-    public static bool IsUser(string? taskUserId, string name, string sid) =>
-        taskUserId is null || string.Equals(taskUserId, name, StringComparison.OrdinalIgnoreCase) || string.Equals(taskUserId, sid, StringComparison.OrdinalIgnoreCase);
+    // True when the principal is this user by name, by SID or by the bare account name (the Scheduler stores "work" for tasks other tools made, "PC\work" for ours);
+    // a task without a principal is treated as this user's.
+    public static bool IsUser(string? taskUserId, string name, string sid)
+    {
+        if (taskUserId is null || string.Equals(taskUserId, name, StringComparison.OrdinalIgnoreCase) || string.Equals(taskUserId, sid, StringComparison.OrdinalIgnoreCase)) return true;
+        return !taskUserId.Contains('\\') && !taskUserId.Contains('@') && string.Equals(taskUserId, name[(name.LastIndexOf('\\') + 1)..], StringComparison.OrdinalIgnoreCase);
+    }
     // The action of a task written by this installer or by hand; null when it has no Exec action.
     public static TaskDefinition? ReadDefinition(string xml)
     {

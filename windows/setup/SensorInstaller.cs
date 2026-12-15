@@ -35,7 +35,8 @@ public static class SensorInstaller
             info.ArgumentList.Add("query"); info.ArgumentList.Add(ServiceName);
             using var process = Process.Start(info)!;
             string output = process.StandardOutput.ReadToEnd();
-            return process.WaitForExit(15000) && process.ExitCode == 0 && output.Contains("RUNNING", StringComparison.Ordinal);
+            // State 4 is RUNNING; the label is localized, the code is not.
+            return process.WaitForExit(15000) && process.ExitCode == 0 && System.Text.RegularExpressions.Regex.IsMatch(output, @":\s*4\s+[A-Z_]+");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
     }
