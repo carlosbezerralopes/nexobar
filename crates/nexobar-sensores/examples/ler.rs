@@ -33,6 +33,7 @@ fn main() {
         gpu: l.gpu,
         gpus: l.gpus,
         discos: l.discos,
+        top_cpu: l.top_cpu,
         uptime_s: l.uptime_s,
         ia: Nulavel::Ausente,
         ..Atual::default()

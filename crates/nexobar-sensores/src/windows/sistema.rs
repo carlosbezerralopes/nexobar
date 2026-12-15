@@ -3,6 +3,9 @@
 use crate::cpu_ram::TemposCpu;
 use std::mem::size_of;
 use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::System::ProcessStatus::{
+    ENUM_PAGE_FILE_INFORMATION, EnumPageFilesW, GetPerformanceInfo, PERFORMANCE_INFORMATION,
+};
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{
     GetPhysicallyInstalledSystemMemory, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
@@ -97,4 +100,47 @@ pub(crate) fn nome_cpu() -> Option<String> {
     let nome = String::from_utf16_lossy(&buf[..n]);
     let nome: String = nome.trim().chars().take(80).collect();
     (!nome.is_empty()).then_some(nome)
+}
+
+unsafe extern "system" fn soma_paginas(
+    contexto: *mut std::ffi::c_void,
+    info: *mut ENUM_PAGE_FILE_INFORMATION,
+    _arquivo: windows_sys::core::PCWSTR,
+) -> windows_sys::core::BOOL {
+    // SAFETY: `contexto` é o `&mut u64` passado por `swap_usado`; `info` vem do sistema.
+    unsafe { *contexto.cast::<u64>() += (*info).TotalInUse as u64 };
+    1
+}
+
+/// Arquivos de paginação em uso, em bytes (0 sem arquivo de paginação).
+pub(crate) fn swap_usado() -> Option<u64> {
+    let mut paginas = 0u64;
+    // SAFETY: o callback só escreve no `u64` apontado por `contexto`, vivo durante a chamada.
+    let ok = unsafe { EnumPageFilesW(Some(soma_paginas), (&mut paginas as *mut u64).cast()) };
+    if ok == 0 {
+        return None;
+    }
+    let mut pi = PERFORMANCE_INFORMATION {
+        cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
+        CommitTotal: 0,
+        CommitLimit: 0,
+        CommitPeak: 0,
+        PhysicalTotal: 0,
+        PhysicalAvailable: 0,
+        SystemCache: 0,
+        KernelTotal: 0,
+        KernelPaged: 0,
+        KernelNonpaged: 0,
+        PageSize: 0,
+        HandleCount: 0,
+        ProcessCount: 0,
+        ThreadCount: 0,
+    };
+    // SAFETY: `pi.cb` é o tamanho da struct.
+    let tam = if unsafe { GetPerformanceInfo(&mut pi, pi.cb) } != 0 && pi.PageSize > 0 {
+        pi.PageSize as u64
+    } else {
+        4096
+    };
+    Some(paginas.saturating_mul(tam))
 }

@@ -1,7 +1,7 @@
 //! Contadores de desempenho (PDH) da GPU. `PdhAddEnglishCounterW` torna os caminhos
 //! independentes do idioma do Windows.
 
-use crate::gpu::{InstanciaEngine, parse_engine, parse_luid_memoria};
+use crate::gpu::{InstanciaEngine, parse_engine, parse_luid_memoria, parse_processo_memoria};
 use std::collections::HashMap;
 use windows_sys::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
@@ -22,6 +22,7 @@ pub(crate) struct Pdh {
     query: PDH_HQUERY,
     engine: PDH_HCOUNTER,
     memoria: PDH_HCOUNTER,
+    processos: PDH_HCOUNTER,
     amostras: u32,
 }
 
@@ -36,6 +37,8 @@ pub(crate) struct Amostra {
     pub engines: Option<Vec<(InstanciaEngine, f64)>>,
     /// Memória dedicada em uso por LUID, em bytes.
     pub dedicada: HashMap<u64, f64>,
+    /// Memória dedicada por processo: pid, LUID e bytes. `None` se o contador falhou.
+    pub processos: Option<Vec<(u32, u64, f64)>>,
 }
 
 impl Pdh {
@@ -49,14 +52,17 @@ impl Pdh {
             query,
             engine: std::ptr::null_mut(),
             memoria: std::ptr::null_mut(),
+            processos: std::ptr::null_mut(),
             amostras: 0,
         };
         let engine = wide(r"\GPU Engine(*)\Utilization Percentage");
         let memoria = wide(r"\GPU Adapter Memory(*)\Dedicated Usage");
+        let processos = wide(r"\GPU Process Memory(*)\Dedicated Usage");
         // SAFETY: strings terminadas em NUL; `p.query` é válido; Drop fecha a query.
         let ok = unsafe {
             PdhAddEnglishCounterW(p.query, engine.as_ptr(), 0, &mut p.engine) == 0
                 && PdhAddEnglishCounterW(p.query, memoria.as_ptr(), 0, &mut p.memoria) == 0
+                && PdhAddEnglishCounterW(p.query, processos.as_ptr(), 0, &mut p.processos) == 0
         };
         if !ok {
             return None;
@@ -92,7 +98,16 @@ impl Pdh {
             .into_iter()
             .filter_map(|(n, x)| parse_luid_memoria(&n).map(|l| (l, x)))
             .collect();
-        Amostra { engines, dedicada }
+        let processos = matriz(self.processos).map(|v| {
+            v.into_iter()
+                .filter_map(|(n, x)| parse_processo_memoria(&n).map(|(pid, l)| (pid, l, x)))
+                .collect()
+        });
+        Amostra {
+            engines,
+            dedicada,
+            processos,
+        }
     }
 }
 

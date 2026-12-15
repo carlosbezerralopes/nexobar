@@ -11,7 +11,7 @@
 //! - Tipo 62 todo zero significa "sem dados", não 0 °C. `PowerUsage` do tipo 62 não está em
 //!   watts e não é lido.
 
-use nexobar_contrato::atual::{Gpu, GpuItem, gpu_principal};
+use nexobar_contrato::atual::{Gpu, GpuItem, GpuProcesso, gpu_principal};
 use nexobar_contrato::medida::Medida;
 use nexobar_contrato::nulavel::Nulavel;
 use std::collections::HashMap;
@@ -132,7 +132,14 @@ pub struct DadosGpu {
     pub uso_pdh: HashMap<u64, f64>,
     /// Memória dedicada em uso por LUID, em bytes, do PDH.
     pub dedicada_pdh: HashMap<u64, f64>,
+    /// Memória dedicada por processo (`GPU Process Memory`): pid, LUID e bytes. `None` sem PDH.
+    pub processos_pdh: Option<Vec<(u32, u64, f64)>>,
+    /// Nome base do executável por pid.
+    pub nomes: HashMap<u32, String>,
 }
+
+/// Quantos processos entram em `gpu.processos`.
+pub const MAX_PROCESSOS_GPU: usize = 8;
 
 fn medida(v: f64) -> Nulavel<Medida> {
     Nulavel::Valor(Medida(arredondar(v)))
@@ -215,9 +222,36 @@ pub fn montar(d: &DadosGpu) -> (Nulavel<Gpu>, Option<Vec<GpuItem>>) {
         if let Some(w) = watts[pos] {
             g.watts = medida(w);
         }
+        g.processos = d
+            .processos_pdh
+            .as_ref()
+            .map(|p| processos_da_gpu(p, d.adaptadores[pos].luid, &d.nomes));
         gpu = Nulavel::Valor(g);
     }
     (gpu, Some(itens))
+}
+
+/// Processos que usam memória dedicada do adaptador `luid`, do maior para o menor.
+fn processos_da_gpu(
+    lista: &[(u32, u64, f64)],
+    luid: u64,
+    nomes: &HashMap<u32, String>,
+) -> Vec<GpuProcesso> {
+    let mut v: Vec<(u32, f64)> = lista
+        .iter()
+        .filter(|(_, l, b)| *l == luid && b.is_finite() && *b > 0.0)
+        .map(|(p, _, b)| (*p, *b))
+        .collect();
+    v.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    v.truncate(MAX_PROCESSOS_GPU);
+    v.into_iter()
+        .map(|(pid, bytes)| GpuProcesso {
+            pid: Nulavel::Valor(i64::from(pid)),
+            vram_mb: Some(Medida(arredondar(bytes / MIB))),
+            nome: nomes.get(&pid).and_then(|n| nome_contrato(n)),
+            ..GpuProcesso::default()
+        })
+        .collect()
 }
 
 /// Instância do contador `GPU Engine`: `pid_<pid>_luid_0x<alto>_0x<baixo>_phys_<p>_eng_<n>_engtype_<tipo>`.
@@ -253,6 +287,15 @@ pub fn parse_engine(nome: &str) -> Option<InstanciaEngine> {
         engine: p.get(i + 6)?.parse().ok()?,
         tipo: p.get(i + 8..)?.join("_"),
     })
+}
+
+/// Lê o nome de instância de `GPU Process Memory`: `pid_<pid>_luid_0x<alto>_0x<baixo>_phys_<p>`.
+pub fn parse_processo_memoria(nome: &str) -> Option<(u32, u64)> {
+    let p: Vec<&str> = nome.split('_').collect();
+    if p.first() != Some(&"pid") || p.get(2) != Some(&"luid") || p.get(5) != Some(&"phys") {
+        return None;
+    }
+    Some((p.get(1)?.parse().ok()?, luid_de(p.get(3)?, p.get(4)?)?))
 }
 
 /// Lê o nome de instância de `GPU Adapter Memory`: `luid_0x<alto>_0x<baixo>_phys_<p>`.
@@ -399,6 +442,13 @@ mod testes {
             }],
             uso_pdh: HashMap::from([(0x10abf, 3.0)]),
             dedicada_pdh: HashMap::from([(0x10abf, 0.0)]),
+            processos_pdh: Some(vec![
+                (10, 0xf663, 900.0 * MIB),
+                (11, 0xf663, 3000.0 * MIB),
+                (12, 0x10abf, 50.0 * MIB),
+                (13, 0xf663, 0.0),
+            ]),
+            nomes: HashMap::from([(11, "modelo.exe".to_string())]),
         };
         let (gpu, gpus) = montar(&d);
         let gpus = gpus.unwrap();
@@ -407,6 +457,13 @@ mod testes {
         let g = gpu.valor().unwrap();
         assert_eq!(g.nome.valor().unwrap(), "GPU Exemplo");
         assert_eq!(g.watts.valor().unwrap().0, 15.6);
+        // Processos da GPU principal: só os da NVIDIA, do maior para o menor, sem os de 0 byte.
+        let p = g.processos.as_ref().unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].pid.valor(), Some(&11));
+        assert_eq!(p[0].vram_mb.unwrap().0, 3000.0);
+        assert_eq!(p[0].nome.as_deref(), Some("modelo.exe"));
+        assert_eq!(p[1].nome, None);
         // iGPU: total é o segmento dedicado (128 MiB), nunca o compartilhado.
         assert_eq!(gpus[0].vram_total_mb.valor().unwrap().0, 128.0);
         // iGPU: sem temperatura, com motivo; nunca zero.
@@ -463,6 +520,11 @@ mod testes {
             Some(0xf663)
         );
         assert_eq!(parse_luid_memoria("pid_1"), None);
+        assert_eq!(
+            parse_processo_memoria("pid_4321_luid_0x00000000_0x0000F663_phys_0"),
+            Some((4321, 0xf663))
+        );
+        assert_eq!(parse_processo_memoria("luid_0x0_0x1_phys_0"), None);
     }
 
     #[test]

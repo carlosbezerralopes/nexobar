@@ -156,3 +156,33 @@ fn livre_dos_discos_confere_com_drive_info() {
     );
     assert!((nosso - bytes / 1_073_741_824.0).abs() <= 1.0);
 }
+
+#[test]
+#[ignore = "precisa de pwsh"]
+fn swap_confere_com_page_file_usage_e_top_cpu_tem_ate_tres() {
+    let l = duas_leituras(SensoresWindows::novo());
+    let o = Command::new("pwsh")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "(Get-CimInstance Win32_PageFileUsage | Measure-Object CurrentUsage -Sum).Sum",
+        ])
+        .output()
+        .expect("pwsh");
+    let mb: f64 = String::from_utf8_lossy(&o.stdout)
+        .trim()
+        .replace(',', ".")
+        .parse()
+        .unwrap_or(0.0);
+    let ram = l.ram.valor().expect("ram");
+    let swap = num(&ram.swap_gb);
+    eprintln!("Win32_PageFileUsage: {mb} MB; nexobar: {swap} GB");
+    assert!((swap - mb / 1024.0).abs() <= 0.25);
+    let top = l.top_cpu.valor().expect("top_cpu");
+    eprintln!("top_cpu: {top:?}");
+    assert!(!top.is_empty() && top.len() <= 3);
+    assert!(
+        top.windows(2)
+            .all(|w| w[0].cpu.unwrap().0 >= w[1].cpu.unwrap().0)
+    );
+}

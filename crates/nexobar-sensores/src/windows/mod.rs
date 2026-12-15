@@ -4,6 +4,7 @@ mod d3dkmt;
 mod disco;
 mod nvml;
 mod pdh;
+mod processos;
 mod sistema;
 
 use crate::cpu_ram::{MOTIVO_SEM_TEMPERATURA_CPU, TemposCpu, gb, uma_casa, uso_cpu};
@@ -13,6 +14,9 @@ use nexobar_contrato::atual::{Cpu, Ram};
 use nexobar_contrato::nulavel::Nulavel;
 use nexobar_motor::{Leitura, Sensores};
 use std::collections::HashMap;
+
+/// A NVML que não abriu volta a ser tentada a cada tantos tiques.
+const TIQUES_ENTRE_TENTATIVAS_NVML: u32 = 12;
 
 type FonteTemperatura = Box<dyn FnMut() -> Option<f64> + Send>;
 
@@ -26,6 +30,9 @@ pub struct SensoresWindows {
     temperatura_cpu: Option<FonteTemperatura>,
     pdh: Option<pdh::Pdh>,
     nvml: Option<nvml::Nvml>,
+    /// Tiques desde a última tentativa de abrir a NVML; `None` com a NVML desligada.
+    tiques_sem_nvml: Option<u32>,
+    processos: processos::Processos,
     contadores: HashMap<u32, Contadores>,
     tipos: HashMap<u32, Option<Tipo>>,
 }
@@ -55,6 +62,8 @@ impl SensoresWindows {
             temperatura_cpu: None,
             pdh: pdh::Pdh::abrir(),
             nvml: nvml::Nvml::abrir(),
+            tiques_sem_nvml: Some(0),
+            processos: processos::Processos::default(),
             contadores: HashMap::new(),
             tipos: HashMap::new(),
         }
@@ -74,6 +83,7 @@ impl SensoresWindows {
     /// D3DKMT (total e temperatura). Serve para conferir o caminho sem NVML.
     pub fn sem_nvml(mut self) -> Self {
         self.nvml = None;
+        self.tiques_sem_nvml = None;
         self
     }
 
@@ -117,7 +127,7 @@ impl SensoresWindows {
         let mut r = Ram {
             usada_gb: gb(total.saturating_sub(livre)),
             total_gb: gb(total),
-            swap_gb: Nulavel::Nulo,
+            swap_gb: sistema::swap_usado().map_or(Nulavel::Nulo, gb),
             ..Ram::default()
         };
         if let Some(i) = sistema::memoria_instalada() {
@@ -160,16 +170,27 @@ impl SensoresWindows {
         r
     }
 
-    fn gpus(&mut self) -> DadosGpu {
+    fn gpus(&mut self, nomes: HashMap<u32, String>) -> DadosGpu {
+        // Driver que ainda não estava pronto na partida (ou foi reiniciado): tenta de novo.
+        if self.nvml.is_none()
+            && let Some(n) = self.tiques_sem_nvml.as_mut()
+        {
+            *n += 1;
+            if *n >= TIQUES_ENTRE_TENTATIVAS_NVML {
+                *n = 0;
+                self.nvml = nvml::Nvml::abrir();
+            }
+        }
         let adaptadores = filtrar_e_ordenar(d3dkmt::enumerar());
         let validos: Vec<u64> = adaptadores.iter().map(|a| a.luid).collect();
         let amostra = self.pdh.as_mut().map(pdh::Pdh::coletar);
-        let (uso_pdh, dedicada_pdh) = match amostra {
+        let (uso_pdh, dedicada_pdh, processos_pdh) = match amostra {
             Some(a) => (
                 a.engines
                     .map(|e| uso_por_luid(&e, &validos))
                     .unwrap_or_default(),
                 a.dedicada,
+                a.processos,
             ),
             None => Default::default(),
         };
@@ -178,6 +199,8 @@ impl SensoresWindows {
             nvml: self.nvml.as_ref().map(nvml::Nvml::ler).unwrap_or_default(),
             uso_pdh,
             dedicada_pdh,
+            processos_pdh,
+            nomes,
         }
     }
 }
@@ -186,7 +209,8 @@ impl Sensores for SensoresWindows {
     fn ler(&mut self) -> Leitura {
         let discos = self.discos();
         let (ssd, discos) = crate::disco::montar(&discos);
-        let dados = self.gpus();
+        let procs = self.processos.ler();
+        let dados = self.gpus(procs.nomes);
         let (gpu, gpus) = crate::gpu::montar(&dados);
         Leitura {
             cpu: self.cpu(),
@@ -195,6 +219,7 @@ impl Sensores for SensoresWindows {
             gpu,
             gpus,
             discos,
+            top_cpu: procs.top.map_or(Nulavel::Ausente, Nulavel::Valor),
             uptime_s: Nulavel::Valor(sistema::uptime_s()),
             ..Leitura::default()
         }
