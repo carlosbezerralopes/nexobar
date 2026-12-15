@@ -207,6 +207,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexobar-remotos"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "nexobar-armazem",
+ "nexobar-contrato",
+ "serde_json",
+]
+
+[[package]]
 name = "nexobar-sensores"
 version = "0.0.0"
 dependencies = [
