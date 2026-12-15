@@ -7,7 +7,7 @@
 
 use crate::agenda;
 use crate::config::{Carregador, Config, Recarga};
-use crate::provedor::{ContaAlvo, Falha, LeituraIa, Provedor};
+use crate::provedor::{Atividade, ContaAlvo, Falha, LeituraIa, Provedor};
 use crate::relogio::Relogio;
 use crate::sensores::{Leitura, Sensores};
 use nexobar_armazem::CODIGO_JA_EM_EXECUCAO;
@@ -57,6 +57,8 @@ const ADIADOS_ATE_ERRO: u32 = 3;
 const IDADE_TMP_CONFIG: Duration = Duration::from_secs(60);
 /// O motor pergunta aos provedores quais contas existem a cada minuto.
 const INTERVALO_DESCOBERTA_S: i64 = 60;
+/// Intervalo da leitura de atividade das sessões locais.
+const INTERVALO_ATIVIDADE_S: i64 = 10;
 /// Intervalo do laço de [`Motor::executar`]: varre pedidos e `servico.json` a cada segundo.
 const PASSO: Duration = Duration::from_secs(1);
 
@@ -258,6 +260,9 @@ pub struct Motor {
     /// Contas do `ia.json` da execução anterior, usadas na primeira descoberta.
     salvas: Vec<Conta>,
     contas: Vec<ContaEstado>,
+    /// Atividade da última leitura, por `id` de conta. Nunca vem do `ia.json` anterior.
+    atividades: HashMap<String, Atividade>,
+    ultima_atividade: Option<i64>,
     tx: Sender<Retorno>,
     rx: Receiver<Retorno>,
     inicio: i64,
@@ -410,6 +415,8 @@ impl Motor {
             config,
             salvas: Vec::new(),
             contas: Vec::new(),
+            atividades: HashMap::new(),
+            ultima_atividade: None,
             tx,
             rx,
             inicio,
@@ -490,6 +497,9 @@ impl Motor {
         self.consumir_pedidos(agora);
         self.aplicar_retornos(agora);
         self.despachar(agora);
+        if self.atividade_devida(agora) {
+            self.ler_atividades(agora);
+        }
         self.atualizar_ia(agora);
         let mut passo = Passo::default();
         if self.tique_devido(agora) {
@@ -777,6 +787,45 @@ impl Motor {
         self.ia_atual = Some(novo);
     }
 
+    /// A atividade se lê a cada [`INTERVALO_ATIVIDADE_S`] (o Mac lê a cada 10 s), e de novo se o
+    /// relógio andou para trás.
+    fn atividade_devida(&mut self, agora: i64) -> bool {
+        let devida = self
+            .ultima_atividade
+            .is_none_or(|u| agora - u >= INTERVALO_ATIVIDADE_S || agora < u);
+        if devida {
+            self.ultima_atividade = Some(agora);
+        }
+        devida
+    }
+
+    /// Pergunta a cada provedor a atividade das contas dele. Pânico do provedor vira "sem
+    /// atividade": não derruba o serviço. Atividade com texto ou data fora do contrato é descartada.
+    fn ler_atividades(&mut self, agora: i64) {
+        let mut novas = HashMap::new();
+        for conta in &self.contas {
+            let Some(provedor) = self
+                .provedores
+                .iter()
+                .find(|p| p.cliente() == conta.cliente)
+            else {
+                continue;
+            };
+            let lida = catch_unwind(AssertUnwindSafe(|| provedor.atividade(&conta.alvo, agora)))
+                .ok()
+                .flatten()
+                .filter(|a| {
+                    a.ts > 0
+                        && (1..=40).contains(&a.fonte.chars().count())
+                        && !a.fonte.chars().any(char::is_control)
+                });
+            if let Some(a) = lida {
+                novas.insert(conta.alvo.id.clone(), a);
+            }
+        }
+        self.atividades = novas;
+    }
+
     fn construir_ia(&self, agora: i64) -> Ia {
         let contas = self
             .contas
@@ -793,7 +842,13 @@ impl Motor {
                 } else {
                     c.janelas.clone()
                 };
+                let atividade = self.atividades.get(&c.alvo.id);
                 Conta {
+                    atividade: atividade.map_or(Nulavel::Ausente, |a| {
+                        Nulavel::Valor(a.estado.como_texto().to_string())
+                    }),
+                    atividade_ts: atividade.map_or(Nulavel::Ausente, |a| Nulavel::Valor(a.ts)),
+                    fonte: atividade.map_or(Nulavel::Ausente, |a| Nulavel::Valor(a.fonte.clone())),
                     cliente: c.cliente.clone(),
                     id: Some(c.alvo.id.clone()),
                     principal: Some(c.alvo.principal),

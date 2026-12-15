@@ -1,0 +1,12 @@
+Current session
+40% 40% used
+Resets 12:50pm (America/Fortaleza)
+Current week (all models)
+42% 42% used
+Resets Oct 28 at 1pm (America/Fortaleza)
+Current week (Fable)
+0% 0% used
+Resets Oct 28 at 1pm (America/Fortaleza)
+What's contributing to your limits usage?
+Context 99% used
+Tokens 5000

@@ -6,27 +6,35 @@
 //! nexobar estado
 //! nexobar config get [chave] | config set <chave> <valor>
 //! nexobar pedir <claude|codex|kiro|antigravity|copilot|todos>
+//! nexobar diagnosticar-claude [--espera <segundos>]
 //! ```
 //!
 //! - `servico`: o serviço de telemetria. `--uma-vez` roda um passo e sai. `--sintetico` usa
 //!   sensores e provedores fictícios e exige `TELEMETRIA_DIR` e `NEXOBAR_CONFIG`, para que dado
-//!   falso nunca chegue à pasta que os visualizadores leem. Sem `--sintetico` o serviço recusa:
-//!   os sensores reais chegam nas unidades R3a, R4a e R5a.
+//!   falso nunca chegue à pasta que os visualizadores leem. Sem `--sintetico` o serviço usa os
+//!   sensores e os clientes de IA reais, só no Windows (R4a, R4b, R2a a R2e); nos outros
+//!   sistemas recusa até as unidades R3a e R5a.
 //! - `--linha`, `--conky`, `--json`: leitores do `atual.json` (ver `leitor.rs`).
 //! - `estado`, `config`, `pedir`: visualizam e editam o que o contrato deixa para a CLI.
+//! - `diagnosticar-claude`: consulta real do `/usage` por conta, sob a trava `ia.claude.lock`, sem
+//!   gravar na pasta canônica (só Windows até a R3a).
 //!
 //! Códigos de saída: 0 ok, 1 falha de E/S ou dado inválido, 2 uso, 3 serviço já em execução.
 
 #![forbid(unsafe_code)]
 
+#[cfg_attr(not(windows), allow(dead_code))]
+mod claude;
 mod config;
+mod diagnostico;
 mod estado;
 mod leitor;
 mod pedir;
+#[cfg(windows)]
+mod real;
 
 use nexobar_armazem::pastas::{Pastas, So};
 use nexobar_motor::relogio::Sistema;
-use nexobar_motor::sensores::Sensores;
 use nexobar_motor::sintetico::{SensoresSinteticos, provedores_sinteticos};
 use nexobar_motor::{Dependencias, Execucao, Identidade, Motor};
 use std::process::ExitCode;
@@ -37,7 +45,8 @@ const USO: &str = "uso: nexobar servico [--uma-vez] [--sintetico]
        nexobar --linha | --conky | --json
        nexobar estado
        nexobar config get [chave] | config set <chave> <valor>
-       nexobar pedir <claude|codex|kiro|antigravity|copilot|todos>";
+       nexobar pedir <claude|codex|kiro|antigravity|copilot|todos>
+       nexobar diagnosticar-claude [--espera <segundos>]";
 
 fn nome_do_so(so: So) -> &'static str {
     match so {
@@ -63,13 +72,7 @@ fn servico(args: &[String]) -> ExitCode {
             }
         }
     }
-    if !sintetico {
-        eprintln!(
-            "nexobar servico: ainda não há sensores reais para esta plataforma; use --sintetico"
-        );
-        return ExitCode::from(2);
-    }
-    if !(variavel_definida("TELEMETRIA_DIR") && variavel_definida("NEXOBAR_CONFIG")) {
+    if sintetico && !(variavel_definida("TELEMETRIA_DIR") && variavel_definida("NEXOBAR_CONFIG")) {
         eprintln!(
             "nexobar servico --sintetico: defina TELEMETRIA_DIR e NEXOBAR_CONFIG com pastas de teste"
         );
@@ -79,16 +82,26 @@ fn servico(args: &[String]) -> ExitCode {
         eprintln!("nexobar servico: sem pasta de telemetria (defina HOME ou USERPROFILE)");
         return ExitCode::FAILURE;
     };
+    let (host, deps) = if sintetico {
+        let deps = Dependencias {
+            relogio: Arc::new(Sistema),
+            sensores: Box::new(SensoresSinteticos::novo()),
+            provedores: provedores_sinteticos(),
+        };
+        ("host-sintetico".to_string(), deps)
+    } else {
+        match dependencias_reais(uma_vez) {
+            Ok(r) => r,
+            Err(motivo) => {
+                eprintln!("nexobar servico: {motivo}");
+                return ExitCode::from(2);
+            }
+        }
+    };
     let ident = Identidade {
-        host: "host-sintetico".to_string(),
+        host,
         produtor: nexobar_contrato::produtor(VERSAO, nome_do_so(So::ATUAL)),
         so: So::ATUAL,
-    };
-    let sensores: Box<dyn Sensores> = Box::new(SensoresSinteticos::novo());
-    let deps = Dependencias {
-        relogio: Arc::new(Sistema),
-        sensores,
-        provedores: provedores_sinteticos(),
     };
     let execucao = if uma_vez {
         Execucao::Sincrona
@@ -112,6 +125,78 @@ fn servico(args: &[String]) -> ExitCode {
     }
     motor.executar(&AtomicBool::new(false));
     ExitCode::SUCCESS
+}
+
+/// `nexobar diagnosticar-claude`: o provedor real do Claude, sob a trava, sem gravar na pasta
+/// canônica.
+fn diagnosticar_claude(args: &[String]) -> ExitCode {
+    let Some(espera) = diagnostico::espera_dos_argumentos(args) else {
+        eprintln!("{}", diagnostico::USO);
+        return ExitCode::from(2);
+    };
+    let Ok(pastas) = pastas_ou_falha() else {
+        return ExitCode::FAILURE;
+    };
+    let cfg = match std::fs::read(pastas.servico_json()) {
+        Ok(b) => match serde_json::from_slice::<nexobar_contrato::Servico>(&b) {
+            Ok(c) if c.v == 1 => c,
+            _ => {
+                eprintln!("nexobar diagnosticar-claude: servico.json fora do contrato");
+                return ExitCode::FAILURE;
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => nexobar_contrato::Servico {
+            v: 1,
+            ..Default::default()
+        },
+        Err(e) => {
+            eprintln!(
+                "nexobar diagnosticar-claude: servico.json ilegível ({})",
+                e.kind()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let provedor = match provedor_claude_real() {
+        Ok(p) => p,
+        Err(motivo) => {
+            eprintln!("nexobar diagnosticar-claude: {motivo}");
+            return ExitCode::from(2);
+        }
+    };
+    let agora = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    diagnostico::diagnosticar(
+        provedor.as_ref(),
+        &cfg,
+        &pastas.ia_lock("claude"),
+        espera,
+        agora,
+        &mut std::io::stdout(),
+    )
+}
+
+#[cfg(windows)]
+fn provedor_claude_real() -> Result<Arc<dyn nexobar_motor::Provedor>, &'static str> {
+    real::provedor_claude()
+}
+
+#[cfg(not(windows))]
+fn provedor_claude_real() -> Result<Arc<dyn nexobar_motor::Provedor>, &'static str> {
+    Err("ainda não há terminal do Claude para esta plataforma (R3a)")
+}
+
+/// Host e dependências reais do Windows.
+#[cfg(windows)]
+fn dependencias_reais(aquecer: bool) -> Result<(String, Dependencias), &'static str> {
+    let deps = real::dependencias(aquecer)?;
+    Ok((real::nome_do_host(), deps))
+}
+
+#[cfg(not(windows))]
+fn dependencias_reais(_aquecer: bool) -> Result<(String, Dependencias), &'static str> {
+    Err("ainda não há sensores reais para esta plataforma; use --sintetico")
 }
 
 /// Pastas do ambiente, ou erro de uso para o chamador imprimir.
@@ -140,6 +225,7 @@ fn main() -> ExitCode {
         Some("estado") if resto.is_empty() => estado::executar(),
         Some("config") => config::executar(resto),
         Some("pedir") => pedir::executar(resto),
+        Some("diagnosticar-claude") => diagnosticar_claude(resto),
         _ => {
             eprintln!("{USO}");
             ExitCode::from(2)

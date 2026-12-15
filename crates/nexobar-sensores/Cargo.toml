@@ -1,0 +1,36 @@
+[package]
+name = "nexobar-sensores"
+version = "0.0.0"
+description = "Sensores de hardware do NexoBar: um módulo por sistema. No Windows, leituras sem elevação (GetSystemTimes, GlobalMemoryStatusEx, PDH, D3DKMT, NVML, IOCTL de disco)."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+nexobar-contrato = { version = "0.0.0", path = "../nexobar-contrato" }
+nexobar-motor = { version = "0.0.0", path = "../nexobar-motor" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+libloading = "0.9"
+windows-sys = { version = "0.61", features = [
+    "Wdk_Graphics_Direct3D",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Performance",
+    "Win32_System_Pipes",
+    "Win32_System_Services",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

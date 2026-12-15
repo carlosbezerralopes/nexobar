@@ -59,6 +59,8 @@ O workspace Cargo fica na raiz. Os crates `nexobar-contrato`, `nexobar-armazem` 
 
 O `--linha` e o `--conky` seguem o `telemetria.sh` para a mesma leitura, com as larguras em bytes do bash. Diferenças: valor ausente vira `—` (o script imprimia vazio ou `null`), e `--json` devolve o `atual.json` como está, sem medir o hardware de novo (o `telemetria.sh --json` mede). Para comparar a sombra com o coletor antigo, `python3 scripts/sombra-telemetria.py --nova <pasta> --antiga <pasta> --saida <pasta>` grava um relatório Markdown (ver o cabeçalho do script). A sombra roda o serviço novo com a IA desligada, então ela não compara o `ia.json`; `--com-ia` o inclui. Em build de release, defina `NEXOBAR_VERSAO` (por exemplo `NEXOBAR_VERSAO=0.8.0 cargo build --release`) para o `produtor` levar a versão do app; sem ela, vale `0.0.0`.
 
+O crate `nexobar-pty` abre o `/usage` do Claude Code num terminal temporário: no Windows, ConPTY com o processo suspenso num Job que mata a árvore ao fechar (porta de `windows/app/ClaudeConPty.cs`); no Unix, ainda indisponível. Ele só envia o pedido fixo `/usage`. O teste `cargo test -p nexobar-pty --test ciclo` porta o `windows/native-tests`: clientes e descendentes sintéticos, descoberta do `claude.exe`, contagem de handles, 50 consultas sem órfão e um provedor de teste do motor. Nenhum cliente de IA real roda nele. Fora do Windows, ele sai com SKIP.
+
 Requisitos: `rustup` e Python 3 (`python3` ou `python`) para o conferidor do contrato. A raiz fixa a toolchain em `rust-toolchain.toml`; o `rustup` a instala sozinho. No Windows, o linker MSVC vem do Visual Studio 2022 Build Tools (carga de trabalho C++ e Windows SDK).
 
 ```powershell

@@ -11,6 +11,8 @@ O projeto prioriza **não acessar credenciais, não iniciar login e não procura
 | Antigravity | CLI `agy --print /usage` não interativa (Mac e Windows, 0.7.2) | Sem bridge do IDE/captura de CSRF ou outra identidade. |
 | Cursor, Grok, OpenCode Go, GLM | Indisponíveis neste modo | Leitores e parsers removidos do código. Os indicadores ficam na lista, desligados, sem fonte. Não se presume que estejam deslogados. |
 
+Contas extras do Claude (Rust): o C# só aceita a pasta candidata com `.credentials.json`; o Rust aceita qualquer pasta cujo `.claude.json` traga a identidade, porque a política acima proíbe tocar em credenciais. Uma pasta deslogada entra na lista e a consulta dela falha como indisponível. Registradas e descobertas somam no máximo 8, como no C#.
+
 Os parsers puros preservam percentuais utilizados, janelas, renovação e quantidades explicitamente informadas. Não se transforma percentual arredondado em créditos/tokens. Falha não restaura a cota anterior; o arquivo de estado guarda apenas contagem de falhas e pausa de consultas.
 
 ## Janelas realmente disponíveis
