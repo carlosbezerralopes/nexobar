@@ -42,9 +42,11 @@ public sealed record SilentArguments(bool Silent, bool Check, string? ConfigPath
 }
 
 // What the window shows before the user changes anything, and what /silent installs: the same rules for both.
-public sealed record SetupChoices(bool Bar, bool Tray, bool Widget, bool AutoStart, bool PreferencesStored)
+public sealed record SetupChoices(bool Bar, bool Tray, bool Widget, bool AutoStart, bool PreferencesStored, bool Service = true)
 {
-    public static SetupChoices Resolve(byte[]? preferences, bool receiptExists, bool startupShortcutExists)
+    // A task the user disabled is not turned back on by default: the service choice starts unchecked, and the task is still retargeted.
+    public static bool ServiceDefault(TaskInfo? task) => task is null || !task.Exists || task.Enabled;
+    public static SetupChoices Resolve(byte[]? preferences, bool receiptExists, bool startupShortcutExists, TaskInfo? task = null)
     {
         bool bar = true, tray = false, widget = WidgetChoice.Initial(null), stored = false;
         try
@@ -59,14 +61,14 @@ public sealed record SetupChoices(bool Bar, bool Tray, bool Widget, bool AutoSta
             }
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException) { }
-        return new(bar, tray, widget, startupShortcutExists || !receiptExists, stored);
+        return new(bar, tray, widget, startupShortcutExists || !receiptExists, stored, ServiceDefault(task));
     }
     // Silent options. An explicit flag always writes; otherwise stored display preferences are re-read, never replaced
     // (Prepare leaves the file untouched when nothing changes) and the autostart shortcut is only created for a new install.
     public InstallOptions ToOptions(SilentArguments args) => new(
         Bar, Tray, args.NoWidget ? false : Widget,
         args.NoAutoStart ? false : AutoStart ? true : null,
-        !args.NoService);
+        !args.NoService && Service);
 }
 
 // Copies a user-supplied servico.json only when none exists; the service writes its own defaults when the file is missing.

@@ -7,9 +7,11 @@ namespace NexoBar.Setup.Core;
 
 // What the scheduled task runs. The installer builds it from the installed version folder; the user id comes from the controller.
 public sealed record TaskDefinition(string Command, string Arguments, string WorkingDirectory);
-public sealed record TaskInfo(bool Exists, bool Enabled, bool Running, TaskDefinition? Definition)
+// OtherUser: the task of that name belongs to another Windows user (access denied, or a principal that is not this user). The installer neither reads nor changes it.
+public sealed record TaskInfo(bool Exists, bool Enabled, bool Running, TaskDefinition? Definition, bool OtherUser = false)
 {
     public static readonly TaskInfo Missing = new(false, false, false, null);
+    public static readonly TaskInfo OfAnotherUser = new(true, false, false, null, true);
 }
 
 public interface IServiceController
@@ -68,6 +70,15 @@ public static class ServiceTaskXml
                     E("Exec", new object[] { E("Command", definition.Command), E("Arguments", definition.Arguments), E("WorkingDirectory", definition.WorkingDirectory) }))));
         return doc.Declaration + Environment.NewLine + doc.Root;
     }
+    // The principal of the task; null when the XML has none.
+    public static string? ReadUserId(string xml)
+    {
+        try { return XDocument.Parse(xml).Descendants(Ns + "Principal").FirstOrDefault()?.Element(Ns + "UserId")?.Value is { Length: > 0 } id ? id : null; }
+        catch (System.Xml.XmlException) { return null; }
+    }
+    // True when the principal is this user by name or by SID; a task without a principal is treated as this user's.
+    public static bool IsUser(string? taskUserId, string name, string sid) =>
+        taskUserId is null || string.Equals(taskUserId, name, StringComparison.OrdinalIgnoreCase) || string.Equals(taskUserId, sid, StringComparison.OrdinalIgnoreCase);
     // The action of a task written by this installer or by hand; null when it has no Exec action.
     public static TaskDefinition? ReadDefinition(string xml)
     {
@@ -81,6 +92,8 @@ public static class ServiceTaskXml
     }
 }
 
+public sealed class OtherUserTaskException(string name) : IOException("A tarefa \"" + name + "\" pertence a outro usuário do Windows; o NexoBar não a altera.");
+
 // Task Scheduler through COM: no schtasks.exe, no UTF-16 files, and the accented task name is passed as a string.
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 public sealed class WindowsServiceController(string taskName = ServiceLayout.TaskName) : IServiceController
@@ -89,6 +102,10 @@ public sealed class WindowsServiceController(string taskName = ServiceLayout.Tas
     const int FileNotFound = unchecked((int)0x80070002);
     public string TaskName => taskName;
     static string UserId => WindowsIdentity.GetCurrent().Name;
+    static bool IsMine(string xml) { using var identity = WindowsIdentity.GetCurrent(); return ServiceTaskXml.IsUser(ServiceTaskXml.ReadUserId(xml), identity.Name, identity.User?.Value ?? ""); }
+    const int AccessDenied = unchecked((int)0x80070005);
+    static bool IsDenied(Exception e) => e is UnauthorizedAccessException || (e is COMException c && c.HResult == AccessDenied);
+    static OtherUserTaskException OtherUserTask(string name) => new(name);
     static T WithFolder<T>(Func<dynamic, T> action)
     {
         object? service = null, folder = null;
@@ -101,20 +118,37 @@ public sealed class WindowsServiceController(string taskName = ServiceLayout.Tas
     }
     // The dynamic COM binder maps 0x80070002 to FileNotFoundException; a raw COMException keeps the HRESULT.
     static bool IsNotFound(Exception e) => e is FileNotFoundException || (e is COMException c && c.HResult == FileNotFound);
+    // Not found is null; a task this user cannot open (another user's) or whose principal is another user is refused with OtherUserTask.
     static dynamic? Find(dynamic folder, string name)
     {
-        try { return folder.GetTask(name); }
+        object? task;
+        try { task = folder.GetTask(name); }
         catch (Exception e) when (IsNotFound(e)) { return null; }
+        catch (Exception e) when (IsDenied(e)) { throw OtherUserTask(name); }
+        bool mine;
+        try { mine = IsMine((string)((dynamic)task!).Xml); }
+        catch (Exception e) when (IsDenied(e)) { Marshal.FinalReleaseComObject(task!); throw OtherUserTask(name); }
+        if (!mine) { Marshal.FinalReleaseComObject(task!); throw OtherUserTask(name); }
+        return task;
     }
-    public TaskInfo ReadTask() => WithFolder(folder =>
+    public TaskInfo ReadTask()
     {
-        object? task = Find(folder, taskName);
-        if (task is null) return TaskInfo.Missing;
-        try { dynamic t = task; return new TaskInfo(true, (bool)t.Enabled, (int)t.State == StateRunning, ServiceTaskXml.ReadDefinition((string)t.Xml)); }
-        finally { Marshal.FinalReleaseComObject(task); }
-    });
+        try
+        {
+            return WithFolder(folder =>
+            {
+                object? task = Find(folder, taskName);
+                if (task is null) return TaskInfo.Missing;
+                try { dynamic t = task; return new TaskInfo(true, (bool)t.Enabled, (int)t.State == StateRunning, ServiceTaskXml.ReadDefinition((string)t.Xml)); }
+                finally { Marshal.FinalReleaseComObject(task); }
+            });
+        }
+        catch (OtherUserTaskException) { return TaskInfo.OfAnotherUser; }
+    }
     public void RegisterTask(TaskDefinition definition, bool enabled = true) => WithFolder(folder =>
     {
+        // CreateOrUpdate would overwrite another user's task of the same name: look first (Find refuses it).
+        object? existing = Find(folder, taskName); if (existing is not null) Marshal.FinalReleaseComObject(existing);
         object? registered = folder.RegisterTask(taskName, ServiceTaskXml.Build(definition, UserId, enabled), CreateOrUpdate, null, null, InteractiveToken, null);
         if (registered is not null) Marshal.FinalReleaseComObject(registered);
         return true;
@@ -127,6 +161,7 @@ public sealed class WindowsServiceController(string taskName = ServiceLayout.Tas
     });
     public void DeleteTask() => WithFolder(folder =>
     {
+        object? existing = Find(folder, taskName); if (existing is not null) Marshal.FinalReleaseComObject(existing);
         try { folder.DeleteTask(taskName, 0); } catch (Exception e) when (IsNotFound(e)) { }
         return true;
     });

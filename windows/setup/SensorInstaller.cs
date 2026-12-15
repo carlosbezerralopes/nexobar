@@ -18,6 +18,27 @@ public static class SensorInstaller
         DriverFailed => "Serviço NexoBar Sensores instalado (temperatura do SSD); o driver PawnIO falhou, então a temperatura da CPU segue indisponível.",
         _ => "Serviço de sensores não instalado (código " + code + "); temperaturas de CPU e SSD indisponíveis."
     };
+    // Read-only and unelevated: the service runs and every sensors/ file in Program Files matches the manifest. Then there is nothing to elevate for.
+    public static bool UpToDate(InstallManifest manifest)
+    {
+        try
+        {
+            string target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "NexoBar", "Sensores");
+            var files = manifest.Files.Where(f => f.Path.StartsWith("sensors/", StringComparison.Ordinal)).ToArray();
+            if (files.Length == 0) return false;
+            foreach (var file in files)
+            {
+                string installed = SafePaths.Under(target, file.Path["sensors/".Length..]);
+                if (!File.Exists(installed) || !string.Equals(InstallManifest.HashFile(installed), file.Sha256, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+            info.ArgumentList.Add("query"); info.ArgumentList.Add(ServiceName);
+            using var process = Process.Start(info)!;
+            string output = process.StandardOutput.ReadToEnd();
+            return process.WaitForExit(15000) && process.ExitCode == 0 && output.Contains("RUNNING", StringComparison.Ordinal);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
+    }
     public static int Run()
     {
         try

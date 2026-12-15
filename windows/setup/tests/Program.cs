@@ -276,6 +276,21 @@ Check(Directory.Exists(Path.Combine(sFailEnv.Root, "versions", "0.6.0")) && sFai
 var (sStart, sStartEnv, sStartFake) = Scenario("svc-start-fails"); var sStartCtl = sStartFake.Controller = new() { ThrowStart = true };
 var sStartResult = await Run(sStart, new(Service: true));
 Check(sStartResult.AppInstalled && !sStartResult.Complete && sStartResult.Messages.Any(m => m.Contains("start recusado")) && File.Exists(sStartEnv.StatePath), "service: a task that cannot start keeps the app installed and reports the run incomplete");
+Check(sStartCtl.Info is { Exists: true, Enabled: true } && sStartCtl.Info.Definition == DefOf(sStartEnv, "0.7.3") && !sStartCtl.Events.Contains("delete"), "service: a Run that fails on a new install keeps the registered task (it starts at the next logon)");
+Check(sStartResult.Messages.Any(m => m.Contains("próximo logon")) && !sStartResult.Messages.Any(m => m.StartsWith("Serviço de telemetria ativo")), "service: the start failure is a pending item, not an 'active' message");
+var (sStartUp, sStartUpEnv, sStartUpFake) = Scenario("svc-start-fails-upgrade"); var sStartUpCtl = sStartUpFake.Controller = new() { ThrowStart = true };
+SeedOld(sStartUpEnv, "0.6.0", 1); SeedReceipt(sStartUpEnv, "0.6.0"); sStartUpCtl.Info = new(true, true, true, DefOf(sStartUpEnv, "0.6.0"));
+var sStartUpResult = await Run(sStartUp, new(Service: true));
+Check(sStartUpResult.AppInstalled && !sStartUpResult.Complete && sStartUpCtl.Info.Definition == DefOf(sStartUpEnv, "0.7.3") && sStartUpCtl.Events.Count(e => e == "start") == 1, "service: a failed Run on an upgrade keeps the new definition and does not run the task again");
+var (sComp, sCompEnv, sCompFake) = Scenario("svc-fails-companion"); var sCompCtl = sCompFake.Controller = new() { ThrowRegister = true };
+var sCompResult = await Run(sComp, new(WidgetEnabled: true, Service: true));
+Check(sCompResult.AppInstalled && !sCompResult.Complete && sCompFake.WidgetCalls == 1 && sCompResult.Messages.Any(m => m.StartsWith("Serviço de telemetria pendente")), "service: a task failure does not skip the WidBar companion");
+var (sOther, sOtherEnv, sOtherFake) = Scenario("svc-other-user"); var sOtherCtl = sOtherFake.Controller = new() { Info = TaskInfo.OfAnotherUser };
+var sOtherResult = await Run(sOther, new(Service: true));
+Check(sOtherResult.AppInstalled && !sOtherResult.Complete && sOtherCtl.Events.Count == 0 && sOtherCtl.Info == TaskInfo.OfAnotherUser && sOtherResult.Messages.Any(m => m.Contains("outro usuário")), "service: another user's task is neither stopped, overwritten nor deleted; the run reports it pending");
+var (sOther2, _, sOther2Fake) = Scenario("svc-other-user-off"); var sOther2Ctl = sOther2Fake.Controller = new() { Info = TaskInfo.OfAnotherUser };
+var sOther2Result = await Run(sOther2, new(Service: false));
+Check(sOther2Result.Complete && sOther2Ctl.Events.Count == 0, "service: /sem-servico with another user's task is complete and touches nothing");
 var (sDis, sDisEnv, sDisFake) = Scenario("svc-disabled"); var sDisCtl = sDisFake.Controller = new(); SeedOld(sDisEnv, "0.6.0", 1); SeedReceipt(sDisEnv, "0.6.0");
 sDisCtl.Info = new(true, false, false, DefOf(sDisEnv, "0.6.0")); await Run(sDis, new(Service: false));
 Check(sDisCtl.Info.Definition == DefOf(sDisEnv, "0.7.3") && !sDisCtl.Info.Enabled && !sDisCtl.Events.Contains("start"), "service: /sem-servico retargets a disabled task, keeps it disabled and does not start it");
@@ -283,6 +298,12 @@ var (sDis2, sDis2Env, sDis2Fake) = Scenario("svc-disabled-rollback"); var sDis2C
 sDis2Ctl.Info = new(true, false, false, DefOf(sDis2Env, "0.6.0")); sDis2Fake.OnShortcut = () => { File.Delete(sDis2Env.StatePath); Directory.CreateDirectory(sDis2Env.StatePath); };
 await Reject(() => Run(sDis2, new(Service: false)), "service: a failing upgrade with a disabled task aborts");
 Check(sDis2Ctl.Info.Definition == DefOf(sDis2Env, "0.6.0") && !sDis2Ctl.Info.Enabled && !sDis2Ctl.Events.Contains("start"), "service: rollback restores a disabled task as disabled and does not start it");
+var (sDisRun, sDisRunEnv, sDisRunFake) = Scenario("svc-disabled-running"); var sDisRunCtl = sDisRunFake.Controller = new(); SeedOld(sDisRunEnv, "0.6.0", 1); SeedReceipt(sDisRunEnv, "0.6.0");
+sDisRunCtl.Info = new(true, false, true, DefOf(sDisRunEnv, "0.6.0")); var sDisRunResult = await Run(sDisRun, new(Service: false));
+Check(!sDisRunCtl.Events.Contains("start") && sDisRunResult.Complete && sDisRunResult.Messages.Any(m => m.Contains("desabilitada e parada")) && !sDisRunResult.Messages.Any(m => m.Contains("ativo")), "service: a disabled task is never started (Run would fail) and the message says it stays disabled and stopped");
+var (sStopped, sStoppedEnv, sStoppedFake) = Scenario("svc-off-stopped"); var sStoppedCtl = sStoppedFake.Controller = new(); SeedOld(sStoppedEnv, "0.6.0", 1); SeedReceipt(sStoppedEnv, "0.6.0");
+sStoppedCtl.Info = new(true, true, false, DefOf(sStoppedEnv, "0.6.0")); var sStoppedResult = await Run(sStopped, new(Service: false));
+Check(!sStoppedCtl.Events.Contains("start") && sStoppedResult.Messages.Any(m => m.Contains("continua parada")) && !sStoppedResult.Messages.Any(m => m.Contains("ativo")), "service: an enabled but stopped task updated by /sem-servico is not reported as active");
 var (sDis3, sDis3Env, sDis3Fake) = Scenario("svc-disabled-enable"); var sDis3Ctl = sDis3Fake.Controller = new(); SeedOld(sDis3Env, "0.6.0", 1); SeedReceipt(sDis3Env, "0.6.0");
 sDis3Ctl.Info = new(true, false, false, DefOf(sDis3Env, "0.6.0")); await Run(sDis3, new(Service: true));
 Check(sDis3Ctl.Info.Enabled && sDis3Ctl.Info.Running, "service: an explicit service request enables and starts the task");
@@ -295,7 +316,7 @@ sOffUpCtl.Info = new(true, true, true, DefOf(sOffUpEnv, "0.6.0")); await Run(sOf
 Check(sOffUpCtl.Info.Definition == DefOf(sOffUpEnv, "0.7.3") && sOffUpCtl.Info.Running, "service: /sem-servico still moves an existing task, so it never points at a removed folder");
 
 // Task Scheduler XML
-string xmlUser = @"PC\carlos", xmlRoot = @"C:\Apps\a&b\NexoBar\versions\0.7.3\nucleo";
+string xmlUser = @"PC\usuario", xmlRoot = @"C:\Apps\a&b\NexoBar\versions\0.7.3\nucleo";
 var xmlDef = new TaskDefinition(xmlRoot + @"\nexobar-servico.exe", "servico", xmlRoot);
 var xd = System.Xml.Linq.XDocument.Parse(ServiceTaskXml.Build(xmlDef, xmlUser)); System.Xml.Linq.XNamespace tns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
 string X(string name) => xd.Descendants(tns + name).Single().Value;
@@ -303,6 +324,8 @@ Check(X("ExecutionTimeLimit") == "PT0S" && X("DisallowStartIfOnBatteries") == "f
 Check(X("Interval") == "PT1M" && X("Count") == "999" && xd.Descendants(tns + "RestartOnFailure").Count() == 1, "task xml: restart on failure every minute");
 Check(xd.Descendants(tns + "LogonTrigger").Single().Element(tns + "UserId")!.Value == xmlUser && X("LogonType") == "InteractiveToken" && X("RunLevel") == "LeastPrivilege" && X("Hidden") == "true" && xd.Descendants(tns + "Settings").Single().Element(tns + "Enabled")!.Value == "true", "task xml: logon trigger of this user, interactive token, least privilege, hidden");
 Check(ServiceTaskXml.Build(xmlDef, xmlUser, false).Contains("<Enabled>false</Enabled>") && X("Command") == xmlDef.Command && X("Arguments") == "servico" && X("WorkingDirectory") == xmlRoot, "task xml: action with an ampersand in the path is escaped and survives");
+Check(ServiceTaskXml.ReadUserId(ServiceTaskXml.Build(xmlDef, xmlUser)) == xmlUser && ServiceTaskXml.ReadUserId("<oops") is null && ServiceTaskXml.ReadUserId("<Task xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\"/>") is null, "task xml: the principal is read back; garbage and a missing principal are null");
+Check(ServiceTaskXml.IsUser(xmlUser, @"PC\usuario", "S-1-5-21-1") && ServiceTaskXml.IsUser("S-1-5-21-1", @"PC\usuario", "S-1-5-21-1") && ServiceTaskXml.IsUser(null, "a", "b") && !ServiceTaskXml.IsUser(@"PC\outro", @"PC\usuario", "S-1-5-21-1"), "task xml: the task belongs to this user by name or SID; another principal is another user's");
 Check(ServiceTaskXml.ReadDefinition(ServiceTaskXml.Build(xmlDef, xmlUser)) == xmlDef && ServiceTaskXml.ReadDefinition("<oops") is null, "task xml: the definition is read back; garbage is null");
 string imgRoot = @"C:\r";
 Check(ServiceLayout.IsNucleoImage(@"C:\r\versions\0.7.3\nucleo\nexobar-servico.exe", imgRoot) && ServiceLayout.IsNucleoImage(@"c:\R\versions\0.7.3\NUCLEO\NexoBar.exe", imgRoot), "service image: nucleo executables of this root, any case");
@@ -325,6 +348,9 @@ Check(freshChoices is { Bar: true, Tray: false, Widget: true, AutoStart: true, P
 var storedChoices = SetupChoices.Resolve("{\"SchemaVersion\":1,\"Indicators\":[],\"Displays\":{\"BarEnabled\":false,\"TrayEnabled\":true,\"WidgetEnabled\":false}}"u8.ToArray(), true, false);
 Check(storedChoices is { Bar: false, Tray: true, Widget: false, AutoStart: false, PreferencesStored: true }, "choices: stored display preferences win; an install without the startup shortcut keeps it off");
 Check(SetupChoices.Resolve(null, true, true).AutoStart && !SetupChoices.Resolve("{oops"u8.ToArray(), true, false).PreferencesStored, "choices: an existing shortcut stays on; corrupt preferences are not 'stored'");
+Check(SetupChoices.ServiceDefault(null) && SetupChoices.ServiceDefault(TaskInfo.Missing) && SetupChoices.ServiceDefault(new(true, true, false, null)) && !SetupChoices.ServiceDefault(new(true, false, false, null)), "choices: a task the user disabled is not turned back on by default");
+var disabledChoices = SetupChoices.Resolve(null, true, true, new TaskInfo(true, false, false, null));
+Check(!disabledChoices.Service && disabledChoices.ToOptions(SilentArguments.Parse(["/silent"])).Service == false && freshChoices.ToOptions(SilentArguments.Parse(["/silent"])).Service == true, "silent options: a disabled task gives Service=false (retargeted, still disabled), no task gives true");
 var plain = SilentArguments.Parse(["/silent"]);
 var plainOptions = freshChoices.ToOptions(plain);
 Check(plainOptions == new InstallOptions(true, false, true, true, true), "silent options: defaults install the service and the companion");

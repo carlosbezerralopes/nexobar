@@ -25,6 +25,21 @@ public static class SilentRunner
         public void Dispose() => file?.Dispose();
     }
 
+    // The setup EXE is a windowed program: without AttachConsole the usage error would reach no console. It goes to /log too, when the line names one.
+    public static int Usage(SilentArguments args, string text)
+    {
+        AttachConsole(AttachParent);
+        try { Console.Error.WriteLine(text); } catch (IOException) { }
+        if (args.LogPath is not null)
+            try
+            {
+                string path = Path.GetFullPath(args.LogPath); Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.AppendAllText(path, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + text + System.Environment.NewLine);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+        return ExitCodes.Usage;
+    }
+
     public static int Run(SilentArguments args)
     {
         AttachConsole(AttachParent);
@@ -55,7 +70,7 @@ public static class SilentRunner
     public static string TelemetryDirectory() => System.Environment.GetEnvironmentVariable("TELEMETRIA_DIR") is { Length: > 0 } d ? d : Path.Combine(Home(), ".local", "state", "telemetria");
     public static string ConfigDirectory() => System.Environment.GetEnvironmentVariable("NEXOBAR_CONFIG") is { Length: > 0 } d ? d : Path.Combine(Home(), ".config", "nexobar");
 
-    static bool IsElevated() { using var identity = WindowsIdentity.GetCurrent(); return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator); }
+    internal static bool IsElevated() { using var identity = WindowsIdentity.GetCurrent(); return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator); }
     // Elevated helper modes run in-process when this EXE is already elevated; otherwise the UAC prompt is the one approval.
     internal static async Task<int?> Elevated(string argument, Func<int> inProcess)
     {
@@ -64,10 +79,13 @@ public static class SilentRunner
         {
             using var helper = Process.Start(new ProcessStartInfo(System.Environment.ProcessPath!) { UseShellExecute = true, Verb = "runas", Arguments = argument });
             if (helper is null) return null;
-            await helper.WaitForExitAsync();
+            // The UAC prompt waits for a person; five minutes without an answer leaves the item pending.
+            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            await helper.WaitForExitAsync(limit.Token);
             return helper.ExitCode;
         }
-        catch (Win32Exception e) when (e.NativeErrorCode == 1223) { return null; }
+        // UAC refused (1223), no interactive desktop (SSH, services) or any other failure to start the helper: the administrator is unavailable, not a failed install.
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException or OperationCanceledException) { return null; }
     }
 
     static async Task<int> Install(SilentArguments args, Log log)
@@ -83,7 +101,9 @@ public static class SilentRunner
         var environment = Environment_(services); var transaction = new InstallTransaction(environment, payload.Manifest, payload.ManifestHash);
         SafePaths.NoReparseParents(environment.Preferences);
         byte[]? observed = File.Exists(environment.Preferences) ? File.ReadAllBytes(environment.Preferences) : null;
-        var choices = SetupChoices.Resolve(observed, File.Exists(environment.StatePath), File.Exists(environment.StartupShortcut));
+        TaskInfo? existingTask = null;
+        try { existingTask = services.Service?.ReadTask(); } catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { }
+        var choices = SetupChoices.Resolve(observed, File.Exists(environment.StatePath), File.Exists(environment.StartupShortcut), existingTask);
         var options = choices.ToOptions(args);
         var plan = transaction.Plan();
         log.Line("Plano: " + plan.Message + " Destino: " + plan.Target);
@@ -116,13 +136,16 @@ public static class SilentRunner
         var result = await StaRunner.Run(() => transaction.ExecuteAsync(SetupPayload.OpenArchive, options, observed, default, progress));
         foreach (string message in result.Messages) log.Line(message);
         if (!result.Complete) pending.Add("etapas do aplicativo ou do companion pendentes (veja as mensagens acima)");
-        if (!args.NoSensors)
+        if (!args.NoSensors && SensorInstaller.UpToDate(payload.Manifest)) log.Line("Serviço de sensores já instalado e atualizado; nada a elevar.");
+        else if (!args.NoSensors)
         {
             int? code = await Elevated(SensorInstaller.Argument, SensorInstaller.Run);
             log.Line(code is null ? "Administrador indisponível: temperaturas de CPU e SSD ficam indisponíveis." : SensorInstaller.Message(code.Value));
             if (code != 0) pending.Add("serviço de sensores");
         }
-        if (reopen)
+        // An elevated setup would start the app with the administrator token (and everything it opens): the person opens it from the Start menu instead.
+        if (reopen && IsElevated()) log.Line("Setup elevado: abra o NexoBar pelo menu Iniciar (reabrir aqui o executaria como administrador).");
+        else if (reopen)
             try { Process.Start(new ProcessStartInfo(result.Executable) { UseShellExecute = true }); log.Line("NexoBar reaberto na nova versão."); }
             catch (Exception e) when (e is Win32Exception or InvalidOperationException) { log.Line("Não foi possível reabrir o NexoBar: " + e.Message); }
         if (options.Service == true)

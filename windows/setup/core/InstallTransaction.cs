@@ -50,12 +50,16 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
             progress?.Report(plan.Message);
             // 5.4: the service stops after the payload is verified and before any folder moves; the task is retargeted after the commit.
             var service = environment.Services.Service; var taskBefore = service?.ReadTask() ?? TaskInfo.Missing;
-            bool manageService = service is not null && (options.Service is true || (options.Service is false && taskBefore.Exists));
+            // A task of that name that belongs to another Windows user is neither read nor stopped nor overwritten: this user's service stays pending.
+            bool otherUserTask = taskBefore.OtherUser;
+            if (otherUserTask) { taskBefore = TaskInfo.Missing; if (options.Service is true) messages.Add("Serviço de telemetria pendente: a tarefa \"" + service!.TaskName + "\" pertence a outro usuário do Windows e não foi alterada."); }
+            bool manageService = service is not null && !otherUserTask && (options.Service is true || (options.Service is false && taskBefore.Exists));
             // Only an explicit request turns a task on: a task the user disabled stays disabled, and is started only if it was running.
             bool enableTask = options.Service is true || !taskBefore.Exists || taskBefore.Enabled;
             bool serviceCurrent = manageService && plan.Kind == InstallKind.Reuse && taskBefore.Exists && taskBefore.Enabled == enableTask &&
                 taskBefore.Definition == ServiceLayout.Definition(plan.Target);
-            bool startTask = options.Service is true ? !serviceCurrent || !taskBefore.Running : taskBefore.Running;
+            // Run on a disabled task fails, so a disabled task is never started.
+            bool startTask = enableTask && (options.Service is true ? !serviceCurrent || !taskBefore.Running : taskBefore.Running);
             if (manageService && !serviceCurrent)
             {
                 progress?.Report("Parando o serviço de telemetria…");
@@ -89,35 +93,48 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
             if (PreferencesPatch.Write(environment.Preferences, prefs)) rollback.Push(() => RestoreIfUnchanged(environment.Preferences, prefs.After!, prefs.Before));
             appCommitted = true; rollback.Clear();
             progress?.Report("Aplicativo instalado.");
-            bool serviceFailed = false;
+            bool serviceFailed = false, startFailed = otherUserTask && options.Service is true;
             if (manageService)
             {
-                try
+                bool registered = serviceCurrent, started = false;
+                if (!serviceCurrent)
                 {
-                    if (!serviceCurrent) { progress?.Report("Apontando a tarefa do serviço para a versão nova…"); service!.RegisterTask(ServiceLayout.Definition(plan.Target), enableTask); }
-                    if (startTask) service!.StartTask();
-                    messages.Add("Serviço de telemetria ativo pela tarefa \"" + service!.TaskName + "\".");
+                    try { progress?.Report("Apontando a tarefa do serviço para a versão nova…"); service!.RegisterTask(ServiceLayout.Definition(plan.Target), enableTask); registered = true; }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        serviceFailed = true; messages.Add("Serviço de telemetria pendente: " + e.Message);
+                        try { RestoreTask(service!, taskBefore); } catch (Exception) { /* the message above already tells the service is pending */ }
+                    }
                 }
-                catch (Exception e) when (e is not OperationCanceledException)
+                if (registered && startTask)
                 {
-                    serviceFailed = true; messages.Add("Serviço de telemetria pendente: " + e.Message);
-                    try { RestoreTask(service!, taskBefore); } catch (Exception) { /* the message above already tells the service is pending */ }
+                    // The new definition stays even when Run fails: the task still starts the service at the next logon.
+                    try { service!.StartTask(); started = true; }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    { startFailed = true; messages.Add("Serviço de telemetria pendente: a tarefa foi registrada, mas não iniciou (" + e.Message + "). Ela sobe o serviço no próximo logon."); }
+                }
+                if (registered && !startFailed)
+                {
+                    bool active = enableTask && (started || serviceCurrent && taskBefore.Running);
+                    messages.Add(active ? "Serviço de telemetria ativo pela tarefa \"" + service!.TaskName + "\"."
+                        : "Tarefa \"" + service!.TaskName + "\" atualizada para a versão nova; continua " + (enableTask ? "parada." : "desabilitada e parada."));
                 }
             }
             // A task that could not be moved still points at the previous version: that folder stays.
             if (RemovePrevious(plan.Target, replaced, keepPrevious: serviceFailed) is { } leftover) messages.Add(leftover);
-            if (serviceFailed) return new(true, false, exe, messages);
+            // A failed service step does not skip the companion: each pending item is reported and the run is incomplete.
+            bool complete = !serviceFailed && !startFailed;
             if (options.WidgetEnabled is true)
             {
                 try
                 {
                     var result = await environment.Services.EnsureWidgetAsync(Path.Combine(staging, "companion", "NexoBar.Widget.msix"), cancellationToken, progress);
                     messages.Add(result.Message);
-                    if (!result.Success) return new(true, false, exe, messages);
+                    complete &= result.Success;
                 }
-                catch (Exception e) { messages.Add("WidBar/companion pendente: " + e.Message); return new(true, false, exe, messages); }
+                catch (Exception e) { messages.Add("WidBar/companion pendente: " + e.Message); complete = false; }
             }
-            return new(true, prefs.Warning is null && !protocolPending, exe, messages);
+            return new(true, complete && prefs.Warning is null && !protocolPending, exe, messages);
         }
         catch (Exception failure)
         {
