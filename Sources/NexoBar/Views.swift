@@ -66,7 +66,7 @@ struct IndicatorDetailView: View {
             if id.isAI { Text("Percentuais utilizados. A renovação é confirmada por uma nova leitura.").font(.caption2).foregroundStyle(.secondary) }
             Divider()
             HStack {
-                Button("Personalizar barra…", action: customize); Spacer()
+                Button("Personalizar…", action: customize); Spacer()
                 if id.isAI { Button(model.isRefreshing(id) ? "Consultando…" : "Atualizar \(id.name)") { model.refreshAI(id: id) }.disabled(model.isRefreshing(id)) }
             }
         }.padding(18).frame(width: 420).background(Color(nsColor: .windowBackgroundColor))
