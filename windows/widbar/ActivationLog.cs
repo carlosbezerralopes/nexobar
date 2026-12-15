@@ -14,17 +14,25 @@ internal static class ActivationLog
     {
         string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " [" + Environment.ProcessId + "] " + message;
         Trace.WriteLine("NexoBar: " + message);
-        try
+        // Each slot runs its own companion process on the same file; a write that collides with the other process is retried,
+        // so a missing line still means the event did not happen (host, 15/12/2026: the first lines of one companion were missing
+        // while the other wrote at the same moment).
+        for (int attempt = 0; attempt < 4; attempt++)
         {
-            lock (Gate)
+            try
             {
-                path ??= Resolve();
-                var info = new FileInfo(path);
-                if (info.Exists && info.Length > MaxBytes) File.Move(path, path + ".1", overwrite: true);
-                File.AppendAllText(path, line + Environment.NewLine);
+                lock (Gate)
+                {
+                    path ??= Resolve();
+                    var info = new FileInfo(path);
+                    if (info.Exists && info.Length > MaxBytes) File.Move(path, path + ".1", overwrite: true);
+                    File.AppendAllText(path, line + Environment.NewLine);
+                }
+                return;
             }
+            catch (IOException) { Thread.Sleep(5); }
+            catch (Exception) { return; }
         }
-        catch (Exception) { }
     }
 
     private static string Resolve()

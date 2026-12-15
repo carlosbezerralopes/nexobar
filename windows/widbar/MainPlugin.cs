@@ -27,7 +27,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private CancellationTokenSource? polling;
     private Task? pollTask;
     private bool flyoutOpen, disposed, highlightShown, rebuildPending;
-    private string? builtKey;
+    private string? builtKey, previewState;
     private nint guardedWindow;
     private readonly WidgetGroup group;
     private string slotId;
@@ -56,6 +56,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     {
         DisconnectPreview();
         generation++;
+        ActivationLog.Write("preview: criado (geração " + generation + ")");
         preview = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         preview.Loaded += PreviewLoaded; preview.Unloaded += PreviewUnloaded;
         preview.SizeChanged += PreviewSizeChanged; preview.LayoutUpdated += PreviewLayoutUpdated;
@@ -96,7 +97,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         flyoutTitle = Text("", 20); flyoutState = new TextBlock { TextWrapping = TextWrapping.Wrap };
         flyoutNote = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var open = new Button { Content = "Abrir o NexoBar" };
-        open.Click += (_, _) => Activate(new AppCommand(AppCommand.Settings, "widgets", slotId));
+        open.Click += (_, _) => { ActivationLog.Write("flyout abrir: Click"); Activate(new AppCommand(AppCommand.Settings, "widgets", slotId)); };
+        InputTrace.Attach(open, "flyout abrir");
         panel.Children.Add(flyoutTitle); panel.Children.Add(flyoutState); panel.Children.Add(open); panel.Children.Add(flyoutNote);
         RefreshFlyout();
         return new ScrollViewer { Content = panel, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
@@ -115,18 +117,21 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     }
     public void OnFlyoutShown()
     {
+        ActivationLog.Write("flyout: aberto");
         flyoutOpen = true;
         SetActive(true);
         RefreshFlyout();
     }
     public void OnFlyoutHidden()
     {
+        ActivationLog.Write("flyout: fechado");
         flyoutOpen = false;
         fallbackNote = null;
         SetActive(Context?.IsPreviewVisible ?? false);
     }
     private void VisibilityChanged(object? sender, bool visible)
     {
+        ActivationLog.Write("preview: visível=" + visible);
         if (!visible) InvalidateMeasurement(); else measurementDirty = true;
         SetActive(visible || flyoutOpen);
     }
@@ -229,7 +234,10 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                     if (next?.WidgetEnabled == true) renderTimer.Start(); else renderTimer.Stop();
                     Render();
                     if (previousWidth != PreviewLogicalWidth || previousVisibility != IsPreviewVisible)
+                    {
+                        ActivationLog.Write("preview: refresh pedido (largura " + previousWidth + "→" + PreviewLogicalWidth + ", visível " + previousVisibility + "→" + IsPreviewVisible + ")");
                         Context?.RequestPreviewRefresh();
+                    }
                 });
                 // Remains only a low-cost availability probe when disabled; no pipe remains open.
                 await Task.Delay(TimeSpan.FromSeconds(3), token).ConfigureAwait(false);
@@ -246,7 +254,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             int width = PreviewLogicalWidth;
             snapshot = null;
             changed = true;
-            if (width != PreviewLogicalWidth) Context?.RequestPreviewRefresh();
+            if (width != PreviewLogicalWidth) { ActivationLog.Write("preview: refresh pedido (quadro vencido, largura " + width + "→" + PreviewLogicalWidth + ")"); Context?.RequestPreviewRefresh(); }
         }
         if ((WidgetFrames.HighlightLabel(snapshot, now) is not null) != highlightShown) changed = true;
         if (changed) Render();
@@ -290,6 +298,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 {
                     renderer.Build(preview, cells, instanceSettings, value, now, Activate, slotId, highlight: highlight);
                     builtKey = key; rebuildPending = false;
+                    previewState = null; NotePreview("células reconstruídas (" + cells.Count + ")");
                 }
             }
             else if (renderer.MenuOpen) rebuildPending = true;
@@ -299,12 +308,20 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
                 renderer.Clear();
                 preview.Children.Clear(); preview.RowDefinitions.Clear(); preview.ColumnDefinitions.Clear();
                 if (IsPreviewVisible) preview.Children.Add(Text(DisplayBridge.IsFresh(snapshot, now) ? WidgetFrames.EmptyText(snapshot) ?? "NexoBar · indisponível" : "NexoBar · indisponível"));
+                NotePreview(snapshot is null ? "indisponível (sem quadro)" : "sem células");
                 InvalidateMeasurement();
             }
             measurementDirty = true;
         }
         PreviewChanged?.Invoke();
         RefreshFlyout();
+    }
+    // Logs only changes of what the preview shows, never each poll.
+    private void NotePreview(string state)
+    {
+        if (previewState == state) return;
+        previewState = state;
+        ActivationLog.Write("preview: " + state);
     }
     private void RefreshFlyout()
     {

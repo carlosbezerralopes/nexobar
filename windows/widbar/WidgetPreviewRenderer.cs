@@ -24,9 +24,13 @@ internal sealed class WidgetPreviewRenderer
     internal IReadOnlyList<IReadOnlyList<int>> LineCounts { get; private set; } = [];
     internal double RowGap { get; private set; }
     internal double RequiredHeight => PreviewLayoutMeasurement.Required(LineCounts, IconHeight, LineHeight, 0, 0, RowGap);
-    private int openMenus;
+    private int openMenus, pressedCells;
     // An open context menu is anchored to its button; rebuilding the cells would close it (A5b: menu gone after 1-2.4 s).
-    internal bool MenuOpen => openMenus > 0;
+    // A pressed cell is the same: replaced between press and release, its Click never fires (host test 15/12/2026: app closed,
+    // the preview turned "indisponível" 6 ms after the press, capture lost, no Click).
+    // The hold ends after 2 s even without release, so a lost release never freezes old readings in the preview.
+    private long pressedAt;
+    internal bool MenuOpen => openMenus > 0 || (pressedCells > 0 && Environment.TickCount64 - pressedAt < 2000);
     internal event Action? MenuClosed;
     internal bool HasBlocks => blocks.Count > 0;
     internal void Clear()
@@ -107,35 +111,72 @@ internal sealed class WidgetPreviewRenderer
     private void MenuDismissed()
     {
         openMenus = Math.Max(0, openMenus - 1);
-        if (openMenus == 0) MenuClosed?.Invoke();
+        if (!MenuOpen) MenuClosed?.Invoke();
     }
-    private static Button CreateButton(Grid cell, Thickness margin, DisplayIndicator item, string slot, Action<AppCommand> activate,
+    private void CellPressed() { pressedCells++; pressedAt = Environment.TickCount64; }
+    // The held rebuild runs after the current input event, so the button's Click is raised before the cells are replaced.
+    private void CellReleased()
+    {
+        pressedCells = Math.Max(0, pressedCells - 1);
+        if (MenuOpen) return;
+        var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        if (queue is null || !queue.TryEnqueue(() => { if (!MenuOpen) MenuClosed?.Invoke(); })) MenuClosed?.Invoke();
+    }
+    private Button CreateButton(Grid cell, Thickness margin, DisplayIndicator item, string slot, Action<AppCommand> activate,
         Action opened, Action closed)
     {
         var button = new Button { Content = cell, Template = BareTemplate.Value, Padding = new Thickness(0), BorderThickness = new Thickness(0),
             Margin = margin, MinWidth = 0, MinHeight = 0, UseSystemFocusVisuals = true, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center,
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center };
-        button.Click += (_, _) => activate(new AppCommand(AppCommand.Settings, "widgets", slot, item.Id));
-        var menu = new MenuFlyout();
-        void Add(string text, AppCommand command)
+        button.Click += (_, _) => { ActivationLog.Write("célula: Click"); activate(new AppCommand(AppCommand.Settings, "widgets", slot, item.Id)); };
+        InputTrace.Attach(button, "célula", leftOnly: true);
+        // A left press holds the rebuild until release or capture loss, so the button that got the press also gets the Click.
+        bool pressed = false;
+        void Release() { if (!pressed) return; pressed = false; CellReleased(); }
+        button.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
         {
-            var entry = new MenuFlyoutItem { Text = text };
-            entry.Click += (_, _) => activate(command);
-            menu.Items.Add(entry);
+            if (pressed || !e.GetCurrentPoint(button).Properties.IsLeftButtonPressed) return;
+            pressed = true; CellPressed();
+        }), true);
+        button.AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => Release()), true);
+        button.AddHandler(UIElement.PointerCaptureLostEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => Release()), true);
+        button.AddHandler(UIElement.PointerCanceledEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => Release()), true);
+        button.Unloaded += (_, _) => Release();
+        // A new menu for every opening: a MenuFlyout shown again ignored mouse clicks on its items (host test 15/12/2026:
+        // first opening of each menu 4 of 4, reopenings 0 of 6; press and release reached the item, Click did not).
+        MenuFlyout? menu = null;
+        MenuFlyout NewMenu()
+        {
+            var created = new MenuFlyout();
+            void Add(string text, string tag, AppCommand command)
+            {
+                var entry = new MenuFlyoutItem { Text = text };
+                entry.Click += (_, _) => { ActivationLog.Write("menu " + tag + ": Click"); activate(command); };
+                InputTrace.Attach(entry, "menu " + tag);
+                created.Items.Add(entry);
+            }
+            Add("Detalhe de " + item.Label, "detalhe", new AppCommand(AppCommand.Detail, null, null, item.Id));
+            Add("Personalizar este slot…", "personalizar", new AppCommand(AppCommand.Settings, "widgets", slot));
+            Add("Abrir o NexoBar", "abrir", new AppCommand(AppCommand.Settings));
+            // The cell tooltip would open over the menu (host test 15/12/2026: 4 of 8 menus had it); it returns on the next update.
+            created.Opened += (_, _) => { ActivationLog.Write("menu: aberto"); opened(); ToolTipService.SetToolTip(button, null); };
+            created.Closed += (_, _) => { ActivationLog.Write("menu: fechado"); closed(); };
+            return created;
         }
-        Add("Detalhe de " + item.Label, new AppCommand(AppCommand.Detail, null, null, item.Id));
-        Add("Personalizar este slot…", new AppCommand(AppCommand.Settings, "widgets", slot));
-        Add("Abrir o NexoBar", new AppCommand(AppCommand.Settings));
-        menu.Opened += (_, _) => opened();
-        menu.Closed += (_, _) => closed();
+        bool IsOpen() => menu?.IsOpen == true;
+        void Show(Point? position)
+        {
+            menu = NewMenu();
+            if (position is { } point) menu.ShowAt(button, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = point });
+            else menu.ShowAt(button);
+        }
         // No ContextFlyout: WinUI would open it again on RightTapped. The keyboard (Shift+F10, menu key) comes through ContextRequested.
         button.ContextRequested += (_, e) =>
         {
             e.Handled = true;
-            if (menu.IsOpen) return;
-            if (e.TryGetPosition(button, out var point)) menu.ShowAt(button, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = point });
-            else menu.ShowAt(button);
+            if (IsOpen()) return;
+            Show(e.TryGetPosition(button, out var point) ? point : null);
         };
         // The right button is consumed on press and release and the menu opens from the press; an unhandled right click
         // would reach the host window as WM_CONTEXTMENU (see ContextMenuGuard).
@@ -143,7 +184,8 @@ internal sealed class WidgetPreviewRenderer
         {
             if (!e.GetCurrentPoint(button).Properties.IsRightButtonPressed) return;
             e.Handled = true;
-            if (!menu.IsOpen) menu.ShowAt(button, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetCurrentPoint(button).Position });
+            ActivationLog.Write("menu: botão direito pressionado, menu " + (IsOpen() ? "já aberto" : "novo"));
+            if (!IsOpen()) Show(e.GetCurrentPoint(button).Position);
         }), true);
         button.AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
         {
@@ -228,7 +270,7 @@ internal sealed class WidgetPreviewRenderer
         string label = item.Label;
         if (item.Id.StartsWith("gpu:", StringComparison.Ordinal) && GpuBrand.Wordmark(item.Reading.Vendor) is { } brand) label += " · " + brand;
         string description = label + " · " + string.Join(" | ", lines) + (demo ? " · demonstrativo" : "");
-        if (ToolTipService.GetToolTip(cell) as string != description) ToolTipService.SetToolTip(cell, description);
+        if (openMenus == 0 && ToolTipService.GetToolTip(cell) as string != description) ToolTipService.SetToolTip(cell, description);
         var automation = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(cell);
         if (cell is Button)
         {
