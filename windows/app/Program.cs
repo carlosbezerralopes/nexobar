@@ -49,6 +49,19 @@ internal static class Program
                 transport = "ConPTY; execução opt-in" }, new JsonSerializerOptions { WriteIndented = true }));
             return reading.Unavailable is null && reader.ActiveClaudeJobs == 0 ? 0 : 1;
         }
+        if (args.Contains("--diagnose-ai"))
+        {
+            int output = Array.IndexOf(args, "--output");
+            if (output < 0 || output + 1 >= args.Length || !Path.IsPathFullyQualified(args[output + 1])) return 2;
+            try
+            {
+                var clients = AIReader.DiscoverClients().Select(client => new { id = client.Id, executableAvailable = client.Available }).ToArray();
+                File.WriteAllText(args[output + 1], JsonSerializer.Serialize(new { scope = "descoberta de executáveis", clients },
+                    new JsonSerializerOptions { WriteIndented = true }));
+                return clients.All(client => client.executableAvailable) ? 0 : 1;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return 1; }
+        }
         if (args.Contains("--diagnose"))
         {
             int output = Array.IndexOf(args, "--output");

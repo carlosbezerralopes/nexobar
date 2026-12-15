@@ -97,6 +97,8 @@ Regras do workspace:
 
 ## Preferências e interação
 
+No Mac, a barra do Antigravity mostra o percentual usado das janelas retornadas por `agy --print /usage`. O layout de duas linhas se aplica quando há exatamente duas janelas. Ative **Mostrar tempo até renovar** para ver a contagem regressiva nas janelas que trazem uma data de renovação. O detalhe mostra a data fornecida pela CLI.
+
 | Plataforma | Preferências |
 |---|---|
 | macOS | `~/Library/Application Support/NexoBar/indicators.json` e `appearance.json`. |
