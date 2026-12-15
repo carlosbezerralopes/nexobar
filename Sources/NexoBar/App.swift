@@ -248,7 +248,7 @@ final class Dashboard: ObservableObject {
 @MainActor
 final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var status: NSStatusItem?
-    private var dashboard: Dashboard!
+    var dashboard: Dashboard!
     private let workersWidget = WorkersWidgetReloader()
     private let queueWidget = QueueWidgetReloader()
     private var popover = NSPopover()
@@ -490,7 +490,16 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             renderBar()
         }
         contextID = id
+        let menu = contextMenu(for: id)
+        if let event { NSMenu.popUpContextMenu(menu, with: event, for: view) }
+        else { menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY), in: view) }
+    }
+
+    /// Itens do menu de `id` (nil: clique fora de um indicador). `autoenablesItems` fica falso:
+    /// cada `isEnabled` é explícito, porque com ele ligado o AppKit ignora o `isEnabled` de item com ação.
+    func contextMenu(for id: IndicatorID?) -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         func add(_ title: String, _ action: Selector) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self; menu.addItem(item); return item
@@ -529,7 +538,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         reset.state = dashboard.appearance.showQuotaReset ? .on : .off
         let detail = add("Detalhar tempo restante", #selector(toggleDetailedTime))
         detail.state = dashboard.appearance.detailedTime ? .on : .off
-        if !dashboard.appearance.showQuotaReset { detail.action = nil }
+        detail.isEnabled = dashboard.appearance.showQuotaReset
         let notify = add("Avisar quando a cota renovar", #selector(toggleResetNotices))
         notify.state = dashboard.appearance.notifyResets ? .on : .off
         menu.addItem(.separator())
@@ -539,14 +548,13 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             _ = add("Ocultar \(id.name)", #selector(hideContext))
         }
         _ = add("Personalizar…", #selector(contextSettings))
-        // Sem Claude ligado, o item fica desabilitado (nil action), como "Detalhar tempo restante".
+        // Estado explícito: o menu não usa autoenable, então o item segue o Claude ligado, sem depender de action nil.
         let claude = add("Atualizar Claude", #selector(refreshClaude))
-        if dashboard.items.first(where: { $0.id == .claude })?.enabled != true { claude.action = nil }
+        claude.isEnabled = dashboard.items.first(where: { $0.id == .claude })?.enabled == true
         _ = add("Reler cotas", #selector(refreshAll))
         menu.addItem(.separator())
         _ = add("Sair", #selector(quit))
-        if let event { NSMenu.popUpContextMenu(menu, with: event, for: view) }
-        else { menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY), in: view) }
+        return menu
     }
 
     @objc private func openOverflowDetail(_ sender: NSMenuItem) {
