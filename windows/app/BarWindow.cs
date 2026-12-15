@@ -22,6 +22,7 @@ internal sealed class BarWindow : Window, IDisposable
     private readonly CancellationTokenSource lifetime = new();
     // Token of the collectors of the current mode; replaced when a service takes over, so a late result of a query started before is dropped.
     private CancellationTokenSource collection;
+    private readonly ServicePaths servicePaths;
     private readonly TelemetryEnvironment telemetry;
     private readonly ServiceWatcher watcher;
     private ServiceView? view;
@@ -54,8 +55,10 @@ internal sealed class BarWindow : Window, IDisposable
         this.isolated = isolated;
         preferencesPath = Path.Combine(directory, "indicators.json");
         preferences = Preferences.Load(preferencesPath);
-        // An isolated run (--data-directory) reads the service folder only when TELEMETRIA_DIR names it, so tests never meet the real service.
-        telemetry = TelemetryEnvironment.Current(useDefaults: !isolated);
+        // One resolution of the service folders for the strip, the Options, the requests and the query lock: an isolated run (--data-directory) keeps them
+        // beside its profile unless TELEMETRIA_DIR names one, so tests never meet the real service.
+        servicePaths = ServicePaths.Resolve(preferencesPath);
+        telemetry = TelemetryEnvironment.For(servicePaths);
         collection = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         watcher = new ServiceWatcher(Dispatcher, () => Tick());
         Title = "NexoBar"; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
@@ -95,7 +98,7 @@ internal sealed class BarWindow : Window, IDisposable
         // The profile's folders and accounts go to servico.json once, before the service (which reads only that file) has to guess them.
         if (!preferences.ServiceMigrated)
         {
-            string? failure = ServiceBinding.MigrateIfNeeded(preferences, ServicePaths.Resolve(preferencesPath));
+            string? failure = ServiceBinding.MigrateIfNeeded(preferences, servicePaths);
             if (failure is null) detected = true; else System.Diagnostics.Trace.TraceWarning("NexoBar: migração para servico.json adiada: " + failure);
         }
         if (detected) Save();
@@ -204,13 +207,10 @@ internal sealed class BarWindow : Window, IDisposable
         string? folder = FolderFor(id);
         ai ??= new(preferences);
         var reader = ai;
-        string lockFolder = telemetry.Folders.FirstOrDefault(Directory.Exists) ?? "";
-        // Process/pipe operations start on a worker; CLI activity never blocks the WPF dispatcher. The service's per-client lock is honored: a query it holds is not doubled.
-        var value = await Task.Run(async () =>
-        {
-            using var gate = QueryLock.Acquire(lockFolder.Length == 0 ? null : lockFolder, ClaudeSources.IsClaudeId(id) ? "claude" : id, TimeSpan.Zero);
-            return gate is null ? AIReader.Unavailable(id, DateTimeOffset.UtcNow, "Outra consulta desta conta está em andamento") : await reader.Read(id, token);
-        }, token).ContinueWith(t =>
+        // Process/pipe operations start on a worker; CLI activity never blocks the WPF dispatcher. Every query takes the service's per-client lock in the
+        // effective folder (ServiceFallback.GuardedQuery): a query the service holds is not doubled. The fallback leaves at the cutover (W6).
+        var value = await Task.Run(() => ServiceFallback.GuardedQuery(servicePaths.EffectiveDirectory(), ClaudeSources.IsClaudeId(id) ? "claude" : id,
+            () => reader.Read(id, token), () => AIReader.Unavailable(id, DateTimeOffset.UtcNow, "Outra consulta desta conta está em andamento")), token).ContinueWith(t =>
             t.Status == TaskStatus.RanToCompletion ? t.Result : AIReader.Unavailable(id, DateTimeOffset.UtcNow, "Consulta cancelada"), TaskScheduler.Default);
         // A service took over while the query ran: its result is not shown, so the file stays the only source.
         if (disposed || token.IsCancellationRequested) return;
@@ -373,7 +373,7 @@ internal sealed class BarWindow : Window, IDisposable
         if (preferences.DetectClaudeAccounts()) { Save(); Tick(); }
         string? claudeFolder = preferences.ClaudeWorkingDirectory;
         string? codexFolder = preferences.CodexWorkingDirectory;
-        settings = new SettingsWindow(preferences, () =>
+        settings = new SettingsWindow(preferences, servicePaths, () =>
         {
             Save();
             if (claudeFolder != preferences.ClaudeWorkingDirectory)
@@ -410,7 +410,7 @@ internal sealed class BarWindow : Window, IDisposable
     private bool Ask(string? client)
     {
         if (serviceState == ServiceState.Absent) return false;
-        ServiceFiles.Request(view?.Folder ?? telemetry.Folders.FirstOrDefault() ?? "", client);
+        ServiceFiles.Request(servicePaths.EffectiveDirectory(), client);
         return true;
     }
     private void RefreshClaude()

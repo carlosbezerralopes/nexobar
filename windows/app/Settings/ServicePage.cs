@@ -60,12 +60,12 @@ internal sealed class ServicePage : ISettingsPage
         var open = new Button { Content = "Abrir pasta de telemetria", Margin = new Thickness(0, 0, 8, 4), Padding = new Thickness(12, 4, 12, 4) };
         open.Click += (_, _) =>
         {
-            try { Directory.CreateDirectory(service.Paths.StateDirectory); Process.Start(new ProcessStartInfo("explorer.exe", "\"" + service.Paths.StateDirectory + "\"") { UseShellExecute = true }); }
+            try { string folder = service.Paths.EffectiveDirectory(); Directory.CreateDirectory(folder); Process.Start(new ProcessStartInfo("explorer.exe", "\"" + folder + "\"") { UseShellExecute = true }); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { requestNote.Text = "Não foi possível abrir a pasta: " + e.Message; }
         };
         buttons.Children.Add(ask); buttons.Children.Add(open);
         root.Children.Add(buttons); root.Children.Add(requestNote);
-        root.Children.Add(SettingsControls.Note("Pasta: " + service.Paths.StateDirectory));
+        root.Children.Add(SettingsControls.Note("Pasta: " + service.Paths.EffectiveDirectory()));
         Content = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 

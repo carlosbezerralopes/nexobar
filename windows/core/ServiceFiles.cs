@@ -15,8 +15,10 @@ public enum ServiceState
     Active
 }
 
-public sealed record TelemetryEnvironment(Func<string, string?> Variable, string Home, string LocalAppData, bool UseDefaults = true)
+public sealed record TelemetryEnvironment(Func<string, string?> Variable, string Home, string LocalAppData, bool UseDefaults = true, IReadOnlyList<string>? Resolved = null)
 {
+    // The app builds it from the one ServicePaths resolution (data directory, NEXOBAR_CONFIG, TELEMETRIA_DIR); the variable-based form stays for the service-file tests.
+    public static TelemetryEnvironment For(ServicePaths paths) => new(_ => null, "", "", false, paths.TelemetryFolders);
     public static TelemetryEnvironment Current(bool useDefaults = true) => new(Environment.GetEnvironmentVariable,
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), useDefaults);
     // TELEMETRIA_DIR (the service honors the same variable) replaces the canonical folders; tests and isolated runs set it.
@@ -24,7 +26,7 @@ public sealed record TelemetryEnvironment(Func<string, string?> Variable, string
     public string Canonical => Path.Combine(Home, ".local", "state", "telemetria");
     // Private folder the service writes to when "Publicar telemetria em arquivo" is off (contract, section 4).
     public string Live => Path.Combine(LocalAppData, "NexoBar", "vivo");
-    public IReadOnlyList<string> Folders => Override is { } folder ? [folder] : UseDefaults ? [Canonical, Live] : [];
+    public IReadOnlyList<string> Folders => Resolved ?? (Override is { } folder ? [folder] : UseDefaults ? [Canonical, Live] : []);
 }
 
 public sealed record ServiceGpu(string Id, string? Name, string? Pci, GpuVendor Vendor, bool Integrated, double? TotalMb);
@@ -34,6 +36,16 @@ public sealed record ServiceGpu(string Id, string? Name, string? Pci, GpuVendor 
 public static class ServiceFallback
 {
     public static bool ShouldCollect(ServiceState state, bool serviceExpected) => state == ServiceState.Absent && !serviceExpected;
+
+    // Every query of the fallback goes through the service's per-client lock (ia.<client>.lock in the effective folder), so a service that starts
+    // while the app is querying, or the reverse, never doubles a provider query. The folder is created: the lock must exist before the first service does.
+    public static async Task<T> GuardedQuery<T>(string folder, string client, Func<Task<T>> query, Func<T> busy)
+    {
+        try { Directory.CreateDirectory(folder); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        using var gate = QueryLock.Acquire(folder, client, TimeSpan.Zero);
+        return gate is null ? busy() : await query();
+    }
 }
 
 public sealed record ServiceProbe(ServiceState State, ServiceView? View, bool ServiceExpected, string Detail);
@@ -396,16 +408,18 @@ public static class DeviceId
         if (text.Contains("AMD", StringComparison.OrdinalIgnoreCase) || text.Contains("Radeon", StringComparison.OrdinalIgnoreCase)) return GpuVendor.Amd;
         return text.Contains("Intel", StringComparison.OrdinalIgnoreCase) ? GpuVendor.Intel : GpuVendor.Unknown;
     }
-    // "Integrada" without the LibreHardwareMonitor identifier: by manufacturer and memory. NVIDIA has no integrated part on Windows;
-    // Intel is integrated unless it is an Arc card or has more than 4 GiB of dedicated memory; AMD only when the name says so
-    // ("Radeon Graphics", "Radeon 780M", "Vega N") or the dedicated segment is at most 1 GiB. A heuristic, applied only to name a new GPU.
+    // "Integrada" without the LibreHardwareMonitor identifier. The dedicated memory segment decides when the service reports it: more than 4 GiB is a
+    // discrete card whatever the name says. The name is the reserve for a missing or small figure: NVIDIA has no integrated part on Windows; Intel is
+    // integrated unless the name is a discrete Arc model ("Arc A770", "Arc B580"; "Arc(TM) Graphics" and "Arc(TM) 140V" are the iGPU of Core Ultra);
+    // AMD when the name says so ("Radeon Graphics", "Radeon 780M", "Vega N") or the dedicated segment is at most 1 GiB. A heuristic, applied only to name a new GPU.
     public static bool IsIntegrated(GpuVendor vendor, string? name, double? dedicatedMb)
     {
+        if (dedicatedMb is > 4096) return false;
         string text = name ?? "";
         return vendor switch
         {
             GpuVendor.Nvidia => false,
-            GpuVendor.Intel => !text.Contains("Arc", StringComparison.OrdinalIgnoreCase) && !(dedicatedMb is > 4096),
+            GpuVendor.Intel => !System.Text.RegularExpressions.Regex.IsMatch(text, @"\bArc(\(TM\))?\s+(Pro\s+)?[AB]\d{2,3}\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase),
             GpuVendor.Amd => System.Text.RegularExpressions.Regex.IsMatch(text, @"Radeon(\(TM\))?\s+Graphics|Radeon\s+\d{3,4}M\b|\bVega\s+\d+\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
                 dedicatedMb is > 0 and <= 1024,
             _ => false

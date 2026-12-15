@@ -52,7 +52,7 @@ public sealed record ServiceStatus(
                 complements.AddRange(Directory.EnumerateFiles(paths.ComplementsDirectory, "*.json").Take(32).Select(f => Path.GetFileNameWithoutExtension(f)));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        if (ReadJson(paths.StateFile, out string? problem) is not JsonObject state0) return Absent(problem) with { Remotes = remotes, Complements = complements };
+        if (ReadJson(paths.EffectiveStateFile, out string? problem) is not JsonObject state0) return Absent(problem) with { Remotes = remotes, Complements = complements };
         var next = new Dictionary<string, long>();
         if (state0["proximo"] is JsonObject map) foreach (var (id, value) in map) if (Long(value) is { } t) next[id] = t;
         var errors = (state0["erros"] as JsonArray)?.OfType<JsonObject>().Select(e => new ServiceError(Long(e["ts"]) ?? 0, Str(e["msg"]) ?? "")).TakeLast(20).ToList() ?? [];
@@ -71,6 +71,6 @@ public static class ServiceRequests
     public static string? Ask(ServicePaths paths, string client = "todos")
     {
         if (client != "todos" && !ServiceFiles.Clients.Contains(client, StringComparer.Ordinal)) return "Cliente de IA desconhecido.";
-        return ServiceFiles.Request(paths.StateDirectory, client == "todos" ? null : client) ? null : "Não foi possível criar o pedido em " + paths.RequestsDirectory + ".";
+        return ServiceFiles.Request(paths.EffectiveDirectory(), client == "todos" ? null : client) ? null : "Não foi possível criar o pedido em " + paths.EffectiveRequestsDirectory + ".";
     }
 }

@@ -30,13 +30,13 @@ internal sealed class SettingsWindow : Window
         "<Trigger Property=\"IsMouseOver\" Value=\"True\"><Setter TargetName=\"Bd\" Property=\"Background\" Value=\"#14808080\"/></Trigger>" +
         "<Trigger Property=\"IsSelected\" Value=\"True\"><Setter TargetName=\"Bd\" Property=\"Background\" Value=\"#26808080\"/><Setter TargetName=\"Bar\" Property=\"Visibility\" Value=\"Visible\"/></Trigger>" +
         "</ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>";
-    internal SettingsWindow(Preferences preferences, Func<string?> apply, Func<bool>? widgetConnected = null, Func<string, string?>? officialName = null, Func<string, DateTimeOffset?>? slotLastRead = null, Action? publishFrames = null)
+    internal SettingsWindow(Preferences preferences, ServicePaths servicePaths, Func<string?> apply, Func<bool>? widgetConnected = null, Func<string, string?>? officialName = null, Func<string, DateTimeOffset?>? slotLastRead = null, Action? publishFrames = null)
     {
         this.preferences = preferences; this.apply = apply; this.widgetConnected = widgetConnected ?? (() => false); this.officialName = officialName ?? (_ => null);
         this.slotLastRead = slotLastRead ?? (_ => null);
         this.publishFrames = publishFrames ?? (() => { });
         // servico.json holds the service tuning and the CLI folders and Claude accounts; join them with the profile before any page reads it.
-        service = new(preferences, ServicePaths.Resolve(preferences.SourcePath)); service.Open();
+        service = new(preferences, servicePaths); service.Open();
         SettingsTheme.Apply(this, preferences.SettingsTheme);
         var work = SystemParameters.WorkArea;
         Title = "NexoBar · Personalizar"; Width = Math.Min(1240, work.Width - 40); Height = Math.Min(780, work.Height - 40); MinWidth = Math.Min(980, work.Width - 40); MinHeight = Math.Min(640, work.Height - 40);

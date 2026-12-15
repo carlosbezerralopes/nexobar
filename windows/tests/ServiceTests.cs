@@ -33,6 +33,7 @@ static class ServiceTests
         Hardware(F, check);
         Quotas(F, check);
         Requests(F, check);
+        Folders(F, check);
         Migration(F, check);
         Devices(check);
     }
@@ -69,7 +70,7 @@ static class ServiceTests
         check(ServiceFallback.ShouldCollect(ServiceState.Absent, false), "service: the old collectors run only when no service was ever seen here");
         string repoRoot = Path.GetFullPath(Path.Combine(FixturesFolder(), "..", ".."));
         string bar = File.ReadAllText(Path.Combine(repoRoot, "windows", "app", "BarWindow.cs"));
-        check(bar.Contains("ServiceBinding.MigrateIfNeeded(") && bar.Contains("ServiceFallback.ShouldCollect(serviceState, serviceExpected)) Collect(now)") && bar.Contains("QueryLock.Acquire("), "app: the bar migrates the profile to servico.json at startup, collects only through ServiceFallback and honors the query lock");
+        check(bar.Contains("ServiceBinding.MigrateIfNeeded(") && bar.Contains("ServiceFallback.ShouldCollect(serviceState, serviceExpected)) Collect(now)") && bar.Contains("ServiceFallback.GuardedQuery(") && !bar.Contains("QueryLock.Acquire("), "app: the bar migrates the profile to servico.json at startup, collects only through ServiceFallback and takes the query lock before every fallback query");
         string onlyState = folder("m-state"); Write(onlyState, "estado.json", new JsonObject { ["v"] = 1, ["pid"] = 1, ["produtor"] = "nexobar/0.8.0 (windows)", ["ultimo_tique"] = Ts });
         check(ServiceFiles.Probe(Env(onlyState), Now).State == ServiceState.Waiting, "service: a heartbeat without atual.json yet (starting) is Waiting");
         string foreign = folder("m-foreign"); Write(foreign, "estado.json", new JsonObject { ["v"] = 1, ["pid"] = 1, ["produtor"] = "outro/1", ["ultimo_tique"] = Ts });
@@ -84,7 +85,7 @@ static class ServiceTests
         // Default folders: canonical, then the private one used when publishing is off; TELEMETRIA_DIR replaces both; isolated runs read none.
         var env = NoOverride(@"C:\Users\fixture", @"C:\Users\fixture\AppData\Local");
         check(env.Folders.SequenceEqual([Path.Combine(@"C:\Users\fixture", ".local", "state", "telemetria"), Path.Combine(@"C:\Users\fixture\AppData\Local", "NexoBar", "vivo")]), "service: default folders are the canonical one and the private 'vivo' one");
-        check(Env("D:\\x").Folders.SequenceEqual(["D:\\x"]) && Env("D:\\x", false).Folders.SequenceEqual(["D:\\x"]) && new TelemetryEnvironment(_ => null, "C:\\h", "C:\\l", false).Folders.Count == 0, "service: TELEMETRIA_DIR wins; an isolated run without it reads nothing");
+        check(Env("D:\\x").Folders.SequenceEqual(["D:\\x"]) && Env("D:\\x", false).Folders.SequenceEqual(["D:\\x"]) && new TelemetryEnvironment(_ => null, "C:\\h", "C:\\l", false).Folders.Count == 0, "service: TELEMETRIA_DIR wins; the variable-based environment with no defaults reads nothing (the app uses ServicePaths instead)");
         string home = folder("m-home"), local = folder("m-local");
         Write(Path.Combine(local, "NexoBar", "vivo"), "atual.json", Atual());
         check(ServiceFiles.Probe(NoOverride(home, local), Now) is { State: ServiceState.Active } p && p.View!.Folder == Path.Combine(local, "NexoBar", "vivo"), "service: with publishing off the file mode reads the private folder");
@@ -216,6 +217,69 @@ static class ServiceTests
         using (var free = QueryLock.Acquire(path, "claude", TimeSpan.FromMilliseconds(150)))
             check(free is not null && QueryLock.Acquire(path, "claude", TimeSpan.Zero) is null, "lock: it takes the lock when free and holds it while it queries");
         using (var none = QueryLock.Acquire(null, "claude", TimeSpan.Zero)) check(none is not null, "lock: no service folder means nothing to wait for");
+    }
+
+    // ---- one resolution of the folders (D4, W3) ------------------------------------------------------------------------------------
+    static void Folders(Func<string, string> folder, Action<bool, string> check)
+    {
+        string home = @"D:\fx", local = @"D:\fx\AppData\Local", canonical = Path.Combine(home, ".local", "state", "telemetria"), vivo = Path.Combine(local, "NexoBar", "vivo");
+        var std = ServicePaths.Resolve(Path.Combine(local, "NexoBar", "indicators.json"), _ => null, home, local);
+        check(std.TelemetryFolders.SequenceEqual([canonical, vivo]) && std.EffectiveDirectory(true) == canonical && std.EffectiveDirectory(false) == vivo, "paths: the default profile has the canonical folder and the private 'vivo' one; publishing off selects the private one");
+        string cfg = folder("p-cfg"), tel = folder("p-tel");
+        var env = ServicePaths.Resolve(Path.Combine(local, "NexoBar", "indicators.json"), n => n == "NEXOBAR_CONFIG" ? cfg : n == "TELEMETRIA_DIR" ? tel : null, home, local);
+        check(env.TelemetryFolders.SequenceEqual([tel]) && env.EffectiveDirectory(false) == tel && TelemetryEnvironment.For(env).Folders.SequenceEqual([tel]), "paths: TELEMETRIA_DIR is the only folder, publishing on or off");
+        string data = folder("p-data");
+        var beside = ServicePaths.Resolve(Path.Combine(data, "indicators.json"), _ => null, home, local);
+        check(beside.StateDirectory == Path.Combine(data, "telemetria") && beside.ConfigDirectory == Path.Combine(data, "servico") && beside.PrivateDirectory == Path.Combine(data, "vivo") &&
+            beside.TelemetryFolders.All(f => f.StartsWith(data, StringComparison.OrdinalIgnoreCase)), "paths: --data-directory keeps config, telemetry and the private folder beside the profile, never in the real home");
+        var besideEnv = ServicePaths.Resolve(Path.Combine(data, "indicators.json"), n => n == "TELEMETRIA_DIR" ? tel : null, home, local);
+        check(besideEnv.StateDirectory == tel && besideEnv.PrivateDirectory is null && besideEnv.ConfigDirectory == Path.Combine(data, "servico"), "paths: TELEMETRIA_DIR wins over the isolated profile for the state folder only");
+        // The strip, the Options page and the lock read the same folder: the one servico.json says (publicar).
+        Directory.CreateDirectory(beside.ConfigDirectory);
+        check(beside.EffectiveDirectory() == beside.StateDirectory, "paths: without servico.json the service publishes");
+        File.WriteAllText(beside.ConfigFile, "{\"v\":1,\"publicar\":false}");
+        check(beside.EffectiveDirectory() == beside.PrivateDirectory && beside.EffectiveStateFile == Path.Combine(data, "vivo", "estado.json"), "paths: publishing off in servico.json makes the private folder the effective one");
+        File.WriteAllText(beside.ConfigFile, "{\"v\":1,");
+        check(beside.EffectiveDirectory() == beside.StateDirectory, "paths: a servico.json that does not parse counts as publishing");
+        File.WriteAllText(beside.ConfigFile, "{\"v\":1,\"publicar\":false}");
+        // One writer for pedidos/: the Options page and the strip both end in ServiceFiles.Request on the effective folder.
+        check(ServiceRequests.Ask(beside) is null && File.Exists(Path.Combine(data, "vivo", "pedidos", "ia-todos.pedido")) && !Directory.Exists(Path.Combine(data, "telemetria", "pedidos")), "paths: the Options request goes to the effective folder");
+        Write(beside.PrivateDirectory!, "atual.json", Atual());
+        check(ServiceFiles.Probe(TelemetryEnvironment.For(beside), Now) is { State: ServiceState.Active } pr && pr.View!.Folder == beside.PrivateDirectory, "paths: the strip probes the same private folder");
+        // The fallback takes ia.<client>.lock in the effective folder before every query.
+        string lockFolder = Path.Combine(folder("p-lock"), "novo");
+        int calls = 0;
+        var ran = ServiceFallback.GuardedQuery(lockFolder, "claude", () => { calls++; return Task.FromResult(File.Exists(Path.Combine(lockFolder, "ia.claude.lock")) ? "query" : "no lock"); }, () => "busy").GetAwaiter().GetResult();
+        check(ran == "query" && calls == 1 && Directory.Exists(lockFolder), "fallback: the query runs under the lock, and the folder is created so the lock exists before a first service");
+        using (new FileStream(Path.Combine(lockFolder, "ia.claude.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            var busy = ServiceFallback.GuardedQuery(lockFolder, "claude", () => { calls++; return Task.FromResult("query"); }, () => "busy").GetAwaiter().GetResult();
+            var other = ServiceFallback.GuardedQuery(lockFolder, "codex", () => { calls++; return Task.FromResult("query"); }, () => "busy").GetAwaiter().GetResult();
+            check(busy == "busy" && calls == 2 && other == "query", "fallback: a query the service holds is not doubled; another client is not blocked");
+        }
+        check(ServiceFallback.GuardedQuery(lockFolder, "claude", () => Task.FromResult("query"), () => "busy").GetAwaiter().GetResult() == "query", "fallback: the lock is released after the query");
+        // Source checks: every caller uses the one resolution.
+        string repoRoot = Path.GetFullPath(Path.Combine(FixturesFolder(), "..", ".."));
+        string App(string file) => File.ReadAllText(Path.Combine(repoRoot, "windows", "app", file));
+        string program = App("Program.cs"), barSource = App("BarWindow.cs"), settingsSource = App("SettingsWindow.cs");
+        check(!program.Contains("TelemetryEnvironment.Current(") && !barSource.Contains("TelemetryEnvironment.Current(") && program.Contains("EffectiveDirectory()") && !program.Contains("Directory.Exists), \"claude\""), "app: --diagnose-claude locks the effective folder of its profile");
+        check(!settingsSource.Contains("ServicePaths.Resolve(") && !barSource.Replace("servicePaths = ServicePaths.Resolve(preferencesPath);", "").Contains("ServicePaths.Resolve(") && barSource.Contains("new SettingsWindow(preferences, servicePaths,"), "app: the bar and the Options share one ServicePaths");
+        check(!barSource.Contains(".pedido") && !settingsSource.Contains(".pedido") && !App("Settings\\ServicePage.cs").Contains(".pedido") && barSource.Contains("ServiceFiles.Request(servicePaths.EffectiveDirectory()") && File.ReadAllText(Path.Combine(repoRoot, "windows", "core", "ServiceStatus.cs")).Contains("ServiceFiles.Request(paths.EffectiveDirectory()"), "app: ServiceFiles.Request is the only writer of pedidos/");
+        int migrate = barSource.IndexOf("ServiceBinding.MigrateIfNeeded(", StringComparison.Ordinal), show = barSource.IndexOf("if (preferences.Displays.BarEnabled) Show(); else Tick();", StringComparison.Ordinal);
+        check(migrate > 0 && show > migrate, "app: the profile is handed to servico.json at startup, before the bar first reads anything");
+        // Startup migration is idempotent and never overwrites a servico.json it cannot read.
+        var mig = new ServicePaths(folder("p-mcfg"), folder("p-mtel")); File.WriteAllText(mig.ConfigFile, "{\"v\":1,");
+        var prefs = new Preferences();
+        check(ServiceBinding.MigrateIfNeeded(prefs, mig, home) is { Length: > 0 } && !prefs.ServiceMigrated && File.ReadAllText(mig.ConfigFile) == "{\"v\":1,", "migration: an unreadable servico.json is reported, kept, and the profile stays unmigrated for the next start");
+        File.WriteAllText(mig.ConfigFile, "{\"v\":1,\"maquina_s\":7}");
+        check(ServiceBinding.MigrateIfNeeded(prefs, mig, home) is null && prefs.ServiceMigrated && JsonNode.Parse(File.ReadAllText(mig.ConfigFile))!["maquina_s"]!.ToString() == "7", "migration: it succeeds once the file is fixed and keeps the service's keys");
+        string migrated = File.ReadAllText(mig.ConfigFile);
+        check(ServiceBinding.MigrateIfNeeded(prefs, mig, home) is null && File.ReadAllText(mig.ConfigFile) == migrated, "migration: a second start changes nothing");
+        // Integrated GPU: the dedicated memory decides when reported; the name is the reserve (Arc is not dedicated by its name alone).
+        check(DeviceId.IsIntegrated(GpuVendor.Intel, "Intel(R) Arc(TM) Graphics", 128) && DeviceId.IsIntegrated(GpuVendor.Intel, "Intel(R) Arc(TM) Graphics", null) && DeviceId.IsIntegrated(GpuVendor.Intel, "Intel(R) Arc(TM) 140V GPU (16GB)", null),
+            "integrated: the Core Ultra iGPU named 'Arc' is integrated");
+        check(!DeviceId.IsIntegrated(GpuVendor.Intel, "Intel(R) Arc(TM) A770 Graphics", 16384) && !DeviceId.IsIntegrated(GpuVendor.Intel, "Intel(R) Arc(TM) A770 Graphics", null) && !DeviceId.IsIntegrated(GpuVendor.Intel, "Intel(R) Arc(TM) A310 Graphics", 4096) &&
+            !DeviceId.IsIntegrated(GpuVendor.Intel, "Intel(R) Arc(TM) Graphics", 8192) && !DeviceId.IsIntegrated(GpuVendor.Amd, "AMD Radeon(TM) Graphics", 8192), "integrated: more than 4 GiB of dedicated memory is a discrete card, and an Arc model name is the reserve");
     }
 
     // ---- R4c: the one-time migration of the GPU ids ---------------------------------------------------------------------------------

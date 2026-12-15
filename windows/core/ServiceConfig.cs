@@ -4,15 +4,29 @@ using System.Text.Json.Nodes;
 
 namespace NexoBar.Core;
 
-// Where the telemetry service keeps its files (contract section 3). NEXOBAR_CONFIG and TELEMETRIA_DIR win, as in the Rust service.
-// A profile outside the default data folder (--data-directory, tests) keeps both folders beside its indicators.json, so no real file is touched.
-public sealed record ServicePaths(string ConfigDirectory, string StateDirectory)
+// Where the telemetry service keeps its files (contract section 3): the one resolution for the strip, the Options page, the query lock,
+// the request files and --diagnose-claude. NEXOBAR_CONFIG and TELEMETRIA_DIR win, as in the Rust service.
+// A profile outside the default data folder (--data-directory, tests) keeps the folders beside its indicators.json, so no real file is touched.
+// PrivateDirectory is where the service writes atual/ia/estado when "Publicar telemetria em arquivo" is off; null when TELEMETRIA_DIR or an isolated profile decides.
+public sealed record ServicePaths(string ConfigDirectory, string StateDirectory, string? PrivateDirectory = null)
 {
     public string ConfigFile => Path.Combine(ConfigDirectory, "servico.json");
     public string StateFile => Path.Combine(StateDirectory, "estado.json");
     public string RequestsDirectory => Path.Combine(StateDirectory, "pedidos");
     public string RemotesDirectory => Path.Combine(StateDirectory, "remotos");
     public string ComplementsDirectory => Path.Combine(StateDirectory, "complementos");
+    // Folders the strip probes, canonical first; the private one only where a service may use it.
+    public IReadOnlyList<string> TelemetryFolders => PrivateDirectory is null ? [StateDirectory] : [StateDirectory, PrivateDirectory];
+    public string EffectiveDirectory(bool publish) => publish || PrivateDirectory is null ? StateDirectory : PrivateDirectory;
+    // The folder the service writes now, by the "publicar" key of servico.json (a file that cannot be read counts as publishing, the default).
+    public string EffectiveDirectory() => EffectiveDirectory(PublishNow());
+    public string EffectiveStateFile => Path.Combine(EffectiveDirectory(), "estado.json");
+    public string EffectiveRequestsDirectory => Path.Combine(EffectiveDirectory(), "pedidos");
+    private bool PublishNow()
+    {
+        var (doc, error) = new ServiceConfigFile(ConfigFile).Read();
+        return error is not null || ServiceTuning.FromDocument(doc).Publish;
+    }
 
     public static ServicePaths Resolve(string? preferencesPath, Func<string, string?>? environment = null, string? home = null, string? localAppData = null)
     {
@@ -23,8 +37,9 @@ public sealed record ServicePaths(string ConfigDirectory, string StateDirectory)
         string? beside = null;
         if (preferencesPath is not null && Path.GetDirectoryName(Path.GetFullPath(preferencesPath)) is { } folder &&
             !string.Equals(folder.TrimEnd('\\', '/'), Path.Combine(localAppData, "NexoBar"), StringComparison.OrdinalIgnoreCase)) beside = folder;
+        string? privateFolder = state is not null ? null : beside is null ? Path.Combine(localAppData, "NexoBar", "vivo") : Path.Combine(beside, "vivo");
         return new(configured ?? (beside is null ? Path.Combine(home, ".config", "nexobar") : Path.Combine(beside, "servico")),
-            state ?? (beside is null ? Path.Combine(home, ".local", "state", "telemetria") : Path.Combine(beside, "telemetria")));
+            state ?? (beside is null ? Path.Combine(home, ".local", "state", "telemetria") : Path.Combine(beside, "telemetria")), privateFolder);
     }
 }
 

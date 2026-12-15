@@ -34,8 +34,10 @@ internal static class Program
             var accountState = ClaudeAccountHelper.Verify(diagnosed, claudeId, new ClaudeAuthProbe(), home, ClaudeSources.DesktopIdentity(), CancellationToken.None).GetAwaiter().GetResult();
             using var reader = new AIReader(diagnosed);
             // The service holds ia.claude.lock while it queries; wait for it so this manual check never doubles the query.
-            var environment = TelemetryEnvironment.Current();
-            using var gate = QueryLock.Acquire(environment.Folders.FirstOrDefault(Directory.Exists), "claude", TimeSpan.FromSeconds(60));
+            // The effective folder of the profile in use (--data-directory, NEXOBAR_CONFIG, TELEMETRIA_DIR, "publicar"); created so the lock exists before a first service does.
+            string lockFolder = ServicePaths.Resolve(Path.Combine(directory, "indicators.json")).EffectiveDirectory();
+            try { Directory.CreateDirectory(lockFolder); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            using var gate = QueryLock.Acquire(lockFolder, "claude", TimeSpan.FromSeconds(60));
             if (gate is null)
             {
                 File.WriteAllText(args[output + 1], JsonSerializer.Serialize(new { claudeId, result = "O serviço NexoBar está consultando o Claude; tente de novo", durationSeconds = watch.Elapsed.TotalSeconds }, new JsonSerializerOptions { WriteIndented = true }));
