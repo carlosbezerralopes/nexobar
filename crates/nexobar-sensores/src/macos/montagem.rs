@@ -124,7 +124,10 @@ fn motivo_temperatura(c: &Coleta, grupo: Grupo) -> String {
         EstadoSmc::Lido if grupo == Grupo::Ssd && !c.smc.ssd_mapeado => {
             format!("Sem mapa AppleSMC do SSD para {}.", c.modelo)
         }
-        EstadoSmc::Lido => "Sem leitura válida de temperatura.".to_string(),
+        EstadoSmc::Lido => match &c.smc.erro {
+            Some(e) => format!("Sem leitura válida de temperatura. {e}"),
+            None => "Sem leitura válida de temperatura.".to_string(),
+        },
     }
 }
 
@@ -382,6 +385,7 @@ mod testes {
             ssd: vec![("TH0x".into(), 39.9), ("TH0a".into(), 39.4)],
             ssd_mapeado: true,
             ventoinhas: Some(vec![1354.0]),
+            erro: None,
         };
         c.ticks_cpu = Some(TicksCpu {
             usuario: 100,

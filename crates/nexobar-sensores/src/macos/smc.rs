@@ -210,12 +210,20 @@ pub trait TransporteSmc {
     fn chamar(&mut self, entrada: &Mensagem) -> Result<Mensagem, ErroSmc>;
 }
 
+/// O transporte real só envia leitura (info e bytes da chave); nenhum comando de escrita sai.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn comando_permitido(m: &Mensagem) -> bool {
+    m.comando == COMANDO_LER_INFO || m.comando == COMANDO_LER_BYTES
+}
+
 /// Leitor de chaves sobre um [`TransporteSmc`], com o cache de tamanho e tipo por chave.
 #[derive(Debug)]
 pub struct LeitorSmc<T> {
     transporte: T,
     metadados: HashMap<u32, InfoChave>,
     ultimo_erro: Option<String>,
+    /// Uma chamada falhou desde o último `abrir`: o resto da varredura para (como no Swift).
+    falhou: bool,
 }
 
 impl<T: TransporteSmc> LeitorSmc<T> {
@@ -225,13 +233,18 @@ impl<T: TransporteSmc> LeitorSmc<T> {
             transporte,
             metadados: HashMap::new(),
             ultimo_erro: None,
+            falhou: false,
         }
     }
 
     /// Abre a conexão. Em falha, devolve o texto do `motivo`.
     pub fn abrir(&mut self) -> Result<(), String> {
         match self.transporte.abrir() {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.falhou = false;
+                self.ultimo_erro = None;
+                Ok(())
+            }
             Err(e) => {
                 let texto = texto_do_erro(&e);
                 self.ultimo_erro = Some(texto.clone());
@@ -251,6 +264,9 @@ impl<T: TransporteSmc> LeitorSmc<T> {
     }
 
     fn chamar(&mut self, entrada: &Mensagem) -> Option<Mensagem> {
+        if self.falhou {
+            return None;
+        }
         match self.transporte.chamar(entrada) {
             Ok(saida) => {
                 if saida.resultado != RESULTADO_OK && saida.resultado != RESULTADO_SEM_CHAVE {
@@ -263,6 +279,7 @@ impl<T: TransporteSmc> LeitorSmc<T> {
             }
             Err(e) => {
                 self.ultimo_erro = Some(texto_do_erro(&e));
+                self.falhou = true;
                 // A conexão foi fechada: os metadados podem não valer na próxima.
                 self.metadados.clear();
                 None
@@ -336,6 +353,8 @@ pub struct Varredura {
     pub ssd_mapeado: bool,
     /// Rotação das ventoinhas lidas, em rpm, já filtradas e arredondadas. `None` sem conexão.
     pub ventoinhas: Option<Vec<f64>>,
+    /// Último erro de leitura do driver ou do firmware, se houve.
+    pub erro: Option<String>,
 }
 
 impl Varredura {
@@ -348,6 +367,7 @@ impl Varredura {
             ssd: Vec::new(),
             ssd_mapeado: false,
             ventoinhas: None,
+            erro: None,
         }
     }
 }
@@ -394,6 +414,7 @@ pub fn varrer<T: TransporteSmc>(
     let gpu = ler(&mapa.gpu);
     let ssd_chaves: Vec<String> = ssd_chaves.iter().map(|s| (*s).to_string()).collect();
     let ssd = ler(&ssd_chaves);
+    r.erro = leitor.ultimo_erro().map(str::to_string);
     if expirou() {
         r.estado = EstadoSmc::Excedeu;
         return r;
@@ -613,6 +634,44 @@ mod testes {
         assert_eq!(l.temperatura("TH0x"), Some(39.5));
         // 9 e 5 na primeira leitura; só 5 na segunda.
         assert_eq!(l.transporte.chamadas, vec![9, 5, 5]);
+    }
+
+    #[test]
+    fn so_comando_de_leitura_passa_no_filtro() {
+        for (cmd, ok) in [
+            (COMANDO_LER_INFO, true),
+            (COMANDO_LER_BYTES, true),
+            (6, false),
+            (0, false),
+        ] {
+            let m = Mensagem::pedido(codigo_da_chave("TH0x").unwrap(), cmd, 4);
+            assert_eq!(comando_permitido(&m), ok, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn falha_de_chamada_para_o_resto_da_varredura_ate_reabrir() {
+        struct Quebra {
+            chamadas: u32,
+        }
+        impl TransporteSmc for Quebra {
+            fn abrir(&mut self) -> Result<(), ErroSmc> {
+                Ok(())
+            }
+            fn chamar(&mut self, _: &Mensagem) -> Result<Mensagem, ErroSmc> {
+                self.chamadas += 1;
+                Err(ErroSmc::Chamada("x".into()))
+            }
+        }
+        let mut l = LeitorSmc::novo(Quebra { chamadas: 0 });
+        assert_eq!(l.valor("Tp00"), None);
+        assert_eq!(l.valor("Tp04"), None);
+        assert_eq!(l.transporte.chamadas, 1);
+        assert!(l.ultimo_erro().is_some());
+        l.abrir().unwrap();
+        assert_eq!(l.ultimo_erro(), None);
+        assert_eq!(l.valor("Tp00"), None);
+        assert_eq!(l.transporte.chamadas, 2);
     }
 
     #[test]

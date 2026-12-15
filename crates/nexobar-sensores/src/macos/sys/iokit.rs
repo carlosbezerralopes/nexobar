@@ -10,7 +10,7 @@ use std::ffi::{CString, c_char, c_void};
 
 use super::cf::{self, Dono};
 use crate::macos::registro::{self, Acelerador, Bloco, Dicionario, Valor};
-use crate::macos::smc::{ErroSmc, Mensagem, SELETOR, TransporteSmc};
+use crate::macos::smc::{ErroSmc, Mensagem, SELETOR, TransporteSmc, comando_permitido};
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
@@ -207,6 +207,11 @@ impl TransporteSmc for TransporteReal {
     }
 
     fn chamar(&mut self, entrada: &Mensagem) -> Result<Mensagem, ErroSmc> {
+        if !comando_permitido(entrada) {
+            return Err(ErroSmc::Chamada(
+                "Comando AppleSMC recusado: só leitura.".to_string(),
+            ));
+        }
         self.abrir()?;
         let tamanho = size_of::<Mensagem>();
         let mut saida = Mensagem::default();

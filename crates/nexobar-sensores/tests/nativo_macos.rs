@@ -293,7 +293,10 @@ fn bate_com_o_app_swift() {
     let gpu = l.gpu.valor().expect("gpu");
     perto("cpu", num(&cpu.uso), 35.0);
     perto("gpu", num(&gpu.uso), 40.0);
-    perto("memory", num(&l.ram.valor().expect("ram").usada_gb), 2.0);
+    // O `value` do Swift em `memory` é a porcentagem usada, não os GB.
+    let ram = l.ram.valor().expect("ram");
+    let pct = num(&ram.usada_gb) / num(&ram.total_gb) * 100.0;
+    perto("memory", pct, 2.0);
     if let Nulavel::Valor(t) = &cpu.temp {
         perto("cpuTemperature", t.0, 8.0);
     }

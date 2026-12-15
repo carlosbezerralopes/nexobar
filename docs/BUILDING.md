@@ -131,3 +131,8 @@ A primeira amostra de CPU é desconhecida. Memória é exibida em GB (base 1.073
 Os mapas AppleSMC contemplam gerações documentadas, mas somente Apple M5 Pro teve teste físico nesta entrega. Outros chips e Intel exigem validação. Leia [fontes e restrições dos sensores](HARDWARE-NOTICES.md).
 
 Cotas mostram somente janelas informadas pela fonte. Layout horizontal é padrão; duas linhas e tempo restante detalhado são opções. No Windows 0.6, mostrar tempo até a renovação é uma opção independente dos nomes; duas linhas exigem duas janelas reais e uma semanal Codex aparece sozinha. O WidBar tem três slots de até 12 indicadores, em 1 ou 2 linhas, sem páginas nem rotação, e espaço de 0–12 px entre linhas (padrão 4). Altura/largura dependem da taskbar e do host. Um reset vencido não confirma renovação. O aviso opcional exige uma nova leitura que confirme mudança, conforme a política do provedor. Não há associação entre consumo físico da máquina e consumo de uma tarefa de IA.
+
+## Pendências da fase 6 (empacotamento)
+
+- Avisos de licença dos crates Rust (MIT/Apache-2.0): gerar com `cargo about` no empacotamento (R6w/R6m/R6l) e ligar o arquivo em `THIRD_PARTY_NOTICES.md` e `docs/ATTRIBUTION.md`. Hoje nenhum arquivo de avisos os traz.
+- Prova da R5a no Mac M5 Pro: `NEXOBAR_SWIFT_BIN=... cargo test -p nexobar-sensores --test nativo_macos -- --ignored --nocapture --test-threads=1` e `cargo run -p nexobar-sensores --example gravar-smc` para trocar a fixture derivada por captura.
