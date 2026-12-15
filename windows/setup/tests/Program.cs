@@ -418,6 +418,38 @@ Check(Fails(Good() with { AtualWrittenUtc = null }, "telemetria") && Fails(Good(
     Check(folders.EffectiveDirectory() == tel, "check folders: with both estado.json files the newer ultimo_tique wins");
     File.WriteAllText(servico, "{\"v\":1,\"publicar\":false}");
     Check(folders.EffectiveDirectory() == vivo, "check folders: a readable servico.json wins over the estado.json files");
+    // A servico.json the Rust service refuses whole (ler::<Servico>): it runs on the defaults and keeps its estado.json in the canonical folder,
+    // so "publicar" false in that file must not win. Same list as crates/nexobar-armazem/tests/armazem.rs (SERVICO_RECUSADO, SERVICO_ACEITO).
+    File.Delete(Path.Combine(vivo, "estado.json"));
+    string[] refused =
+    [
+        "{\"v\":1,\"publicar\":false,\"maquina_s\":\"5\"}",
+        "{\"v\":1,\"publicar\":false,\"maquina_s\":5.0}",
+        "{\"v\":1,\"publicar\":false,\"ia_s\":9223372036854775808}",
+        "{\"v\":1,\"publicar\":false,\"provedores\":{\"claude\":\"sim\"}}",
+        "{\"v\":1,\"publicar\":false,\"provedores\":[]}",
+        "{\"v\":1,\"publicar\":false,\"claude\":{\"contas\":[{}]}}",
+        "{\"v\":1,\"publicar\":false,\"claude\":{\"contas\":[{\"id\":\"claude\",\"principal\":1}]}}",
+        "{\"v\":1,\"publicar\":false,\"claude\":{\"ignoradas\":[null]}}",
+        "{\"v\":1,\"publicar\":false,\"claude\":{\"pasta_trabalho\":7}}",
+        "{\"v\":1,\"publicar\":false,\"codex\":{\"pasta_trabalho\":false}}",
+        "{\"v\":1,\"publicar\":false,\"remotos\":[{\"nome\":\"x\"}]}",
+        "{\"v\":1,\"publicar\":false,\"remotos\":[{\"nome\":\"x\",\"sistema\":\"linux\",\"tentativas\":[[\"a\",1]]}]}",
+        "{\"v\":1,\"publicar\":false,\"remotos\":[{\"nome\":\"x\",\"sistema\":\"linux\",\"tentativas\":[],\"acordar\":\"wol\"}]}",
+        "\uFEFF{\"v\":1,\"publicar\":false}",
+    ];
+    string[] accepted =
+    [
+        "{\"v\":1,\"publicar\":false,\"maquina_s\":null,\"provedores\":null,\"desconhecida\":[1,\"x\"]}",
+        "{\"v\":1,\"publicar\":false,\"maquina_s\":-3,\"provedores\":{\"claude\":true,\"novo\":\"x\"}}",
+        "{\"v\":1,\"publicar\":false,\"claude\":{\"pasta_trabalho\":null,\"contas\":[{\"id\":\"claude\",\"pasta\":null}],\"ignoradas\":[]}}",
+        "{\"v\":1,\"publicar\":false,\"remotos\":[{\"nome\":\"x\",\"sistema\":\"linux\",\"tentativas\":[[\"-p\",\"22\"]],\"acordar\":null}]}",
+        "{\n  \"v\": 1,\n  \"publicar\": false\n}\n",
+    ];
+    var wrong = new List<string>();
+    foreach (string text in refused) { File.WriteAllBytes(servico, new UTF8Encoding(false).GetBytes(text)); if (folders.EffectiveDirectory() != tel) wrong.Add("recusado " + text); }
+    foreach (string text in accepted) { File.WriteAllBytes(servico, new UTF8Encoding(false).GetBytes(text)); if (folders.EffectiveDirectory() != vivo) wrong.Add("aceito " + text); }
+    Check(wrong.Count == 0, "check folders: a servico.json the service refuses (a known key of the wrong type, a BOM) follows the estado.json, not its publicar" + (wrong.Count > 0 ? ": " + string.Join(" | ", wrong) : ""));
     Check(SetupCheck.Evaluate(Good() with { Folder = vivo }).Where(i => i.Name is "serviço" or "telemetria").All(i => i.Detail.EndsWith("(pasta " + vivo + ")")) && SetupCheck.Evaluate(Good()).All(i => !i.Detail.Contains("(pasta ")), "check: the detail says which folder was read");
 }
 

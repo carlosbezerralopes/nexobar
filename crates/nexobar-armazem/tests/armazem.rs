@@ -880,6 +880,60 @@ mod pasta_ativa {
         assert_eq!(pastas.saida_conforme_servico(), pastas.telemetria);
     }
 
+    /// Casos do `servico.json` que o serviço recusa inteiro (`ler::<Servico>`): ele fica nos
+    /// padrões (`publicar` true) e grava o marcador na canônica. O leitor não pode seguir o
+    /// `publicar` falso do arquivo. Mesma lista em `windows/setup/tests/Program.cs`.
+    const SERVICO_RECUSADO: &[&str] = &[
+        r#"{"v":1,"publicar":false,"maquina_s":"5"}"#,
+        r#"{"v":1,"publicar":false,"maquina_s":5.0}"#,
+        r#"{"v":1,"publicar":false,"ia_s":9223372036854775808}"#,
+        r#"{"v":1,"publicar":false,"provedores":{"claude":"sim"}}"#,
+        r#"{"v":1,"publicar":false,"provedores":[]}"#,
+        r#"{"v":1,"publicar":false,"claude":{"contas":[{}]}}"#,
+        r#"{"v":1,"publicar":false,"claude":{"contas":[{"id":"claude","principal":1}]}}"#,
+        r#"{"v":1,"publicar":false,"claude":{"ignoradas":[null]}}"#,
+        r#"{"v":1,"publicar":false,"claude":{"pasta_trabalho":7}}"#,
+        r#"{"v":1,"publicar":false,"codex":{"pasta_trabalho":false}}"#,
+        r#"{"v":1,"publicar":false,"remotos":[{"nome":"x"}]}"#,
+        r#"{"v":1,"publicar":false,"remotos":[{"nome":"x","sistema":"linux","tentativas":[["a",1]]}]}"#,
+        r#"{"v":1,"publicar":false,"remotos":[{"nome":"x","sistema":"linux","tentativas":[],"acordar":"wol"}]}"#,
+        "\u{feff}{\"v\":1,\"publicar\":false}",
+    ];
+
+    /// Casos que o serviço aceita: o leitor segue o `publicar` falso do arquivo.
+    const SERVICO_ACEITO: &[&str] = &[
+        r#"{"v":1,"publicar":false,"maquina_s":null,"provedores":null,"desconhecida":[1,"x"]}"#,
+        r#"{"v":1,"publicar":false,"maquina_s":-3,"provedores":{"claude":true,"novo":"x"}}"#,
+        r#"{"v":1,"publicar":false,"claude":{"pasta_trabalho":null,"contas":[{"id":"claude","pasta":null}],"ignoradas":[]}}"#,
+        r#"{"v":1,"publicar":false,"remotos":[{"nome":"x","sistema":"linux","tentativas":[["-p","22"]],"acordar":null}]}"#,
+        "{\n  \"v\": 1,\n  \"publicar\": false\n}\n",
+    ];
+
+    #[test]
+    fn servico_json_que_o_servico_recusa_segue_o_estado_e_nao_o_publicar() {
+        let p = Pasta::nova();
+        let pastas = pastas(&p);
+        // O serviço recusou o arquivo e roda nos padrões: marcador na canônica.
+        estado(
+            &pastas.telemetria,
+            100,
+            Some(true),
+            "nexobar/0.8.0 (windows)",
+        );
+        for recusado in SERVICO_RECUSADO {
+            servico(&pastas, recusado);
+            assert_eq!(
+                pastas.saida_conforme_servico(),
+                pastas.telemetria,
+                "{recusado}"
+            );
+        }
+        for aceito in SERVICO_ACEITO {
+            servico(&pastas, aceito);
+            assert_eq!(pastas.saida_conforme_servico(), pastas.vivo, "{aceito}");
+        }
+    }
+
     #[test]
     fn com_os_dois_estados_vence_o_tique_mais_novo_e_o_empate_vai_a_privada() {
         let p = Pasta::nova();

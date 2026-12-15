@@ -64,17 +64,20 @@ public static class ActiveFolder
         null => FromState(canonical, privateFolder) ?? canonical
     };
 
-    // "publicar" of servico.json (true when the key is missing or null). Null: the file cannot be read (missing, over 1 MiB, not JSON, not an object, v other than 1, or "publicar" that is not a boolean).
+    // "publicar" of servico.json (true when the key is missing or null), read as the Rust service reads it (ler::<Servico>). Null: the file cannot
+    // be read (missing, over 1 MiB, with a BOM, not JSON, not an object, v other than 1, or any known key with a value of the wrong type); the
+    // service then runs on its defaults or keeps its previous setting, so its estado.json decides.
     public static bool? ReadPublish(string configFile)
     {
-        if (Read(configFile, MaximumConfigBytes) is not { } bytes) return null;
+        if (Read(configFile, MaximumConfigBytes) is not { } bytes || bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) return null;
         try
         {
-            if (JsonNode.Parse(bytes) is not JsonObject doc || doc["v"] is not JsonValue v || !v.TryGetValue<long>(out long version) || version != 1) return null;
-            if (doc["publicar"] is null) return true;
-            return doc["publicar"] is JsonValue p && p.TryGetValue<bool>(out bool publish) ? publish : null;
+            using var doc = JsonDocument.Parse(bytes);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("v", out var v) || !v.TryGetInt64Strict(out long version) || version != 1 || !ServiceShape.Fits(root)) return null;
+            return root.TryGetProperty("publicar", out var p) && p.ValueKind == JsonValueKind.False ? false : true;
         }
-        catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException) { return null; }
+        catch (Exception e) when (e is JsonException or ArgumentException) { return null; }
     }
 
     // The folder whose estado.json is valid (v 1, a producer, and a "publicar" that fits the folder: the canonical one also accepts a missing key from older producers,
@@ -117,6 +120,36 @@ public static class ActiveFolder
             return total > maximum ? null : buffer[..total];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+}
+
+// The types of servico.json as the Rust struct Servico declares them (nexobar-contrato, servico.rs). The service refuses the whole file when one
+// known key has the wrong type, so a reader must refuse it too. Unknown keys pass (serde flatten); a repeated key counts by its last value, as in serde_json.
+internal static class ServiceShape
+{
+    public static bool Fits(JsonElement root) =>
+        Opt(root, "publicar", Bool) && Opt(root, "maquina_s", Int) && Opt(root, "historico_s", Int) && Opt(root, "ia_s", Int) && Opt(root, "retencao_dias", Int) &&
+        Opt(root, "provedores", p => Obj(p) && Opt(p, "claude", Bool) && Opt(p, "codex", Bool) && Opt(p, "kiro", Bool) && Opt(p, "antigravity", Bool) && Opt(p, "copilot", Bool)) &&
+        Opt(root, "claude", c => Obj(c) && Opt(c, "pasta_trabalho", Str) && Opt(c, "detectar_contas", Bool) && Opt(c, "ignoradas", i => All(i, Str)) &&
+            Opt(c, "contas", contas => All(contas, a => Obj(a) && Need(a, "id", Str) && Opt(a, "pasta", Str) && Opt(a, "rotulo", Str) && Opt(a, "principal", Bool)))) &&
+        Opt(root, "codex", c => Obj(c) && Opt(c, "pasta_trabalho", Str)) &&
+        Opt(root, "remotos", remotos => All(remotos, r => Obj(r) && Need(r, "nome", Str) && Opt(r, "rotulo", Str) && Need(r, "sistema", Str) && Opt(r, "ia", Bool) &&
+            Need(r, "tentativas", t => All(t, a => All(a, Str))) && Opt(r, "acordar", a => All(a, Str))));
+
+    private static bool Obj(JsonElement e) => e.ValueKind == JsonValueKind.Object;
+    private static bool Bool(JsonElement e) => e.ValueKind is JsonValueKind.True or JsonValueKind.False;
+    private static bool Int(JsonElement e) => e.TryGetInt64Strict(out _);
+    private static bool Str(JsonElement e) => e.ValueKind == JsonValueKind.String;
+    private static bool All(JsonElement e, Func<JsonElement, bool> each) => e.ValueKind == JsonValueKind.Array && e.EnumerateArray().All(each);
+    // Option<T> and Nulavel<T>: missing or null is fine. A required field (String, Vec) refuses missing and null.
+    private static bool Opt(JsonElement o, string key, Func<JsonElement, bool> fits) => !o.TryGetProperty(key, out var e) || e.ValueKind == JsonValueKind.Null || fits(e);
+    private static bool Need(JsonElement o, string key, Func<JsonElement, bool> fits) => o.TryGetProperty(key, out var e) && fits(e);
+
+    // An i64 written as an integer: 5.0, 1e2 and values beyond i64 do not fit, as in serde_json.
+    public static bool TryGetInt64Strict(this JsonElement e, out long value)
+    {
+        value = 0;
+        return e.ValueKind == JsonValueKind.Number && e.GetRawText().AsSpan().IndexOfAny('.', 'e', 'E') < 0 && e.TryGetInt64(out value);
     }
 }
 

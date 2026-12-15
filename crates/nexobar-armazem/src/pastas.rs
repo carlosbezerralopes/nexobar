@@ -3,6 +3,8 @@
 //! A consulta ao ambiente entra como parâmetro: o código não lê nem altera variável do
 //! processo, e os testes injetam os valores.
 
+use nexobar_contrato::Servico;
+use nexobar_contrato::leitura::{TAM_SERVICO, ler};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -220,29 +222,17 @@ pub fn irma_privada(telemetria: &Path) -> PathBuf {
     }
 }
 
-/// Maior `servico.json` que o serviço aceita (1 MiB).
-const LIMITE_SERVICO: usize = 1024 * 1024;
 /// Maior `estado.json` que o leitor aceita.
 const LIMITE_ESTADO: usize = 256 * 1024;
 
-/// `publicar` do `servico.json`. `None`: o arquivo não é legível (ausente, grande demais, fora do
-/// JSON, sem ser objeto, `v` diferente de 1 ou `publicar` que não é booleano). Sem a chave, vale
-/// o padrão (`true`).
+/// `publicar` do `servico.json`, lido como o serviço lê (`ler::<Servico>`). `None`: o arquivo não é
+/// legível (ausente, acima de 1 MiB, com BOM, fora do JSON, sem ser objeto, `v` diferente de 1 ou
+/// qualquer chave conhecida com valor de tipo errado); com ele, o serviço fica nos padrões ou na
+/// configuração anterior. Sem a chave, vale o padrão (`true`).
 fn ler_publicar(servico: &Path) -> Option<bool> {
-    let bytes = crate::atomico::ler_limitado(servico, LIMITE_SERVICO).ok()?;
-    if bytes.len() > LIMITE_SERVICO {
-        return None;
-    }
-    let doc: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let objeto = doc.as_object()?;
-    if objeto.get("v").and_then(serde_json::Value::as_i64) != Some(1) {
-        return None;
-    }
-    match objeto.get("publicar") {
-        None | Some(serde_json::Value::Null) => Some(true),
-        Some(serde_json::Value::Bool(b)) => Some(*b),
-        Some(_) => None,
-    }
+    let bytes = crate::atomico::ler_limitado(servico, TAM_SERVICO).ok()?;
+    let servico = ler::<Servico>(&bytes, false, Some(TAM_SERVICO)).ok()?;
+    Some(servico.publicar.unwrap_or(true))
 }
 
 /// `ultimo_tique` do `estado.json` de `pasta`, se ele vale como marcador da pasta ativa: JSON
