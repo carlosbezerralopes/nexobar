@@ -200,17 +200,17 @@ fn duplicadas_so_une_fontes_com_identidade() {
 
 #[test]
 fn sanear_tira_repetida_principal_e_excesso() {
-    let principal = Path::new("D:\\users\\x\\.claude");
+    let principal = Path::new("D:\\dados\\.claude");
     let conta = |r: &str, p: &str| ContaRegistrada {
         rotulo: r.into(),
         pasta: PathBuf::from(p),
     };
     let entrada = vec![
-        conta("A", "D:\\users\\x\\.claude-a"),
-        conta("Repetida", "d:/users/x/.claude-a/"),
-        conta("Principal", "D:\\users\\x\\.claude\\"),
+        conta("A", "D:\\dados\\.claude-a"),
+        conta("Repetida", "d:/dados/.claude-a/"),
+        conta("Principal", "D:\\dados\\.claude\\"),
         conta("relativa", ".claude-r"),
-        conta("  ", "D:\\users\\x\\.claude-b"),
+        conta("  ", "D:\\dados\\.claude-b"),
     ];
     let s = sanear(&entrada, principal);
     assert_eq!(s.len(), 2);
@@ -266,4 +266,18 @@ fn protocolo_envia_uma_vez_e_espera_o_quadro_estavel() {
     q.observar("Refreshing…", s(1)).unwrap();
     assert!(!q.pronto(s(5)), "ainda carregando");
     assert!(interpretar("Refreshing…", 0).is_err());
+}
+
+#[test]
+fn plano_vale_mesmo_sem_identidade() {
+    let so_plano = br#"{"oauthAccount":{"emailAddress":"  ","organizationType":"claude_team"}}"#;
+    assert!(identidade_do_json(so_plano).is_none());
+    assert_eq!(plano_do_json(so_plano).as_deref(), Some("Team"));
+    assert_eq!(
+        plano_do_json(
+            br#"{"oauthAccount":{"displayName":"Fulano","organizationType":"claude_novo"}}"#
+        ),
+        None
+    );
+    assert_eq!(plano_do_json(br#"{"outro":1}"#), None);
 }

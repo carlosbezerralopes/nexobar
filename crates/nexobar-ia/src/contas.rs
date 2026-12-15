@@ -51,18 +51,33 @@ pub fn identidade_do_json(bytes: &[u8]) -> Option<Identidade> {
     if uuid.is_none() && email.is_none() {
         return None;
     }
-    let plano = match texto_curto(conta, "organizationType").as_deref() {
-        Some("claude_max") => Some("Max"),
-        Some("claude_pro") => Some("Pro"),
-        Some("claude_team") => Some("Team"),
-        Some("claude_enterprise") => Some("Enterprise"),
-        _ => None,
-    };
+    let plano = plano_da_organizacao(texto_curto(conta, "organizationType").as_deref());
     Some(Identidade {
         chave: chave_conta(uuid.as_deref(), org.as_deref(), email.as_deref()),
         mascara: email.as_deref().and_then(mascarar_email),
-        plano: plano.map(str::to_string),
+        plano,
     })
+}
+
+/// Plano pelo `organizationType`, mesmo quando o arquivo não traz identidade de conta.
+pub fn plano_do_json(bytes: &[u8]) -> Option<String> {
+    if bytes.len() as u64 > MAXIMO_CONFIG_BYTES {
+        return None;
+    }
+    let raiz: Value = serde_json::from_slice(bytes).ok()?;
+    let conta = raiz.get("oauthAccount").filter(|c| c.is_object())?;
+    plano_da_organizacao(texto_curto(conta, "organizationType").as_deref())
+}
+
+fn plano_da_organizacao(tipo: Option<&str>) -> Option<String> {
+    match tipo? {
+        "claude_max" => Some("Max"),
+        "claude_pro" => Some("Pro"),
+        "claude_team" => Some("Team"),
+        "claude_enterprise" => Some("Enterprise"),
+        _ => None,
+    }
+    .map(str::to_string)
 }
 
 /// Arquivo de configuração do Claude: `<pasta>/.claude.json`, ou `~/.claude.json` na pasta padrão.

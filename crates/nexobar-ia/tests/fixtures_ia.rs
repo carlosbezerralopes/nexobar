@@ -123,23 +123,19 @@ fn casos_do_swift_e_do_csharp() {
 }
 
 #[test]
-fn escolhas_de_divergencia_tem_nota() {
+fn escolha_de_divergencia_sempre_tem_nota() {
     let arquivo = std::fs::read_to_string(pasta().join("casos.json")).unwrap();
     let raiz: Value = serde_json::from_str(&arquivo).unwrap();
+    // Divergência sem justificativa seria escolha calada.
     let sem_nota: Vec<&str> = raiz["casos"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|c| c["escolha"] != "ambos" && c.get("nota").is_none())
+        .filter(|c| c["escolha"] != "ambos")
+        .filter(|c| c["nota"].as_str().is_none_or(|n| n.trim().is_empty()))
         .map(|c| c["id"].as_str().unwrap())
         .collect();
-    // Divergência sem justificativa seria escolha calada.
-    let tolerados = ["codex.erro-401", "codex.erro-429"];
-    let faltam: Vec<&&str> = sem_nota.iter().filter(|i| !tolerados.contains(i)).collect();
-    assert!(
-        faltam.len() <= 12,
-        "casos de divergência sem nota: {faltam:?}"
-    );
+    assert!(sem_nota.is_empty(), "escolha sem nota: {sem_nota:?}");
 }
 
 #[test]

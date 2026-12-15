@@ -8,6 +8,7 @@
 //! - [`tela`]: emulador da tela do terminal, só o quadro atual.
 //! - [`claude_uso`]: `/usage` do Claude, plano, telas bloqueadas e protocolo da consulta.
 //! - [`codex`], [`kiro`], [`antigravity`], [`copilot`]: respostas dos outros clientes.
+//! - [`janelas`]: [`Leitura`] em janelas do `ia.json`, com os ids canônicos do contrato.
 //! - [`contas`]: identidade e descoberta de contas do Claude, só pelo `.claude.json`.
 //!
 //! Onde o Swift (Mac) e o C# (Windows) divergem, a escolha vem de `fixtures/ia/casos.json`.
@@ -21,6 +22,7 @@ pub mod codex;
 pub mod contas;
 pub mod copilot;
 pub mod erro;
+pub mod janelas;
 pub mod kiro;
 pub mod modelo;
 pub mod tela;
