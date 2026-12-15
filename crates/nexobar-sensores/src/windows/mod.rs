@@ -1,0 +1,202 @@
+//! Sensores do Windows sem elevação. Todo o `unsafe` do crate fica nesta pasta.
+
+mod d3dkmt;
+mod disco;
+mod nvml;
+mod pdh;
+mod sistema;
+
+use crate::cpu_ram::{MOTIVO_SEM_TEMPERATURA_CPU, TemposCpu, gb, uma_casa, uso_cpu};
+use crate::disco::{Contadores, DiscoLido, Tipo, atividade};
+use crate::gpu::{DadosGpu, filtrar_e_ordenar, uso_por_luid};
+use nexobar_contrato::atual::{Cpu, Ram};
+use nexobar_contrato::nulavel::Nulavel;
+use nexobar_motor::{Leitura, Sensores};
+use std::collections::HashMap;
+
+type FonteTemperatura = Box<dyn FnMut() -> Option<f64> + Send>;
+
+/// Sensores do Windows: CPU, RAM, discos e GPUs sem privilégio de administrador.
+///
+/// O estado entre chamadas (CPU, disco e PDH medem por diferença) fica aqui: a primeira
+/// leitura deixa `uso` e `ativo` ausentes quando ainda não há diferença.
+pub struct SensoresWindows {
+    cpu_anterior: Option<TemposCpu>,
+    nome_cpu: Option<String>,
+    temperatura_cpu: Option<FonteTemperatura>,
+    pdh: Option<pdh::Pdh>,
+    nvml: Option<nvml::Nvml>,
+    contadores: HashMap<u32, Contadores>,
+    tipos: HashMap<u32, Option<Tipo>>,
+}
+
+impl std::fmt::Debug for SensoresWindows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SensoresWindows")
+            .field("pdh", &self.pdh.is_some())
+            .field("nvml", &self.nvml.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for SensoresWindows {
+    fn default() -> Self {
+        Self::novo()
+    }
+}
+
+impl SensoresWindows {
+    /// Abre as fontes e toma a primeira amostra de CPU, PDH e discos. NVML e PDH são
+    /// opcionais: sem eles, os campos que dependem deles ficam ausentes.
+    pub fn novo() -> Self {
+        Self {
+            cpu_anterior: sistema::tempos_cpu(),
+            nome_cpu: sistema::nome_cpu(),
+            temperatura_cpu: None,
+            pdh: pdh::Pdh::abrir(),
+            nvml: nvml::Nvml::abrir(),
+            contadores: HashMap::new(),
+            tipos: HashMap::new(),
+        }
+    }
+
+    /// Liga a temperatura da CPU (o helper elevado, pelo pipe `NexoBar.Sensors.v1`, é a
+    /// unidade R4b). Sem ela, `cpu.temp` é `null` com `motivo`.
+    pub fn com_temperatura_cpu(
+        mut self,
+        fonte: impl FnMut() -> Option<f64> + Send + 'static,
+    ) -> Self {
+        self.temperatura_cpu = Some(Box::new(fonte));
+        self
+    }
+
+    /// Descarta a NVML: toda GPU, inclusive a NVIDIA, passa a usar PDH (uso e VRAM em uso) e
+    /// D3DKMT (total e temperatura). Serve para conferir o caminho sem NVML.
+    pub fn sem_nvml(mut self) -> Self {
+        self.nvml = None;
+        self
+    }
+
+    fn cpu(&mut self) -> Nulavel<Cpu> {
+        let agora = sistema::tempos_cpu();
+        let uso = self
+            .cpu_anterior
+            .zip(agora)
+            .and_then(|(a, d)| uso_cpu(&a, &d));
+        if agora.is_some() {
+            self.cpu_anterior = agora;
+        }
+        let temp = self.temperatura_cpu.as_mut().and_then(|f| f());
+        let mut c = Cpu {
+            load1: Nulavel::Nulo,
+            ..Cpu::default()
+        };
+        if let Some(n) = &self.nome_cpu {
+            c.nome = Nulavel::Valor(n.clone());
+        }
+        if let Some(u) = uso {
+            c.uso = uma_casa(u);
+        }
+        match temp {
+            Some(t) => c.temp = uma_casa(t),
+            None => {
+                c.temp = Nulavel::Nulo;
+                c.motivo = Nulavel::Valor(MOTIVO_SEM_TEMPERATURA_CPU.to_string());
+            }
+        }
+        Nulavel::Valor(c)
+    }
+
+    fn ram() -> Nulavel<Ram> {
+        let Some((total, livre)) = sistema::memoria() else {
+            return Nulavel::Valor(Ram {
+                motivo: Nulavel::Valor("GlobalMemoryStatusEx falhou".to_string()),
+                ..Ram::default()
+            });
+        };
+        let mut r = Ram {
+            usada_gb: gb(total.saturating_sub(livre)),
+            total_gb: gb(total),
+            swap_gb: Nulavel::Nulo,
+            ..Ram::default()
+        };
+        if let Some(i) = sistema::memoria_instalada() {
+            r.instalada_gb = gb(i);
+        }
+        Nulavel::Valor(r)
+    }
+
+    fn discos(&mut self) -> Vec<DiscoLido> {
+        let grupos = crate::disco::agrupar(disco::volumes());
+        self.contadores
+            .retain(|n, _| grupos.iter().any(|(g, _)| g == n));
+        let mut r = Vec::with_capacity(grupos.len());
+        for (numero, volumes) in grupos {
+            let sonda = disco::Sonda::abrir(numero);
+            let tipo = *self
+                .tipos
+                .entry(numero)
+                .or_insert_with(|| sonda.as_ref().and_then(|s| s.tipo()));
+            let agora = sonda.as_ref().and_then(|s| s.contadores());
+            let ativ = agora
+                .zip(self.contadores.get(&numero))
+                .and_then(|(d, a)| atividade(a, &d));
+            match agora {
+                Some(c) => {
+                    self.contadores.insert(numero, c);
+                }
+                None => {
+                    self.contadores.remove(&numero);
+                }
+            }
+            r.push(DiscoLido {
+                numero,
+                volumes,
+                tipo,
+                atividade: ativ,
+                temp: sonda.as_ref().and_then(|s| s.temperatura()),
+            });
+        }
+        r
+    }
+
+    fn gpus(&mut self) -> DadosGpu {
+        let adaptadores = filtrar_e_ordenar(d3dkmt::enumerar());
+        let validos: Vec<u64> = adaptadores.iter().map(|a| a.luid).collect();
+        let amostra = self.pdh.as_mut().map(pdh::Pdh::coletar);
+        let (uso_pdh, dedicada_pdh) = match amostra {
+            Some(a) => (
+                a.engines
+                    .map(|e| uso_por_luid(&e, &validos))
+                    .unwrap_or_default(),
+                a.dedicada,
+            ),
+            None => Default::default(),
+        };
+        DadosGpu {
+            adaptadores,
+            nvml: self.nvml.as_ref().map(nvml::Nvml::ler).unwrap_or_default(),
+            uso_pdh,
+            dedicada_pdh,
+        }
+    }
+}
+
+impl Sensores for SensoresWindows {
+    fn ler(&mut self) -> Leitura {
+        let discos = self.discos();
+        let (ssd, discos) = crate::disco::montar(&discos);
+        let dados = self.gpus();
+        let (gpu, gpus) = crate::gpu::montar(&dados);
+        Leitura {
+            cpu: self.cpu(),
+            ram: Self::ram(),
+            ssd,
+            gpu,
+            gpus,
+            discos,
+            uptime_s: Nulavel::Valor(sistema::uptime_s()),
+            ..Leitura::default()
+        }
+    }
+}
