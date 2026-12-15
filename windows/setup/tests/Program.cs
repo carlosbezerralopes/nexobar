@@ -204,6 +204,21 @@ Check(errResult.AppInstalled && !errResult.Complete && File.Exists(pErrEnv.State
 Check(InstallTransaction.RemoveProtocolIfOwned(pNewEnv) && pNewFake.Protocol is null, "protocol: remove deletes the NexoBar key");
 Check(!InstallTransaction.RemoveProtocolIfOwned(pForeignEnv) && pForeignFake.Protocol is not null, "protocol: remove preserves a foreign key");
 Check(!InstallTransaction.RemoveProtocolIfOwned(pNewEnv), "protocol: remove with no key does nothing");
+Check(HostChecks.IsNexoBarApp("NexoBar.dll", "NexoBar"), "process: the .NET app matches");
+Check(!HostChecks.IsNexoBarApp(null, null) && !HostChecks.IsNexoBarApp("", ""), "process: nexobar.exe without version resource does not match");
+Check(!HostChecks.IsNexoBarApp("nexobar.exe", "NexoBar") && !HostChecks.IsNexoBarApp("NexoBar.dll", "Outro"), "process: other version resources do not match");
+const string sensorBinary = @"C:\Program Files\NexoBar\Sensores\NexoBar.Sensors.exe";
+(string, string)[] sensorFiles = [("NexoBar.Sensors.exe", "AA"), ("PawnIO_setup.exe", "BB")];
+Func<string, string?> sameHash = path => path == "NexoBar.Sensors.exe" ? "aa" : "bb";
+Check(HostChecks.SensorsCurrent(sensorBinary, sensorBinary, true, true, sensorFiles, sameHash), "sensors: same service, files and driver skip UAC");
+Check(HostChecks.SensorsCurrent("\"" + sensorBinary + "\"", sensorBinary, true, true, sensorFiles, sameHash), "sensors: quoted image path matches");
+Check(!HostChecks.SensorsCurrent(null, sensorBinary, true, true, sensorFiles, sameHash), "sensors: missing service needs UAC");
+Check(!HostChecks.SensorsCurrent(@"C:\Outro\NexoBar.Sensors.exe", sensorBinary, true, true, sensorFiles, sameHash), "sensors: other binary needs UAC");
+Check(!HostChecks.SensorsCurrent(sensorBinary, sensorBinary, false, true, sensorFiles, sameHash), "sensors: stopped service needs UAC");
+Check(!HostChecks.SensorsCurrent(sensorBinary, sensorBinary, true, false, sensorFiles, sameHash), "sensors: missing driver needs UAC");
+Check(!HostChecks.SensorsCurrent(sensorBinary, sensorBinary, true, true, sensorFiles, path => path == "PawnIO_setup.exe" ? null : "aa"), "sensors: missing file needs UAC");
+Check(!HostChecks.SensorsCurrent(sensorBinary, sensorBinary, true, true, sensorFiles, _ => "aa"), "sensors: changed file needs UAC");
+Check(!HostChecks.SensorsCurrent(sensorBinary, sensorBinary, true, true, [], sameHash), "sensors: payload without sensor files needs UAC");
 Console.WriteLine($"PASS {checks} checks. File transactions isolated; Store/MSIX/certificate services SIMULATED, no real deployment/trust/shortcuts.");
 
 sealed class FakeServices : IInstallServices

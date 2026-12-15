@@ -46,6 +46,50 @@ public static class SensorInstaller
         }
         catch (Exception) { return Failed; }
     }
+    // Reads only what a standard user can read; any failure means "not current" and the elevated helper runs as before.
+    public static bool Current(SetupPayload payload)
+    {
+        try
+        {
+            string target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "NexoBar", "Sensores");
+            using var services = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services");
+            using var service = services?.OpenSubKey(ServiceName);
+            using var driver = services?.OpenSubKey("PawnIO");
+            var expected = payload.Manifest.Files.Where(f => f.Path.StartsWith("sensors/", StringComparison.Ordinal))
+                .Select(f => (f.Path["sensors/".Length..], f.Sha256)).ToArray();
+            return HostChecks.SensorsCurrent(service?.GetValue("ImagePath") as string, Path.Combine(target, "NexoBar.Sensors.exe"),
+                Running(ServiceName), driver is not null, expected, relative =>
+                {
+                    string file = SafePaths.Under(target, relative);
+                    return File.Exists(file) ? InstallManifest.HashFile(file) : null;
+                });
+        }
+        catch (Exception) { return false; }
+    }
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", EntryPoint = "OpenSCManagerW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    static extern nint OpenSCManager(string? machine, string? database, uint access);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", EntryPoint = "OpenServiceW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    static extern nint OpenService(nint manager, string name, uint access);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool QueryServiceStatus(nint service, out ServiceStatus status);
+    [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+    static extern bool CloseServiceHandle(nint handle);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct ServiceStatus { public uint Type, CurrentState, ControlsAccepted, Win32ExitCode, ServiceExitCode, CheckPoint, WaitHint; }
+    // SC_MANAGER_CONNECT and SERVICE_QUERY_STATUS are granted to interactive users; SERVICE_RUNNING is 4.
+    static bool Running(string name)
+    {
+        nint manager = OpenSCManager(null, null, 0x0001);
+        if (manager == 0) return false;
+        try
+        {
+            nint service = OpenService(manager, name, 0x0004);
+            if (service == 0) return false;
+            try { return QueryServiceStatus(service, out var status) && status.CurrentState == 4; }
+            finally { CloseServiceHandle(service); }
+        }
+        finally { CloseServiceHandle(manager); }
+    }
     static void WaitStopped()
     {
         for (int i = 0; i < 40 && Process.GetProcessesByName("NexoBar.Sensors").Length > 0; i++) Thread.Sleep(250);

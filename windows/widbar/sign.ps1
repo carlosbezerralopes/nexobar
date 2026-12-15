@@ -41,7 +41,8 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'A assinatura MSIX exige Windows.' }
 if ($Package) {
     $Package = (Resolve-Path -LiteralPath $Package).Path
-    if ((Get-Item -LiteralPath $Package).Extension -ne '.msix') { throw 'Informe um arquivo .msix.' }
+    # The setup EXE (windows/setup) is signed by the same script and certificate as the companion MSIX.
+    if ((Get-Item -LiteralPath $Package).Extension -notin '.msix', '.exe') { throw 'Informe um arquivo .msix ou .exe.' }
 }
 
 function Find-NexoBarSignTool {
