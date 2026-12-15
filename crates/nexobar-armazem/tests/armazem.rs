@@ -790,3 +790,130 @@ fn criar_pastas_de_estado_e_idempotente() {
         assert_eq!(modo, 0o700);
     }
 }
+
+// ---- pasta ativa (saida_conforme_servico) ----
+
+/// Espelhado em `windows/tests/ServiceTests.cs` (`Folders`): mesma regra, mesmos casos.
+mod pasta_ativa {
+    use super::*;
+
+    fn pastas(p: &Pasta) -> Pastas {
+        let pastas = Pastas {
+            telemetria: p.0.join("tel"),
+            vivo: p.0.join("tel-vivo"),
+            config: p.0.join("cfg"),
+        };
+        fs::create_dir_all(&pastas.telemetria).unwrap();
+        fs::create_dir_all(&pastas.vivo).unwrap();
+        fs::create_dir_all(&pastas.config).unwrap();
+        pastas
+    }
+
+    fn servico(pastas: &Pastas, texto: &str) {
+        fs::write(pastas.servico_json(), texto).unwrap();
+    }
+
+    fn estado(pasta: &Path, tique: i64, publicar: Option<bool>, produtor: &str) {
+        let publicar = publicar.map_or(String::new(), |b| format!(",\"publicar\":{b}"));
+        fs::write(
+            pasta.join("estado.json"),
+            format!(
+                "{{\"v\":1,\"pid\":7,\"produtor\":\"{produtor}\",\"ultimo_tique\":{tique}{publicar}}}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn servico_json_legivel_vence_o_estado() {
+        let p = Pasta::nova();
+        let pastas = pastas(&p);
+        // O estado diz "privada", mas o `servico.json` legível manda.
+        estado(&pastas.vivo, 100, Some(false), "nexobar/0.8.0 (windows)");
+        servico(&pastas, r#"{"v":1,"publicar":true}"#);
+        assert_eq!(pastas.saida_conforme_servico(), pastas.telemetria);
+        servico(&pastas, r#"{"v":1}"#);
+        assert_eq!(pastas.saida_conforme_servico(), pastas.telemetria);
+        servico(&pastas, r#"{"v":1,"publicar":false}"#);
+        assert_eq!(pastas.saida_conforme_servico(), pastas.vivo);
+    }
+
+    #[test]
+    fn servico_json_ilegivel_ou_ausente_segue_o_estado_da_pasta_ativa() {
+        let p = Pasta::nova();
+        let pastas = pastas(&p);
+        let privada = |pastas: &Pastas| {
+            estado(&pastas.vivo, 100, Some(false), "nexobar/0.8.0 (windows)");
+            let _ = fs::remove_file(pastas.telemetria.join("estado.json"));
+        };
+        // Ausente, sem nenhum estado: a canônica (padrão).
+        assert_eq!(pastas.saida_conforme_servico(), pastas.telemetria);
+        privada(&pastas);
+        // Ausente com o serviço gravando na privada.
+        assert_eq!(pastas.saida_conforme_servico(), pastas.vivo);
+        for ilegivel in [
+            "{\"v\":1,",
+            "[]",
+            r#"{"v":2,"publicar":true}"#,
+            r#"{"publicar":true}"#,
+            r#"{"v":1,"publicar":"nao"}"#,
+            "",
+        ] {
+            servico(&pastas, ilegivel);
+            assert_eq!(pastas.saida_conforme_servico(), pastas.vivo, "{ilegivel}");
+        }
+        // Grande demais (acima de 1 MiB).
+        servico(
+            &pastas,
+            &format!("{{\"v\":1,\"x\":\"{}\"}}", "a".repeat(1 << 20)),
+        );
+        assert_eq!(pastas.saida_conforme_servico(), pastas.vivo);
+        // O serviço volta a publicar: o estado passa à canônica.
+        servico(&pastas, "{\"v\":1,");
+        estado(
+            &pastas.telemetria,
+            200,
+            Some(true),
+            "nexobar/0.8.0 (windows)",
+        );
+        let _ = fs::remove_file(pastas.vivo.join("estado.json"));
+        assert_eq!(pastas.saida_conforme_servico(), pastas.telemetria);
+    }
+
+    #[test]
+    fn com_os_dois_estados_vence_o_tique_mais_novo_e_o_empate_vai_a_privada() {
+        let p = Pasta::nova();
+        let pastas = pastas(&p);
+        servico(&pastas, "{\"v\":1,");
+        let produtor = "nexobar/0.8.0 (windows)";
+        estado(&pastas.telemetria, 100, Some(true), produtor);
+        estado(&pastas.vivo, 101, Some(false), produtor);
+        assert_eq!(pastas.saida_conforme_servico(), pastas.vivo);
+        estado(&pastas.telemetria, 102, Some(true), produtor);
+        assert_eq!(pastas.saida_conforme_servico(), pastas.telemetria);
+        estado(&pastas.telemetria, 101, Some(true), produtor);
+        assert_eq!(pastas.saida_conforme_servico(), pastas.vivo);
+    }
+
+    #[test]
+    fn estado_que_nao_condiz_com_a_pasta_nao_vale_como_marcador() {
+        let p = Pasta::nova();
+        let pastas = pastas(&p);
+        servico(&pastas, "{\"v\":1,");
+        let produtor = "nexobar/0.8.0 (windows)";
+        // `publicar` true na privada, ou false na canônica: sobra de outra época.
+        estado(&pastas.vivo, 500, Some(true), produtor);
+        assert_eq!(pastas.saida_conforme_servico(), pastas.telemetria);
+        let _ = fs::remove_file(pastas.vivo.join("estado.json"));
+        estado(&pastas.telemetria, 500, Some(false), produtor);
+        estado(&pastas.vivo, 1, Some(false), produtor);
+        assert_eq!(pastas.saida_conforme_servico(), pastas.vivo);
+        // Sem `produtor`, ou JSON quebrado: não vale.
+        estado(&pastas.vivo, 600, Some(false), "");
+        fs::write(pastas.telemetria.join("estado.json"), "{\"v\":1,").unwrap();
+        assert_eq!(pastas.saida_conforme_servico(), pastas.telemetria);
+        // Produtor antigo na canônica, sem a chave `publicar`, vale.
+        estado(&pastas.telemetria, 5, None, "nexobar-windows/0.7.0");
+        assert_eq!(pastas.saida_conforme_servico(), pastas.telemetria);
+    }
+}

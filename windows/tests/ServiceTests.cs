@@ -85,7 +85,7 @@ static class ServiceTests
         // Default folders: canonical, then the private one used when publishing is off; TELEMETRIA_DIR replaces both; isolated runs read none.
         var env = NoOverride(@"C:\Users\fixture", @"C:\Users\fixture\AppData\Local");
         check(env.Folders.SequenceEqual([Path.Combine(@"C:\Users\fixture", ".local", "state", "telemetria"), Path.Combine(@"C:\Users\fixture\AppData\Local", "NexoBar", "vivo")]), "service: default folders are the canonical one and the private 'vivo' one");
-        check(Env("D:\\x").Folders.SequenceEqual(["D:\\x"]) && Env("D:\\x", false).Folders.SequenceEqual(["D:\\x"]) && new TelemetryEnvironment(_ => null, "C:\\h", "C:\\l", false).Folders.Count == 0, "service: TELEMETRIA_DIR wins; the variable-based environment with no defaults reads nothing (the app uses ServicePaths instead)");
+        check(Env("D:\\x").Folders.SequenceEqual(["D:\\x", "D:\\x-vivo"]) && Env("D:\\x", false).Folders.SequenceEqual(["D:\\x", "D:\\x-vivo"]) && new TelemetryEnvironment(_ => null, "C:\\h", "C:\\l", false).Folders.Count == 0, "service: TELEMETRIA_DIR replaces the canonical folder and brings its private one beside it; the variable-based environment with no defaults reads nothing (the app uses ServicePaths instead)");
         string home = folder("m-home"), local = folder("m-local");
         Write(Path.Combine(local, "NexoBar", "vivo"), "atual.json", Atual());
         check(ServiceFiles.Probe(NoOverride(home, local), Now) is { State: ServiceState.Active } p && p.View!.Folder == Path.Combine(local, "NexoBar", "vivo"), "service: with publishing off the file mode reads the private folder");
@@ -227,23 +227,61 @@ static class ServiceTests
         check(std.TelemetryFolders.SequenceEqual([canonical, vivo]) && std.EffectiveDirectory(true) == canonical && std.EffectiveDirectory(false) == vivo, "paths: the default profile has the canonical folder and the private 'vivo' one; publishing off selects the private one");
         string cfg = folder("p-cfg"), tel = folder("p-tel");
         var env = ServicePaths.Resolve(Path.Combine(local, "NexoBar", "indicators.json"), n => n == "NEXOBAR_CONFIG" ? cfg : n == "TELEMETRIA_DIR" ? tel : null, home, local);
-        check(env.TelemetryFolders.SequenceEqual([tel]) && env.EffectiveDirectory(false) == tel && TelemetryEnvironment.For(env).Folders.SequenceEqual([tel]), "paths: TELEMETRIA_DIR is the only folder, publishing on or off");
+        check(env.TelemetryFolders.SequenceEqual([tel, tel + "-vivo"]) && env.EffectiveDirectory(false) == tel + "-vivo" && env.EffectiveDirectory(true) == tel && TelemetryEnvironment.For(env).Folders.SequenceEqual([tel, tel + "-vivo"]), "paths: TELEMETRIA_DIR brings its private folder beside it ('<TELEMETRIA_DIR>-vivo'), never the root of the disk");
         string data = folder("p-data");
         var beside = ServicePaths.Resolve(Path.Combine(data, "indicators.json"), _ => null, home, local);
-        check(beside.StateDirectory == Path.Combine(data, "telemetria") && beside.ConfigDirectory == Path.Combine(data, "servico") && beside.PrivateDirectory == Path.Combine(data, "vivo") &&
-            beside.TelemetryFolders.All(f => f.StartsWith(data, StringComparison.OrdinalIgnoreCase)), "paths: --data-directory keeps config, telemetry and the private folder beside the profile, never in the real home");
+        string besideTel = Path.Combine(data, "telemetria");
+        check(beside.StateDirectory == besideTel && beside.ConfigDirectory == Path.Combine(data, "servico") && beside.PrivateDirectory == besideTel + "-vivo" &&
+            beside.TelemetryFolders.All(f => f.StartsWith(data, StringComparison.OrdinalIgnoreCase)), "paths: --data-directory keeps config, telemetry and the private folder beside the profile, never in the real home (the same rule as TELEMETRIA_DIR=<profile>\\telemetria)");
         var besideEnv = ServicePaths.Resolve(Path.Combine(data, "indicators.json"), n => n == "TELEMETRIA_DIR" ? tel : null, home, local);
-        check(besideEnv.StateDirectory == tel && besideEnv.PrivateDirectory is null && besideEnv.ConfigDirectory == Path.Combine(data, "servico"), "paths: TELEMETRIA_DIR wins over the isolated profile for the state folder only");
+        check(besideEnv.StateDirectory == tel && besideEnv.PrivateDirectory == tel + "-vivo" && besideEnv.ConfigDirectory == Path.Combine(data, "servico"), "paths: TELEMETRIA_DIR wins over the isolated profile for the state folder, and the private folder follows it");
+        // The one rule for the private folder, with the same cases as the Rust test pasta_privada_com_telemetria_dir_fica_ao_lado (crates/nexobar-armazem/src/pastas.rs).
+        string Vivo(params (string, string)[] pairs) => ServicePaths.Resolve(null, n => pairs.FirstOrDefault(p => p.Item1 == n).Item2, @"C:\u", null).PrivateDirectory!;
+        check(Vivo(("LOCALAPPDATA", @"C:\u\L")) == @"C:\u\L\NexoBar\vivo" && Vivo() == @"C:\u\AppData\Local\NexoBar\vivo", "paths: the default private folder is %LOCALAPPDATA%\\NexoBar\\vivo, or the same under the home without the variable");
+        check(Vivo(("TELEMETRIA_DIR", @"D:\t")) == @"D:\t-vivo" && Vivo(("TELEMETRIA_DIR", @"D:\t\")) == @"D:\t-vivo" && Vivo(("TELEMETRIA_DIR", @"D:\a\b\tel")) == @"D:\a\b\tel-vivo", "paths: TELEMETRIA_DIR=<x> gives <x>-vivo beside it, with or without a trailing separator");
+        check(Vivo(("TELEMETRIA_DIR", @"D:\t"), ("NEXOBAR_VIVO", @"E:\v")) == @"E:\v" && Vivo(("NEXOBAR_VIVO", @"E:\v")) == @"E:\v", "paths: NEXOBAR_VIVO wins over TELEMETRIA_DIR and over the default");
+        check(Vivo(("TELEMETRIA_DIR", ""), ("NEXOBAR_VIVO", ""), ("LOCALAPPDATA", @"C:\u\L")) == @"C:\u\L\NexoBar\vivo", "paths: an empty variable counts as missing");
+        check(Vivo(("TELEMETRIA_DIR", @"D:\")) == @"D:\vivo" && Vivo(("TELEMETRIA_DIR", @"\\srv\share")) == @"\\srv\share\vivo", "paths: a folder without a name (a disk or share root) keeps the private one inside it");
         // The strip, the Options page and the lock read the same folder: the one servico.json says (publicar).
         Directory.CreateDirectory(beside.ConfigDirectory);
         check(beside.EffectiveDirectory() == beside.StateDirectory, "paths: without servico.json the service publishes");
         File.WriteAllText(beside.ConfigFile, "{\"v\":1,\"publicar\":false}");
-        check(beside.EffectiveDirectory() == beside.PrivateDirectory && beside.EffectiveStateFile == Path.Combine(data, "vivo", "estado.json"), "paths: publishing off in servico.json makes the private folder the effective one");
+        check(beside.EffectiveDirectory() == beside.PrivateDirectory && beside.EffectiveStateFile == Path.Combine(beside.PrivateDirectory!, "estado.json"), "paths: publishing off in servico.json makes the private folder the effective one");
         File.WriteAllText(beside.ConfigFile, "{\"v\":1,");
-        check(beside.EffectiveDirectory() == beside.StateDirectory, "paths: a servico.json that does not parse counts as publishing");
+        check(beside.EffectiveDirectory() == beside.StateDirectory, "paths: a servico.json that does not parse, with no estado.json anywhere, counts as publishing");
+        // An unreadable (or missing) servico.json: the service keeps its old setting, and the estado.json it writes in the active folder says which one it is.
+        string State(long tick, bool? publish = null, string producer = "nexobar/0.8.0 (windows)")
+        {
+            var state = new JsonObject { ["v"] = 1, ["pid"] = 7, ["produtor"] = producer, ["ultimo_tique"] = tick };
+            if (publish is { } flag) state["publicar"] = flag;
+            return state.ToJsonString() + "\n";
+        }
+        Directory.CreateDirectory(beside.PrivateDirectory!); Directory.CreateDirectory(beside.StateDirectory);
+        string vivoState = Path.Combine(beside.PrivateDirectory!, "estado.json"), canonicalState = Path.Combine(beside.StateDirectory, "estado.json");
+        File.WriteAllText(vivoState, State(100, false));
+        foreach (string unreadable in new[] { "{\"v\":1,", "[]", "{\"v\":2,\"publicar\":true}", "{\"publicar\":true}", "{\"v\":1,\"publicar\":\"nao\"}", "" })
+        {
+            File.WriteAllText(beside.ConfigFile, unreadable);
+            check(beside.EffectiveDirectory() == beside.PrivateDirectory, "paths: servico.json unreadable (" + unreadable + ") follows the estado.json of the private folder");
+        }
+        File.Delete(beside.ConfigFile);
+        check(beside.EffectiveDirectory() == beside.PrivateDirectory && beside.EffectiveRequestsDirectory == Path.Combine(beside.PrivateDirectory!, "pedidos"), "paths: a missing servico.json follows the estado.json too (the service keeps its old setting)");
+        File.WriteAllText(beside.ConfigFile, "{\"v\":1,");
+        File.WriteAllText(canonicalState, State(101, true));
+        check(beside.EffectiveDirectory() == beside.StateDirectory, "paths: with both estado.json files the newer ultimo_tique wins");
+        File.WriteAllText(canonicalState, State(100, true));
+        check(beside.EffectiveDirectory() == beside.PrivateDirectory, "paths: a tie goes to the private folder");
+        File.WriteAllText(vivoState, State(500, true));
+        check(beside.EffectiveDirectory() == beside.StateDirectory, "paths: an estado.json whose 'publicar' does not fit its folder is not a marker");
+        File.WriteAllText(vivoState, State(500, false, ""));
+        check(beside.EffectiveDirectory() == beside.StateDirectory, "paths: an estado.json without a producer is not a marker");
+        File.WriteAllText(canonicalState, State(5, null, "nexobar-windows/0.7.0"));
+        File.WriteAllText(vivoState, "{\"v\":1,");
+        check(beside.EffectiveDirectory() == beside.StateDirectory, "paths: an older producer in the canonical folder (no 'publicar') is a marker");
+        File.Delete(canonicalState); File.Delete(vivoState);
         File.WriteAllText(beside.ConfigFile, "{\"v\":1,\"publicar\":false}");
         // One writer for pedidos/: the Options page and the strip both end in ServiceFiles.Request on the effective folder.
-        check(ServiceRequests.Ask(beside) is null && File.Exists(Path.Combine(data, "vivo", "pedidos", "ia-todos.pedido")) && !Directory.Exists(Path.Combine(data, "telemetria", "pedidos")), "paths: the Options request goes to the effective folder");
+        check(ServiceRequests.Ask(beside) is null && File.Exists(Path.Combine(beside.PrivateDirectory!, "pedidos", "ia-todos.pedido")) && !Directory.Exists(Path.Combine(data, "telemetria", "pedidos")), "paths: the Options request goes to the effective folder");
         Write(beside.PrivateDirectory!, "atual.json", Atual());
         check(ServiceFiles.Probe(TelemetryEnvironment.For(beside), Now) is { State: ServiceState.Active } pr && pr.View!.Folder == beside.PrivateDirectory, "paths: the strip probes the same private folder");
         // The fallback takes ia.<client>.lock in the effective folder before every query.

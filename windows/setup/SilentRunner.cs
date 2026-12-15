@@ -66,9 +66,11 @@ public static class SilentRunner
 
     static InstallEnvironment Environment_(WindowsInstallServices services) => WindowsInstallServices.EnvironmentForUser(services);
     static string Home() => System.Environment.GetEnvironmentVariable("USERPROFILE") is { Length: > 0 } h ? h : System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
-    // Same resolution as the Rust service (Pastas::resolver on Windows): the variables name folders, not files.
-    public static string TelemetryDirectory() => System.Environment.GetEnvironmentVariable("TELEMETRIA_DIR") is { Length: > 0 } d ? d : Path.Combine(Home(), ".local", "state", "telemetria");
-    public static string ConfigDirectory() => System.Environment.GetEnvironmentVariable("NEXOBAR_CONFIG") is { Length: > 0 } d ? d : Path.Combine(Home(), ".config", "nexobar");
+    // The one resolution of the app and of the Rust service (NexoBar.Core.ServicePaths, linked from windows/core): the variables name folders, not files.
+    static NexoBar.Core.ServicePaths ServiceFolders() => NexoBar.Core.ServicePaths.Resolve(null, System.Environment.GetEnvironmentVariable, Home());
+    // The folder the service writes now (servico.json "publicar", or the estado.json the service keeps there when servico.json cannot be read); /check and the wait of /silent read it.
+    public static string TelemetryDirectory() => ServiceFolders().EffectiveDirectory();
+    public static string ConfigDirectory() => ServiceFolders().ConfigDirectory;
 
     internal static bool IsElevated() { using var identity = WindowsIdentity.GetCurrent(); return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator); }
     // Elevated helper modes run in-process when this EXE is already elevated; otherwise the UAC prompt is the one approval.
@@ -211,7 +213,7 @@ public static class SilentRunner
         try { if (ReadBounded(Path.Combine(ConfigDirectory(), "servico.json")) is { } config && JsonNode.Parse(config)?["maquina_s"]?.GetValue<int>() is { } m) machine = m; }
         catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException or FormatException) { }
         return SetupCheck.Evaluate(new(manifest.Version, environment.Root, hash, receipt, intact, signed, services.ReadProtocolCommand(),
-            services.Service?.ReadTask() ?? TaskInfo.Missing, estado, image, File.Exists(atual) ? File.GetLastWriteTimeUtc(atual) : null, machine, DateTime.UtcNow));
+            services.Service?.ReadTask() ?? TaskInfo.Missing, estado, image, File.Exists(atual) ? File.GetLastWriteTimeUtc(atual) : null, machine, DateTime.UtcNow, telemetry));
     }
     static byte[]? ReadBounded(string path)
     {

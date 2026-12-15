@@ -6,7 +6,7 @@ namespace NexoBar.Setup.Core;
 // Everything /check reads, gathered by the host (real files, registry, Task Scheduler, process list) or by a fake in tests.
 public sealed record CheckInput(
     string Version, string Root, string ManifestHash, InstallState? Receipt, bool FilesIntact, bool NucleoSigned,
-    string? ProtocolCommand, TaskInfo Task, byte[]? EstadoJson, string? ServiceImage, DateTime? AtualWrittenUtc, int MachineSeconds, DateTime NowUtc);
+    string? ProtocolCommand, TaskInfo Task, byte[]? EstadoJson, string? ServiceImage, DateTime? AtualWrittenUtc, int MachineSeconds, DateTime NowUtc, string? Folder = null);
 
 public sealed record CheckItem(string Name, bool Ok, string Detail);
 
@@ -58,6 +58,8 @@ public static class SetupCheck
         if (input.AtualWrittenUtc is not { } written) Add("telemetria", false, "atual.json ausente");
         else if ((input.NowUtc - written).TotalSeconds > limit) Add("telemetria", false, $"atual.json parado há mais de {limit} s");
         else Add("telemetria", true, "atual.json fresco");
+        // Says which folder was read: the active one (servico.json "publicar"), not always the canonical one.
+        if (input.Folder is { } read) return items.Select(i => i.Name is "serviço" or "telemetria" ? i with { Detail = i.Detail + " (pasta " + read + ")" } : i).ToList();
         return items;
     }
     public static int ExitCode(IEnumerable<CheckItem> items) => items.All(i => i.Ok) ? ExitCodes.Ok : ExitCodes.Failed;

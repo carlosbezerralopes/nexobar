@@ -397,6 +397,30 @@ Check(Fails(Good() with { EstadoJson = null }, "serviço") && Fails(Good() with 
 Check(SetupCheck.FreshSeconds(5) == 15 && SetupCheck.FreshSeconds(15) == 45 && SetupCheck.FreshSeconds(2) == 10 && SetupCheck.FreshSeconds(900) == 45, "check: freshness is 3 x maquina_s inside the 2..15 range, at least 10 s");
 Check(Fails(Good() with { AtualWrittenUtc = null }, "telemetria") && Fails(Good() with { AtualWrittenUtc = checkNow.AddSeconds(-60) }, "telemetria") && SetupCheck.ExitCode(SetupCheck.Evaluate(Good() with { MachineSeconds = 15, AtualWrittenUtc = checkNow.AddSeconds(-40) })) == 0, "check: a stale atual.json fails; the window follows maquina_s");
 
+// /check and the wait of /silent read the active folder by the same rule as the app and the Rust service (servico.json "publicar", then the service's estado.json).
+{
+    string activeRoot = Path.Combine(baseDir, "ativa-" + Guid.NewGuid().ToString("N")[..8]), tel = Path.Combine(activeRoot, "tel"), vivo = tel + "-vivo", cfg = Path.Combine(activeRoot, "cfg");
+    Directory.CreateDirectory(tel); Directory.CreateDirectory(vivo); Directory.CreateDirectory(cfg);
+    var folders = NexoBar.Core.ServicePaths.Resolve(null, n => n == "TELEMETRIA_DIR" ? tel : n == "NEXOBAR_CONFIG" ? cfg : null, @"C:\u");
+    Check(folders.ConfigDirectory == cfg && folders.StateDirectory == tel && folders.PrivateDirectory == vivo, "check folders: the variables name the folders and the private one sits beside TELEMETRIA_DIR");
+    var home = NexoBar.Core.ServicePaths.Resolve(null, n => n == "USERPROFILE" ? @"C:\u" : null, null);
+    Check(home.StateDirectory == @"C:\u\.local\state\telemetria" && home.ConfigDirectory == @"C:\u\.config\nexobar" && home.PrivateDirectory == @"C:\u\AppData\Local\NexoBar\vivo", "check folders: without variables the canonical folders under the home and the default private folder");
+    string servico = Path.Combine(cfg, "servico.json");
+    Check(folders.EffectiveDirectory() == tel, "check folders: no servico.json and no estado.json is the canonical folder");
+    File.WriteAllText(servico, "{\"v\":1,\"publicar\":false}");
+    Check(folders.EffectiveDirectory() == vivo, "check folders: publicar false in servico.json is the private folder");
+    File.WriteAllText(servico, "{\"v\":1,");
+    File.WriteAllText(Path.Combine(vivo, "estado.json"), "{\"v\":1,\"pid\":7,\"produtor\":\"nexobar/0.7.3 (windows)\",\"ultimo_tique\":100,\"publicar\":false}");
+    Check(folders.EffectiveDirectory() == vivo, "check folders: an unreadable servico.json follows the estado.json the service wrote in the private folder");
+    File.Delete(servico);
+    Check(folders.EffectiveDirectory() == vivo, "check folders: a missing servico.json follows the estado.json too");
+    File.WriteAllText(Path.Combine(tel, "estado.json"), "{\"v\":1,\"pid\":7,\"produtor\":\"nexobar/0.7.3 (windows)\",\"ultimo_tique\":101,\"publicar\":true}");
+    Check(folders.EffectiveDirectory() == tel, "check folders: with both estado.json files the newer ultimo_tique wins");
+    File.WriteAllText(servico, "{\"v\":1,\"publicar\":false}");
+    Check(folders.EffectiveDirectory() == vivo, "check folders: a readable servico.json wins over the estado.json files");
+    Check(SetupCheck.Evaluate(Good() with { Folder = vivo }).Where(i => i.Name is "serviço" or "telemetria").All(i => i.Detail.EndsWith("(pasta " + vivo + ")")) && SetupCheck.Evaluate(Good()).All(i => !i.Detail.Contains("(pasta ")), "check: the detail says which folder was read");
+}
+
 // Real Task Scheduler (opt-in: --tarefa-real) and real process matching (--nucleo <pasta com nexobar-servico.exe>)
 if (realTask && OperatingSystem.IsWindows())
 {

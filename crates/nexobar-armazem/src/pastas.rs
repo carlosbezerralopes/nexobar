@@ -111,19 +111,30 @@ impl Pastas {
         })
     }
 
-    /// Pasta de saída que o `servico.json` indica: `vivo` com `publicar` falso, `telemetria` nos
-    /// demais casos (arquivo ausente, ilegível ou sem a chave). É a pasta que os leitores do
-    /// NexoBar abrem.
+    /// Pasta de saída que o serviço usa agora. É a pasta que os leitores do NexoBar abrem.
+    ///
+    /// `servico.json` legível manda: `vivo` com `publicar` falso, `telemetria` com `publicar`
+    /// verdadeiro ou sem a chave. Ausente ou ilegível (o serviço no ar mantém a configuração
+    /// anterior), vale o `estado.json` que o serviço grava na pasta ativa ([`Self::saida_pelo_estado`]).
     pub fn saida_conforme_servico(&self) -> &Path {
-        let desligado = std::fs::read(self.servico_json())
-            .ok()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-            .and_then(|v| v.get("publicar").and_then(serde_json::Value::as_bool))
-            == Some(false);
-        if desligado {
-            &self.vivo
-        } else {
-            &self.telemetria
+        match ler_publicar(&self.servico_json()) {
+            Some(true) => &self.telemetria,
+            Some(false) => &self.vivo,
+            None => self.saida_pelo_estado(),
+        }
+    }
+
+    /// Pasta ativa pelo marcador do serviço: o `estado.json` válido (`v` 1, `produtor`,
+    /// `publicar` que condiz com a pasta). Com os dois (troca em curso ou remoção recusada),
+    /// o de `ultimo_tique` maior; empatados, a privada. Sem nenhum, a canônica.
+    pub fn saida_pelo_estado(&self) -> &Path {
+        match (
+            tique_do_estado(&self.telemetria, false),
+            tique_do_estado(&self.vivo, true),
+        ) {
+            (Some(canonica), Some(privada)) if canonica > privada => &self.telemetria,
+            (_, Some(_)) => &self.vivo,
+            _ => &self.telemetria,
         }
     }
 
@@ -192,13 +203,77 @@ impl Pastas {
     }
 }
 
-/// `vivo`, ao lado da pasta de teste (`telemetria\`, `servico\`, `vivo\`: o mesmo desenho do
-/// perfil isolado do app do Windows).
-fn irma_privada(telemetria: &Path) -> PathBuf {
-    match telemetria.parent() {
-        Some(pai) if !pai.as_os_str().is_empty() => pai.join("vivo"),
-        _ => telemetria.join("vivo"),
+/// Sufixo da pasta privada ao lado de `TELEMETRIA_DIR` (contrato, seção 4).
+pub const SUFIXO_PRIVADA: &str = "-vivo";
+
+/// A privada de `TELEMETRIA_DIR`: `<TELEMETRIA_DIR>-vivo`, irmã dela. Nunca a raiz do disco: com
+/// `TELEMETRIA_DIR=/t`, a pasta é `/t-vivo`. Uma pasta sem nome (raiz) leva a privada dentro dela
+/// (`<raiz>/vivo`). A barra final não conta.
+pub fn irma_privada(telemetria: &Path) -> PathBuf {
+    match telemetria.file_name() {
+        Some(nome) => {
+            let mut novo = nome.to_os_string();
+            novo.push(SUFIXO_PRIVADA);
+            telemetria.with_file_name(novo)
+        }
+        None => telemetria.join("vivo"),
     }
+}
+
+/// Maior `servico.json` que o serviço aceita (1 MiB).
+const LIMITE_SERVICO: usize = 1024 * 1024;
+/// Maior `estado.json` que o leitor aceita.
+const LIMITE_ESTADO: usize = 256 * 1024;
+
+/// `publicar` do `servico.json`. `None`: o arquivo não é legível (ausente, grande demais, fora do
+/// JSON, sem ser objeto, `v` diferente de 1 ou `publicar` que não é booleano). Sem a chave, vale
+/// o padrão (`true`).
+fn ler_publicar(servico: &Path) -> Option<bool> {
+    let bytes = crate::atomico::ler_limitado(servico, LIMITE_SERVICO).ok()?;
+    if bytes.len() > LIMITE_SERVICO {
+        return None;
+    }
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let objeto = doc.as_object()?;
+    if objeto.get("v").and_then(serde_json::Value::as_i64) != Some(1) {
+        return None;
+    }
+    match objeto.get("publicar") {
+        None | Some(serde_json::Value::Null) => Some(true),
+        Some(serde_json::Value::Bool(b)) => Some(*b),
+        Some(_) => None,
+    }
+}
+
+/// `ultimo_tique` do `estado.json` de `pasta`, se ele vale como marcador da pasta ativa: JSON
+/// de `v` 1 com `produtor` e o `publicar` que condiz com a pasta (a canônica aceita a chave
+/// ausente, dos produtores antigos; a privada exige `false`).
+fn tique_do_estado(pasta: &Path, privada: bool) -> Option<i64> {
+    let bytes = crate::atomico::ler_limitado(&pasta.join("estado.json"), LIMITE_ESTADO).ok()?;
+    if bytes.len() > LIMITE_ESTADO {
+        return None;
+    }
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let objeto = doc.as_object()?;
+    if objeto.get("v").and_then(serde_json::Value::as_i64) != Some(1)
+        || !objeto
+            .get("produtor")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|p| !p.is_empty())
+    {
+        return None;
+    }
+    let condiz = match objeto.get("publicar") {
+        None => !privada,
+        Some(serde_json::Value::Bool(publicar)) => *publicar != privada,
+        Some(_) => false,
+    };
+    condiz.then(|| {
+        objeto
+            .get("ultimo_tique")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0)
+    })
 }
 
 /// Cria a pasta privada: `0700` no POSIX; no Windows, ACL só do usuário, sem herança. Numa pasta
@@ -313,6 +388,48 @@ mod testes {
         assert_eq!(p.vivo, Path::new("/v"));
     }
 
+    /// Casos espelhados em `windows/tests/ServiceTests.cs` (`Folders`): a mesma regra nos dois lados.
+    #[test]
+    fn pasta_privada_com_telemetria_dir_fica_ao_lado() {
+        let vivo = |e: &[(&str, &str)]| Pastas::resolver(So::Windows, amb(e)).unwrap().vivo;
+        let base = [("USERPROFILE", "C:/u"), ("LOCALAPPDATA", "C:/u/L")];
+        let com = |extra: &[(&'static str, &'static str)]| {
+            let mut e = base.to_vec();
+            e.extend_from_slice(extra);
+            e
+        };
+        // 3 e 4: `<TELEMETRIA_DIR>-vivo`, com ou sem a barra final.
+        assert_eq!(
+            vivo(&com(&[("TELEMETRIA_DIR", "/t")])),
+            Path::new("/t-vivo")
+        );
+        assert_eq!(
+            vivo(&com(&[("TELEMETRIA_DIR", "/t/")])),
+            Path::new("/t-vivo")
+        );
+        assert_eq!(
+            vivo(&com(&[("TELEMETRIA_DIR", "/a/b/tel")])),
+            Path::new("/a/b/tel-vivo")
+        );
+        // 5: NEXOBAR_VIVO vence TELEMETRIA_DIR.
+        assert_eq!(
+            vivo(&com(&[("TELEMETRIA_DIR", "/t"), ("NEXOBAR_VIVO", "/v")])),
+            Path::new("/v")
+        );
+        // 6: NEXOBAR_VIVO sozinho vence o padrão.
+        assert_eq!(vivo(&com(&[("NEXOBAR_VIVO", "/v")])), Path::new("/v"));
+        // 7: variável vazia vale como ausente.
+        assert_eq!(
+            vivo(&com(&[("TELEMETRIA_DIR", ""), ("NEXOBAR_VIVO", "")])),
+            Path::new("C:/u/L/NexoBar/vivo")
+        );
+        // Nunca a raiz do disco: pasta sem nome leva a privada dentro dela.
+        assert_eq!(vivo(&com(&[("TELEMETRIA_DIR", "/")])), Path::new("/vivo"));
+        // A privada de TELEMETRIA_DIR não depende do SO.
+        let linux = Pastas::resolver(So::Linux, amb(&[("TELEMETRIA_DIR", "/t"), ("HOME", "/h")]));
+        assert_eq!(linux.unwrap().vivo, Path::new("/t-vivo"));
+    }
+
     #[test]
     fn xdg_so_no_linux_e_se_absoluto() {
         let e = [
@@ -342,7 +459,7 @@ mod testes {
         ];
         let p = Pastas::resolver(So::Linux, amb(&e)).unwrap();
         assert_eq!(p.atual(), Path::new("/t/atual.json"));
-        assert_eq!(p.vivo, Path::new("/vivo"));
+        assert_eq!(p.vivo, Path::new("/t-vivo"));
         assert_eq!(p.servico_json(), Path::new("/c/servico.json"));
         assert_eq!(p.ia_lock("claude"), Path::new("/t/ia.claude.lock"));
         let vazia = [("TELEMETRIA_DIR", ""), ("HOME", "/h")];

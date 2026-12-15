@@ -1461,19 +1461,32 @@ fn pasta_privada_so_do_usuario() {
     {
         let saida = Command::new("icacls").arg(&vivo).output().unwrap();
         let texto = String::from_utf8_lossy(&saida.stdout).into_owned();
+        // A primeira linha do icacls é `<caminho> <ACE>`: o caminho (o TEMP pode estar em
+        // `C:\Users`) sai antes de olhar as ACEs.
+        let sem_caminho = texto.replace(&vivo.to_string_lossy().into_owned(), "");
+        let entradas: Vec<&str> = sem_caminho.lines().filter(|l| l.contains(":(")).collect();
         // Uma só entrada, sem herança: o usuário com controle total, e mais ninguém.
-        let entradas: Vec<&str> = texto.lines().filter(|l| l.contains(":(")).collect();
         assert_eq!(entradas.len(), 1, "ACL com mais de uma entrada:\n{texto}");
         assert!(entradas[0].contains("(F)"), "{texto}");
-        assert!(!texto.contains("(I)"), "herança ainda ligada:\n{texto}");
+        assert!(
+            !sem_caminho.contains("(I)"),
+            "herança ainda ligada:\n{texto}"
+        );
+        // Grupos comuns, só por tokens ASCII (a página de código OEM estraga nomes localizados;
+        // a contagem acima cobre o resto).
         for fora in [
             "SYSTEM",
             "Administrators",
             "Administradores",
-            "Users",
+            "BUILTIN\\Users",
             "Everyone",
+            "Authenticated Users",
+            "S-1-5-32-545",
         ] {
-            assert!(!texto.contains(fora), "{fora} na ACL:\n{texto}");
+            assert!(
+                !entradas.iter().any(|e| e.contains(fora)),
+                "{fora} na ACL:\n{texto}"
+            );
         }
     }
 }

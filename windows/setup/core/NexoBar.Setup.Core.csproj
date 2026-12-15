@@ -1,4 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
-  <ItemGroup><Compile Include="../../core/AppProtocol.cs" Link="AppProtocol.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../core/AppProtocol.cs" Link="AppProtocol.cs" /><Compile Include="../../core/ServiceConfig.cs" Link="ServiceConfig.Folders.cs" /></ItemGroup>
 </Project>

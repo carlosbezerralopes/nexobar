@@ -309,3 +309,32 @@ fn argumentos_desconhecidos_sao_uso() {
     assert_eq!(codigo(&p.rodar(&["--linha", "extra"])), 2);
     assert_eq!(codigo(&p.rodar(&["config"])), 2);
 }
+
+/// Com `TELEMETRIA_DIR`, a privada é `<TELEMETRIA_DIR>-vivo`. `servico.json` ilegível: o leitor
+/// segue a pasta cujo `estado.json` o serviço gravou, sem cair na canônica.
+#[test]
+fn servico_json_ilegivel_segue_a_pasta_que_o_servico_usa() {
+    let p = Pasta::nova();
+    let vivo = p.0.join("tel-vivo");
+    fs::create_dir_all(&vivo).unwrap();
+    let mut atual = fixture("atual-rev1-linux.json");
+    atual["ts"] = json!(agora());
+    let mut bytes = serde_json::to_vec(&atual).unwrap();
+    bytes.push(b'\n');
+    fs::write(vivo.join("atual.json"), bytes).unwrap();
+    let estado = json!({
+        "v": 1, "pid": 4242, "produtor": "nexobar/0.8.0 (windows)",
+        "ultimo_tique": agora(), "publicar": false
+    });
+    fs::write(vivo.join("estado.json"), format!("{estado}\n")).unwrap();
+    p.gravar_servico("{\"v\":1,");
+    let linha = p.rodar(&["--linha"]);
+    assert_eq!(codigo(&linha), 0);
+    assert!(texto(&linha).starts_with("CPU 9%"), "{}", texto(&linha));
+    let resumo = p.rodar(&["estado"]);
+    assert_eq!(codigo(&resumo), 0, "{}", texto(&resumo));
+    assert!(texto(&resumo).contains("pid: 4242"));
+    // `servico.json` legível com `publicar` verdadeiro manda: a canônica está vazia.
+    p.gravar_servico("{\"v\":1,\"publicar\":true}");
+    assert_ne!(codigo(&p.rodar(&["estado"])), 0);
+}

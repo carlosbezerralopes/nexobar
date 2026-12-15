@@ -21,12 +21,12 @@ public sealed record TelemetryEnvironment(Func<string, string?> Variable, string
     public static TelemetryEnvironment For(ServicePaths paths) => new(_ => null, "", "", false, paths.TelemetryFolders);
     public static TelemetryEnvironment Current(bool useDefaults = true) => new(Environment.GetEnvironmentVariable,
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), useDefaults);
-    // TELEMETRIA_DIR (the service honors the same variable) replaces the canonical folders; tests and isolated runs set it.
+    // TELEMETRIA_DIR (the service honors the same variable) replaces the canonical folder; tests and isolated runs set it.
     public string? Override => Variable("TELEMETRIA_DIR") is { Length: > 0 } value ? value : null;
     public string Canonical => Path.Combine(Home, ".local", "state", "telemetria");
-    // Private folder the service writes to when "Publicar telemetria em arquivo" is off (contract, section 4).
-    public string Live => Path.Combine(LocalAppData, "NexoBar", "vivo");
-    public IReadOnlyList<string> Folders => Resolved ?? (Override is { } folder ? [folder] : UseDefaults ? [Canonical, Live] : []);
+    // Private folder the service writes to when "Publicar telemetria em arquivo" is off (contract, section 4): NEXOBAR_VIVO, else beside TELEMETRIA_DIR, else the default one.
+    public string Live => Variable("NEXOBAR_VIVO") is { Length: > 0 } folder ? folder : Override is { } state ? ActiveFolder.PrivateBeside(state) : Path.Combine(LocalAppData, "NexoBar", "vivo");
+    public IReadOnlyList<string> Folders => Resolved ?? (Override is { } folder ? [folder, Live] : UseDefaults ? [Canonical, Live] : []);
 }
 
 public sealed record ServiceGpu(string Id, string? Name, string? Pci, GpuVendor Vendor, bool Integrated, double? TotalMb);

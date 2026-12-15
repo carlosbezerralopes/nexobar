@@ -54,9 +54,9 @@ Códigos de saída de `/silent`: `0` tudo instalado e o serviço gravando arquiv
 6. `estado.json`: `pid` vivo e com essa imagem, `produtor` `nexobar/<v> (windows)`, `ultimo_tique` com no máximo 3 × `maquina_s` (2 a 15, padrão 5; no mínimo 10 s);
 7. `atual.json` gravado dentro da mesma janela.
 
-O `/check` lê a pasta canônica de telemetria. O modo "Publicar desligado" com pasta privada (D4) ainda não existe no serviço (a chave fica bloqueada na página Serviço do app). Quando existir, o `/check`, a espera do `/silent`, o pedido de atualização e o "Abrir pasta" da página Serviço precisam seguir a pasta ativa (a de `servico.json`/`publicar`), e o contrato precisa dizer onde ficam `pedidos/` e `ia.<cliente>.lock` no modo privado. Pendência atrelada ao D4.
+O `/check` e a espera do `/silent` leem a **pasta ativa** do serviço, pela mesma regra do app e do serviço (contrato, seção 4, decisão D4): a pasta privada (`NEXOBAR_VIVO`; com `TELEMETRIA_DIR`, `<TELEMETRIA_DIR>-vivo`; senão `%LOCALAPPDATA%\NexoBar\vivo`) quando o `servico.json` diz `"publicar": false`, a canônica nos outros casos. Com o `servico.json` ausente ou ilegível, vale o `estado.json` válido que o serviço grava na pasta ativa (o de `ultimo_tique` maior, se houver dois). O detalhe dos itens `serviço` e `telemetria` informa a pasta lida. `pedidos/` e `ia.<cliente>.lock` ficam na pasta ativa; `servico.lock` e `logs/` ficam na canônica.
 
-As pastas de telemetria e de configuração seguem `TELEMETRIA_DIR`, `NEXOBAR_CONFIG` e, sem elas, `%USERPROFILE%\.local\state\telemetria` e `%USERPROFILE%\.config\nexobar`.
+As pastas de telemetria e de configuração seguem `TELEMETRIA_DIR`, `NEXOBAR_CONFIG` (e `NEXOBAR_VIVO` para a privada) e, sem elas, `%USERPROFILE%\.local\state\telemetria` e `%USERPROFILE%\.config\nexobar`.
 
 Teste isolado: `NEXOBAR_SETUP_DIR=<pasta>` move a raiz, as preferências, os atalhos e a chave `nexobar:` (um arquivo) para a pasta e **força desligados** o companion (Store, MSIX e certificado), o serviço de sensores (Program Files, `sc.exe`, PawnIO) e a tarefa do serviço, com ou sem as opções `/sem-*`. Nada toca o `%LOCALAPPDATA%`, o registro, o Agendador, a Store nem o driver reais. Use também `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` para o `servico.json` e a telemetria.
 
