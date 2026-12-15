@@ -254,7 +254,6 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var popover = NSPopover()
     private var settingsWindow: NSWindow?
     private let settingsNavigation = SettingsNavigation()
-    private var workerWindow: NSWindow?
     private let strip = StatusStrip(frame: .zero)
     private var selectedID: IndicatorID?
     private var contextID: IndicatorID?
@@ -494,7 +493,6 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             }
             menu.addItem(.separator())
         }
-        _ = add("Personalizar barra…", #selector(contextSettings))
         for owner in [IndicatorID.cpu, .gpu, .ssd] {
             let parent = NSMenuItem(title: dashboard.items.first(where: { $0.id == owner })?.label ?? owner.name, action: nil, keyEquivalent: "")
             let submenu = NSMenu()
@@ -525,12 +523,17 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         notify.state = dashboard.appearance.notifyResets ? .on : .off
         menu.addItem(.separator())
         if let id {
-            if id.isAI { _ = add("Atualizar \(id.name)", #selector(refreshContext)) }
+            // "Atualizar Claude" é item comum (abaixo); para o Claude, o contextual sairia repetido.
+            if id.isAI, id != .claude { _ = add("Atualizar \(id.name)", #selector(refreshContext)) }
             _ = add("Ocultar \(id.name)", #selector(hideContext))
         }
-        _ = add("Atualizar todas as cotas", #selector(refreshAll))
+        _ = add("Personalizar…", #selector(contextSettings))
+        // Sem Claude ligado, o item fica desabilitado (nil action), como "Detalhar tempo restante".
+        let claude = add("Atualizar Claude", #selector(refreshClaude))
+        if dashboard.items.first(where: { $0.id == .claude })?.enabled != true { claude.action = nil }
+        _ = add("Reler cotas", #selector(refreshAll))
         menu.addItem(.separator())
-        _ = add("Sair do NexoBar", #selector(quit))
+        _ = add("Sair", #selector(quit))
         if let event { NSMenu.popUpContextMenu(menu, with: event, for: view) }
         else { menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY), in: view) }
     }
@@ -554,6 +557,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     @objc private func toggleResetNotices() { var value = dashboard.appearance; value.notifyResets.toggle(); dashboard.updateAppearance(value) }
     @objc private func refreshContext() { if let contextID { dashboard.refreshAI(id: contextID) } }
     @objc private func refreshAll() { dashboard.refreshAI() }
+    @objc private func refreshClaude() { dashboard.refreshAI(id: .claude) }
     @objc private func hideContext() {
         if var item = dashboard.items.first(where: { $0.id == contextID }) { item.enabled = false; dashboard.update(item) }
     }
@@ -599,42 +603,11 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         for url in urls where url.scheme == "nexobar" && url.host == "workers" {
             let parts = url.pathComponents.filter { $0 != "/" }
             if parts.count == 2, parts[0] == "posicao", let position = Int(parts[1]), (0..<WidgetLayoutConfig.positions).contains(position) {
-                openWorkerPosition(position)
+                // A posição clicada abre a página Widgets das configurações (plano, seção 5).
+                settingsNavigation.openWidget(position: position)
+                openSettings(page: .widgets)
             }
         }
-    }
-
-    private func openWorkerPosition(_ position: Int) {
-        workerWindow?.close()
-        let config = WidgetLayoutConfig.load()
-        let shown = WorkersLayout.arrange(WorkersTelemetry.loadAll(), config: config)
-        let currentWorker = shown.first { $0.position == position }
-        let current = currentWorker?.id
-        let sleeping = currentWorker.flatMap { w -> (id: String, name: String)? in
-            w.isStale(at: Date()) && WorkerWaker.canWake(w.id) ? (w.id, w.displayName) : nil
-        }
-        let options = shown.sorted { $0.id < $1.id }.map { (id: $0.id, name: WorkerSnapshot.defaultName(id: $0.id, host: $0.reading?.host)) }
-        let selected = config.ordem.indices.contains(position) ? config.ordem[position] ?? "" : ""
-        // No automático, a janela mostra (desabilitados) o apelido e as contas do PC que está no cartão.
-        let shownID = selected.isEmpty ? (current ?? "") : selected
-        let present = Dictionary(shown.map { w in (w.id, Set((w.reading?.ia?.contas ?? []).compactMap(\.cliente))) }, uniquingKeysWith: { a, _ in a })
-        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Posição \(position + 1) do widget"
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: WorkerPositionView(
-            position: position, sleeping: sleeping, options: options, selected: selected,
-            nickname: config.apelidos[shownID] ?? "",
-            hidden: config.hiddenAccounts(of: shownID), shownID: shownID, presentAccounts: present, config: config,
-            onSave: { [weak self, weak window] value in
-                try? value.save()
-                self?.workersWidget.reload()
-                window?.close()
-            },
-            onCancel: { [weak window] in window?.close() }))
-        window.center()
-        workerWindow = window
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     /// Abre a configuração; `page` escolhe a página, e sem ela mantém a que estava aberta.
@@ -645,7 +618,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.title = "Personalizar NexoBar"
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: SettingsView(model: dashboard, navigation: settingsNavigation))
+            window.contentView = NSHostingView(rootView: SettingsView(model: dashboard, navigation: settingsNavigation,
+                                                                      onWorkersChanged: { [weak self] in self?.workersWidget.reload() }))
             window.setContentSize(SettingsView.size)
             window.center()
             settingsWindow = window

@@ -39,6 +39,17 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 @MainActor
 final class SettingsNavigation: ObservableObject {
     @Published var page: SettingsPage = .overview
+    /// Posição (0 a 3) que a página Widgets mostra.
+    @Published var widgetPosition = 0
+    /// Muda a cada clique num cartão: a página Widgets recarrega os dados mesmo se já estiver aberta.
+    @Published private(set) var widgetOpened = 0
+
+    /// Abre a página Widgets na posição clicada; `openSettings(page:)` mostra a janela.
+    func openWidget(position: Int) {
+        widgetPosition = position
+        widgetOpened += 1
+        page = .widgets
+    }
 }
 
 struct SettingsNotice: Identifiable, Equatable {

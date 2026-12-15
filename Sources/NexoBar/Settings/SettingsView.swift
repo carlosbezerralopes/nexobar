@@ -3,6 +3,8 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var model: Dashboard
     @ObservedObject var navigation: SettingsNavigation
+    /// Recarrega o widget dos workers depois de gravar uma posição (`WidgetsPage`).
+    var onWorkersChanged: () -> Void = {}
     static let size = NSSize(width: 900, height: 720)
 
     var body: some View {
@@ -27,7 +29,7 @@ struct SettingsView: View {
     @ViewBuilder private var page: some View {
         switch navigation.page {
         case .overview: OverviewPage(model: model, open: { navigation.page = $0 })
-        case .widgets: WidgetsPage()
+        case .widgets: WidgetsPage(navigation: navigation, onSaved: onWorkersChanged)
         case .indicators: IndicatorsPage(model: model)
         case .menuBar: MenuBarPage(model: model)
         case .format: FormatPage(model: model)
@@ -105,19 +107,6 @@ struct OverviewPage: View {
                     }
                 }
                 if !topLevel.contains(where: \.enabled) { Text("Nenhum indicador ligado. Ligue em Indicadores.").foregroundStyle(.secondary).font(.callout) }
-            }
-        }.formStyle(.grouped)
-    }
-}
-
-struct WidgetsPage: View {
-    var body: some View {
-        Form {
-            Section("Widgets de mesa") {
-                Text("O NexoBar oferece dois widgets para a mesa do Mac: o dos workers (CPU, GPU, SSD, RAM, temperaturas e processos) e o da fila de trabalho. Adicione-os pela edição de widgets do macOS.")
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
-                Text("A posição de cada máquina no widget dos workers se edita clicando no cartão dela, no próprio widget.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }.formStyle(.grouped)
     }
