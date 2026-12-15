@@ -16,7 +16,7 @@ use nexobar_armazem::atomico::{
     registrar_log,
 };
 use nexobar_armazem::complementos::{self, Recusado};
-use nexobar_armazem::pastas::{Pastas, So};
+use nexobar_armazem::pastas::{Pastas, So, criar_pasta, criar_pasta_privada};
 use nexobar_armazem::pedidos;
 use nexobar_armazem::retencao::apagar_vencidos;
 use nexobar_armazem::trava::{ErroTrava, Trava, pid_do_servico};
@@ -54,6 +54,14 @@ const INTERVALO_LOG_REPETIDO_S: i64 = 3600;
 const ADIADOS_ATE_ERRO: u32 = 3;
 /// Um temporário do `servico.json` só é apagado depois deste tempo (outro processo pode gravar).
 const IDADE_TMP_CONFIG: Duration = Duration::from_secs(60);
+/// A pasta privada e o `pedidos/` dela (os visualizadores pedem consulta na pasta de saída).
+fn preparar_privada(vivo: &Path) -> std::io::Result<()> {
+    criar_pasta_privada(vivo)?;
+    criar_pasta(&vivo.join("pedidos"))
+}
+
+/// Arquivos que o serviço grava na pasta de saída (a canônica ou a privada).
+const ARQUIVOS_DE_SAIDA: [&str; 3] = ["atual.json", "ia.json", "estado.json"];
 /// O motor pergunta aos provedores quais contas existem a cada minuto.
 const INTERVALO_DESCOBERTA_S: i64 = 60;
 /// Intervalo da leitura de atividade das sessões locais.
@@ -280,6 +288,11 @@ pub struct Motor {
     consultando_gravado: Vec<String>,
     /// Trocas recusadas seguidas por destino (`Troca::Adiado`); zera no `Gravado`.
     adiados: HashMap<String, u32>,
+    /// A pasta privada (`vivo`) existe e tem a ACL do usuário. Só vale com `publicar` falso.
+    vivo_pronta: bool,
+    /// Os arquivos da pasta que deixou de valer ainda estão lá: apagar quando os da nova
+    /// estiverem gravados (partida e mudança de `publicar`).
+    migracao: bool,
 }
 
 impl fmt::Debug for Motor {
@@ -374,7 +387,8 @@ impl Motor {
             Ok(t) => t,
             Err(ErroTrava::EmUso) => {
                 return Err(ErroAbrir::JaEmExecucao {
-                    pid: pid_do_servico(&pastas.estado()),
+                    pid: pid_do_servico(&pastas.estado())
+                        .or_else(|| pid_do_servico(&pastas.vivo.join("estado.json"))),
                 });
             }
             Err(ErroTrava::Io(e)) => {
@@ -388,6 +402,11 @@ impl Motor {
         let mut carregador = Carregador::novo(pastas.servico_json());
         let (config, recusa) = carregador.iniciar(ident.codificacao());
         let inicio = deps.relogio.epoch();
+        let publicar = config.efetivo.publicar;
+        if !publicar {
+            preparar_privada(&pastas.vivo)
+                .map_err(|e| ErroAbrir::Io(format!("pasta privada inacessível ({})", e.kind())))?;
+        }
         let mut motor = Self {
             pastas,
             ident,
@@ -417,6 +436,8 @@ impl Motor {
             estado_sujo: true,
             consultando_gravado: Vec::new(),
             adiados: HashMap::new(),
+            vivo_pronta: !publicar,
+            migracao: true,
         };
         motor.limpar_temporarios_orfaos();
         motor.log(
@@ -439,8 +460,9 @@ impl Motor {
     /// Com a trava do serviço na mão, ninguém mais grava `atual.json`, `ia.json` ou
     /// `estado.json`; o `servico.json` também é gravado pela CLI, então só os temporários velhos.
     fn limpar_temporarios_orfaos(&self) {
-        for base in ["atual.json", "ia.json", "estado.json"] {
+        for base in ARQUIVOS_DE_SAIDA {
             limpar_temporarios(&self.pastas.telemetria, base, Duration::ZERO);
+            limpar_temporarios(&self.pastas.vivo, base, Duration::ZERO);
         }
         limpar_temporarios(&self.pastas.config, "servico.json", IDADE_TMP_CONFIG);
     }
@@ -487,6 +509,7 @@ impl Motor {
         if self.estado_sujo || self.consultando() != self.consultando_gravado {
             self.gravar_estado(agora);
         }
+        self.concluir_migracao(agora);
         passo
     }
 
@@ -503,11 +526,20 @@ impl Motor {
                 );
             }
             Recarga::Nova(config) => {
+                let publicava = self.config.efetivo.publicar;
                 self.config = *config;
+                if self.config.efetivo.publicar != publicava {
+                    self.trocar_saida(agora);
+                }
                 self.log(agora, "INFO", "configuração recarregada");
                 self.registrar_ajustes(agora);
                 let faixas = self.config.efetivo.faixas;
-                self.proximo_tique = self.ultimo_tique.map(|u| u + faixas.maquina_s);
+                if self.migracao {
+                    // Tique já: a pasta nova não espera a cadência para ter `atual.json`.
+                    self.proximo_tique = None;
+                } else {
+                    self.proximo_tique = self.ultimo_tique.map(|u| u + faixas.maquina_s);
+                }
                 for c in &mut self.contas {
                     if let Some(tentado) = c.tentado
                         && (c.erro.is_none() || c.cliente == "claude")
@@ -525,6 +557,106 @@ impl Motor {
         }
     }
 
+    /// `publicar` mudou: os três arquivos passam a sair na outra pasta. Marca a migração e força
+    /// a regravação do `ia.json`; o `atual.json` e o `estado.json` saem neste passo. Os da pasta
+    /// velha são apagados em [`Self::concluir_migracao`], quando os novos já existem.
+    fn trocar_saida(&mut self, agora: i64) {
+        let destino = if self.config.efetivo.publicar {
+            "canônica"
+        } else {
+            "privada"
+        };
+        self.log(
+            agora,
+            "INFO",
+            &format!("publicar mudou: saída na pasta {destino}"),
+        );
+        self.migracao = true;
+        self.ultimo_ia = None;
+        self.estado_sujo = true;
+        self.vivo_pronta = false;
+        self.adiados.remove("migracao");
+    }
+
+    /// Pasta que recebe `atual.json`, `ia.json` e `estado.json` com a configuração em vigor.
+    fn saida(&self) -> &Path {
+        if self.config.efetivo.publicar {
+            &self.pastas.telemetria
+        } else {
+            &self.pastas.vivo
+        }
+    }
+
+    /// Pasta que deixou de valer (a que `saida` não devolve).
+    fn pasta_velha(&self) -> &Path {
+        if self.config.efetivo.publicar {
+            &self.pastas.vivo
+        } else {
+            &self.pastas.telemetria
+        }
+    }
+
+    /// Cria a pasta privada, com a ACL do usuário, antes da primeira gravação nela. Sem ela, o
+    /// serviço não grava: nunca cai para a pasta canônica.
+    fn garantir_saida(&mut self, agora: i64) -> bool {
+        if self.config.efetivo.publicar || self.vivo_pronta {
+            return true;
+        }
+        match preparar_privada(&self.pastas.vivo) {
+            Ok(()) => {
+                self.vivo_pronta = true;
+                true
+            }
+            Err(e) => {
+                self.registrar_erro(
+                    agora,
+                    format!("pasta privada inacessível ({}): nada gravado", e.kind()),
+                );
+                false
+            }
+        }
+    }
+
+    /// Apaga os arquivos da pasta velha quando os da nova já estão no disco: `atual.json` e
+    /// `estado.json` gravados, `ia.json` gravado se o serviço já o montou. Falha de remoção
+    /// (leitor aberto no Windows) tenta de novo no passo seguinte e, na terceira, vira erro.
+    fn concluir_migracao(&mut self, agora: i64) {
+        if !self.migracao || self.estado_sujo || self.ultimo_tique.is_none() {
+            return;
+        }
+        let nova = self.saida().to_path_buf();
+        let pronta = |nome: &str| nova.join(nome).is_file();
+        if !pronta("atual.json") || !pronta("estado.json") {
+            return;
+        }
+        if self.ia_atual.is_some() && !pronta("ia.json") {
+            return;
+        }
+        let velha = self.pasta_velha().to_path_buf();
+        let mut falhou = false;
+        for nome in ARQUIVOS_DE_SAIDA {
+            limpar_temporarios(&velha, nome, Duration::ZERO);
+            match std::fs::remove_file(velha.join(nome)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => falhou = true,
+            }
+        }
+        if !falhou {
+            self.migracao = false;
+            self.adiados.remove("migracao");
+            return;
+        }
+        let n = self.adiados.entry("migracao".into()).or_insert(0);
+        *n += 1;
+        if *n == ADIADOS_ATE_ERRO {
+            self.registrar_erro(
+                agora,
+                "arquivos da pasta anterior não apagados: em uso".to_string(),
+            );
+        }
+    }
+
     fn registrar_ajustes(&mut self, agora: i64) {
         for a in self.config.ajustes.clone() {
             self.log(
@@ -538,7 +670,10 @@ impl Motor {
     // ---- contas de IA ----
 
     fn carregar_ia_anterior(&mut self, agora: i64) {
-        let Ok(bytes) = ler_limitado(&self.pastas.ia(), TAM_IA) else {
+        // Reinício logo depois de mudar `publicar`: o `ia.json` ainda pode estar na pasta velha.
+        let bytes = ler_limitado(&self.saida().join("ia.json"), TAM_IA)
+            .or_else(|_| ler_limitado(&self.pasta_velha().join("ia.json"), TAM_IA));
+        let Ok(bytes) = bytes else {
             return;
         };
         match ler::<Ia>(&bytes, true, Some(TAM_IA)) {
@@ -585,9 +720,12 @@ impl Motor {
     }
 
     fn consumir_pedidos(&mut self, agora: i64) {
-        let Ok(achados) = pedidos::consumir(&self.pastas.pedidos()) else {
-            return;
-        };
+        // A pasta de saída recebe os pedidos; a velha ainda pode ter um, logo depois da troca.
+        let mut achados = pedidos::consumir(&self.saida().join("pedidos")).unwrap_or_default();
+        if self.migracao {
+            let velhos = pedidos::consumir(&self.pasta_velha().join("pedidos"));
+            achados.extend(velhos.unwrap_or_default());
+        }
         for achado in achados {
             let (mut aceitas, mut ignoradas) = (0, 0);
             for c in &mut self.contas {
@@ -650,7 +788,7 @@ impl Motor {
             return;
         };
         let alvo = self.contas[i].alvo.clone();
-        let trava = self.pastas.ia_lock(&cliente);
+        let trava = self.saida().join(format!("ia.{cliente}.lock"));
         let tx = self.tx.clone();
         let tx_falha = self.tx.clone();
         let id = alvo.id.clone();
@@ -754,7 +892,9 @@ impl Motor {
         for v in novo.violacoes() {
             self.registrar_erro(agora, format!("ia.json fora das regras da rev 2: {v:?}"));
         }
-        let gravado = self.gravar(&self.pastas.ia(), &novo, Some(TAM_IA), "ia.json", agora);
+        let destino = self.saida().join("ia.json");
+        let gravado = self.garantir_saida(agora)
+            && self.gravar(&destino, &novo, Some(TAM_IA), "ia.json", agora);
         if gravado {
             self.ultimo_ia = Some(novo.clone());
         }
@@ -878,13 +1018,20 @@ impl Motor {
         let leitura = self.sensores.ler();
         let leitura = self.sanear_leitura(leitura, agora);
         let hora = self.relogio.local(agora);
-        let extra = self.mesclar_complementos(agora, faixas.maquina_s);
+        // Sem publicação: sem complementos e sem histórico (contrato, seção 4).
+        let publicar = self.config.efetivo.publicar;
+        let extra = if publicar {
+            self.mesclar_complementos(agora, faixas.maquina_s)
+        } else {
+            self.sem_complementos()
+        };
         let atual = self.montar_atual(leitura, agora, hora.iso, extra);
         let gravado = self.gravar_atual(&atual, agora);
 
-        if self
-            .ultimo_historico
-            .is_none_or(|t| agora - t >= faixas.historico_s)
+        if publicar
+            && self
+                .ultimo_historico
+                .is_none_or(|t| agora - t >= faixas.historico_s)
         {
             // O histórico é da máquina: sem o bloco `ia`, que já tem arquivo próprio.
             let linha = Atual {
@@ -926,6 +1073,14 @@ impl Motor {
         self.proximo_tique = Some(agora + faixas.maquina_s);
         self.estado_sujo = true;
         gravado
+    }
+
+    fn sem_complementos(&mut self) -> Map<String, Value> {
+        if !self.complementos_fora.is_empty() {
+            self.complementos_fora.clear();
+            self.estado_sujo = true;
+        }
+        Map::new()
     }
 
     fn mesclar_complementos(&mut self, agora: i64, maquina_s: i64) -> Map<String, Value> {
@@ -1003,7 +1158,10 @@ impl Motor {
 
     /// Grava o `atual.json`. Acima de 64 KiB, grava sem o bloco `ia` e registra o erro.
     fn gravar_atual(&mut self, atual: &Atual, agora: i64) -> bool {
-        let destino = self.pastas.atual();
+        if !self.garantir_saida(agora) {
+            return false;
+        }
+        let destino = self.saida().join("atual.json");
         let cod = self.ident.codificacao();
         let bytes = match para_linha(atual, cod, Some(TAM_ATUAL)) {
             Ok(b) => b,
@@ -1078,7 +1236,9 @@ impl Motor {
             extra,
         };
         // Gravação adiada ou com erro: o estado continua sujo e o tique seguinte tenta de novo.
-        if self.gravar(&self.pastas.estado(), &estado, None, "estado.json", agora) {
+        let destino = self.saida().join("estado.json");
+        if self.garantir_saida(agora) && self.gravar(&destino, &estado, None, "estado.json", agora)
+        {
             self.estado_sujo = false;
             self.consultando_gravado = consultando;
         }

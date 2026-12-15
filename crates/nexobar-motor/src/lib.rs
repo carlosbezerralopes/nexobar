@@ -19,7 +19,7 @@
 //! | Chave | Conteúdo |
 //! |---|---|
 //! | `maquina_s`, `ia_s`, `historico_s`, `retencao_dias` | Cadências efetivas, já dentro da faixa |
-//! | `publicar` | Valor do `servico.json` (o modo sem publicação ainda não existe) |
+//! | `publicar` | Valor do `servico.json`; falso grava `atual.json`, `ia.json` e `estado.json` na pasta privada |
 //! | `ajustes` | `[{campo, de, para}]` dos valores que o serviço trouxe para a faixa |
 //! | `proximo` | `{ "<id da conta>": epoch }` |
 //! | `complementos_fora` | `[{nome, motivo}]` dos complementos deixados fora da mescla |

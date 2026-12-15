@@ -769,6 +769,7 @@ fn criar_pastas_de_estado_e_idempotente() {
     let p = Pasta::nova();
     let pastas = Pastas {
         telemetria: p.0.join("a/b/telemetria"),
+        vivo: p.0.join("vivo"),
         config: p.0.join("cfg"),
     };
     pastas.criar().unwrap();

@@ -1,6 +1,7 @@
 //! `nexobar pedir <cliente|todos>`: cria o pedido de consulta de IA em `pedidos/` (contrato,
 //! seção 3). O serviço consome o arquivo no tique seguinte.
 
+use nexobar_armazem::pastas::criar_pasta_privada;
 use nexobar_armazem::pedidos;
 use nexobar_contrato::estado::{CLIENTES, Pedido};
 use std::process::ExitCode;
@@ -24,7 +25,15 @@ pub(crate) fn executar(args: &[String]) -> ExitCode {
     let Ok(pastas) = crate::pastas_ou_falha() else {
         return ExitCode::FAILURE;
     };
-    match pedidos::pedir(&pastas.pedidos(), &pedido) {
+    // `pedidos/` fica na pasta de saída que o `servico.json` indica; a privada nasce com a ACL.
+    let saida = pastas.saida_conforme_servico().to_path_buf();
+    if saida == pastas.vivo
+        && let Err(e) = criar_pasta_privada(&saida)
+    {
+        eprintln!("nexobar pedir: pasta privada inacessível ({})", e.kind());
+        return ExitCode::FAILURE;
+    }
+    match pedidos::pedir(&saida.join("pedidos"), &pedido) {
         Ok(()) => {
             println!("pedido criado: {}", pedido.nome_arquivo());
             ExitCode::SUCCESS

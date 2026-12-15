@@ -28,11 +28,15 @@ impl So {
     };
 }
 
-/// Pasta do estado (`telemetria`) e pasta da configuração (`nexobar`).
+/// Pasta do estado (`telemetria`), pasta privada de saída (`vivo`) e pasta da configuração
+/// (`nexobar`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pastas {
     /// Pasta de `atual.json`, `ia.json`, `estado.json`, histórico, `pedidos/` e demais.
     pub telemetria: PathBuf,
+    /// Pasta privada de `atual.json`, `ia.json` e `estado.json` com `publicar` desligado (seção 4
+    /// do contrato). Só o usuário acessa; sem histórico, complementos nem remotos.
+    pub vivo: PathBuf,
     /// Pasta de `servico.json`.
     pub config: PathBuf,
 }
@@ -78,7 +82,49 @@ impl Pastas {
                 None => home()?.join(".config").join("nexobar"),
             },
         };
-        Some(Self { telemetria, config })
+        let vivo = match valor("NEXOBAR_VIVO") {
+            Some(d) => PathBuf::from(d),
+            // Pasta de teste: a privada fica ao lado, nunca na pasta real do usuário.
+            None if valor("TELEMETRIA_DIR").is_some() => irma_privada(&telemetria),
+            None => match so {
+                So::Linux => match xdg("XDG_RUNTIME_DIR") {
+                    Some(base) => base.join("nexobar"),
+                    None => home()?.join(".local").join("state").join("nexobar-vivo"),
+                },
+                So::Macos => home()?
+                    .join("Library")
+                    .join("Caches")
+                    .join("NexoBar")
+                    .join("vivo"),
+                So::Windows => match valor("LOCALAPPDATA") {
+                    Some(base) => PathBuf::from(base),
+                    None => home()?.join("AppData").join("Local"),
+                }
+                .join("NexoBar")
+                .join("vivo"),
+            },
+        };
+        Some(Self {
+            telemetria,
+            vivo,
+            config,
+        })
+    }
+
+    /// Pasta de saída que o `servico.json` indica: `vivo` com `publicar` falso, `telemetria` nos
+    /// demais casos (arquivo ausente, ilegível ou sem a chave). É a pasta que os leitores do
+    /// NexoBar abrem.
+    pub fn saida_conforme_servico(&self) -> &Path {
+        let desligado = std::fs::read(self.servico_json())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v.get("publicar").and_then(serde_json::Value::as_bool))
+            == Some(false);
+        if desligado {
+            &self.vivo
+        } else {
+            &self.telemetria
+        }
     }
 
     /// `servico.json`.
@@ -146,6 +192,67 @@ impl Pastas {
     }
 }
 
+/// `<pasta>-vivo`, ao lado da pasta de teste.
+fn irma_privada(telemetria: &Path) -> PathBuf {
+    match telemetria.file_name() {
+        Some(nome) => {
+            let mut novo = nome.to_os_string();
+            novo.push("-vivo");
+            telemetria.with_file_name(novo)
+        }
+        None => telemetria.join("vivo"),
+    }
+}
+
+/// Cria a pasta privada: `0700` no POSIX; no Windows, ACL só do usuário, sem herança. Numa pasta
+/// que já existe, refaz o acesso, para que uma ACL alterada não passe.
+pub fn criar_pasta_privada(pasta: &Path) -> std::io::Result<()> {
+    criar_pasta(pasta)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(pasta, std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(windows)]
+    restringir_ao_usuario(pasta)?;
+    Ok(())
+}
+
+/// `icacls <pasta> /inheritance:r /grant:r *<SID>:(OI)(CI)F`: remove a herança e deixa só o
+/// usuário atual. Sem `unsafe`, o armazém chama os utilitários do sistema.
+#[cfg(windows)]
+fn restringir_ao_usuario(pasta: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const SEM_JANELA: u32 = 0x0800_0000;
+    let falha = |m: &str| std::io::Error::other(m.to_string());
+    let quem = Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .creation_flags(SEM_JANELA)
+        .output()?;
+    let texto = String::from_utf8_lossy(&quem.stdout).into_owned();
+    let sid = texto
+        .split(',')
+        .nth(1)
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| {
+            s.starts_with("S-1-") && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        .ok_or_else(|| falha("SID do usuário não identificado"))?;
+    let saida = Command::new("icacls")
+        .arg(pasta)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("*{sid}:(OI)(CI)F"))
+        .arg("/q")
+        .creation_flags(SEM_JANELA)
+        .output()?;
+    if saida.status.success() {
+        Ok(())
+    } else {
+        Err(falha("icacls recusou a ACL da pasta privada"))
+    }
+}
+
 /// Cria a pasta e as ausentes acima dela. `0700` no POSIX; ACL do perfil no Windows.
 pub fn criar_pasta(pasta: &Path) -> std::io::Result<()> {
     let mut b = std::fs::DirBuilder::new();
@@ -185,6 +292,25 @@ mod testes {
     }
 
     #[test]
+    fn pasta_privada_por_so() {
+        let e = [("USERPROFILE", "C:/u"), ("LOCALAPPDATA", "C:/u/L")];
+        let p = Pastas::resolver(So::Windows, amb(&e)).unwrap();
+        assert_eq!(p.vivo, Path::new("C:/u/L/NexoBar/vivo"));
+        let p = Pastas::resolver(So::Windows, amb(&[("USERPROFILE", "C:/u")])).unwrap();
+        assert_eq!(p.vivo, Path::new("C:/u/AppData/Local/NexoBar/vivo"));
+        let p = Pastas::resolver(So::Macos, amb(&[("HOME", "/h")])).unwrap();
+        assert_eq!(p.vivo, Path::new("/h/Library/Caches/NexoBar/vivo"));
+        let e = [("HOME", "/h"), ("XDG_RUNTIME_DIR", "/run/user/1")];
+        let p = Pastas::resolver(So::Linux, amb(&e)).unwrap();
+        assert_eq!(p.vivo, Path::new("/run/user/1/nexobar"));
+        let p = Pastas::resolver(So::Linux, amb(&[("HOME", "/h")])).unwrap();
+        assert_eq!(p.vivo, Path::new("/h/.local/state/nexobar-vivo"));
+        let e = [("HOME", "/h"), ("NEXOBAR_VIVO", "/v")];
+        let p = Pastas::resolver(So::Linux, amb(&e)).unwrap();
+        assert_eq!(p.vivo, Path::new("/v"));
+    }
+
+    #[test]
     fn xdg_so_no_linux_e_se_absoluto() {
         let e = [
             ("HOME", "/h"),
@@ -213,6 +339,7 @@ mod testes {
         ];
         let p = Pastas::resolver(So::Linux, amb(&e)).unwrap();
         assert_eq!(p.atual(), Path::new("/t/atual.json"));
+        assert_eq!(p.vivo, Path::new("/t-vivo"));
         assert_eq!(p.servico_json(), Path::new("/c/servico.json"));
         assert_eq!(p.ia_lock("claude"), Path::new("/t/ia.claude.lock"));
         let vazia = [("TELEMETRIA_DIR", ""), ("HOME", "/h")];

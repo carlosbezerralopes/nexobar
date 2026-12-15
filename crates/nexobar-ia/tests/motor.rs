@@ -99,6 +99,7 @@ fn python() -> &'static str {
 fn rodar(p: &Pasta, servico_json: &str) -> (PathBuf, PathBuf, Value) {
     let pastas = Pastas {
         telemetria: p.0.join("tel"),
+        vivo: p.0.join("vivo"),
         config: p.0.join("cfg"),
     };
     fs::create_dir_all(&pastas.config).unwrap();
@@ -217,6 +218,7 @@ fn cli_ausente_vira_conta_com_erro_curto_e_o_conferidor_passa() {
     let vazio: Arc<dyn Localizador> = Arc::new(LocalizadorFixo::vazio());
     let pastas = Pastas {
         telemetria: p.0.join("tel"),
+        vivo: p.0.join("vivo"),
         config: p.0.join("cfg"),
     };
     let ident = Identidade {

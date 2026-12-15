@@ -14,7 +14,10 @@ pub(crate) fn executar() -> ExitCode {
     let Ok(pastas) = crate::pastas_ou_falha() else {
         return ExitCode::FAILURE;
     };
-    let bytes = match ler_limitado(&pastas.estado(), TAM_ATUAL) {
+    let bytes = match ler_limitado(
+        &pastas.saida_conforme_servico().join("estado.json"),
+        TAM_ATUAL,
+    ) {
         Ok(b) => b,
         Err(_) => {
             eprintln!(

@@ -918,6 +918,7 @@ fn ia_json_traz_atividade_por_conta_sem_vazar_texto_e_o_conferidor_passa() {
 
     let pastas = Pastas {
         telemetria: p.0.join("tel"),
+        vivo: p.0.join("vivo"),
         config: p.0.join("cfg"),
     };
     fs::create_dir_all(&pastas.config).unwrap();
@@ -1014,6 +1015,7 @@ impl Provedor for Fixo {
 fn ia_apos_dois_passos(raiz: &Path, provedor: Arc<dyn Provedor>, relogio: &Arc<Falso>) -> Value {
     let pastas = Pastas {
         telemetria: raiz.join("tel"),
+        vivo: raiz.join("vivo"),
         config: raiz.join("cfg"),
     };
     fs::create_dir_all(&pastas.config).unwrap();
