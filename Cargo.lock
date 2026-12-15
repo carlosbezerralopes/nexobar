@@ -160,6 +160,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexobar-ia"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "nexobar-contrato",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nexobar-motor"
 version = "0.0.0"
 dependencies = [

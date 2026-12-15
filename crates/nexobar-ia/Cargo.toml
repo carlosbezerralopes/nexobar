@@ -1,0 +1,17 @@
+[package]
+name = "nexobar-ia"
+version = "0.0.0"
+description = "Parsers puros das cotas de IA e identidade das contas do Claude para o serviço do NexoBar. Sem processo; só lê arquivo de configuração não secreto."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff = "1"
+nexobar-contrato = { version = "0.0.0", path = "../nexobar-contrato" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true
