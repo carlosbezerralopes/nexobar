@@ -429,13 +429,31 @@ pub fn cmd_saneado(cmdline: &[u8], home: Option<&str>) -> String {
     sem_home.chars().take(120).collect()
 }
 
+/// Troca `h` por `~` só em limite de componente: o próximo caractere é `/`, espaço ou o fim.
+fn trocar_home(texto: &str, h: &str) -> String {
+    let mut saida = String::with_capacity(texto.len());
+    let mut resto = texto;
+    while let Some(i) = resto.find(h) {
+        let depois = &resto[i + h.len()..];
+        saida.push_str(&resto[..i]);
+        if depois.is_empty() || depois.starts_with(['/', ' ']) {
+            saida.push('~');
+        } else {
+            saida.push_str(h);
+        }
+        resto = depois;
+    }
+    saida.push_str(resto);
+    saida
+}
+
 fn sem_pasta_pessoal(texto: &str, home: Option<&str>) -> String {
     let mut r = texto.to_string();
     if let Some(h) = home
         .map(|h| h.trim_end_matches('/'))
         .filter(|h| h.len() > 1)
     {
-        r = r.replace(h, "~");
+        r = trocar_home(&r, h);
     }
     for base in ["/home/", "/Users/"] {
         let mut saida = String::with_capacity(r.len());
@@ -806,6 +824,11 @@ mod testes {
         );
         assert_eq!(c, "~/.local/bin/python3 ~/app/coletor.py --x ~/y");
         assert!(!c.contains("fulano") && !c.contains("outra"));
+        // Prefixo de outro usuário não vaza o resto do nome; o fim da linha também troca.
+        let c = cmd_saneado(b"/home/carlosb/x\0/home/carlos", Some("/home/carlos"));
+        assert_eq!(c, "~/x ~");
+        let c = cmd_saneado(b"/root/x\0/rootx", Some("/root"));
+        assert_eq!(c, "~/x /rootx");
         let mac = cmd_saneado(b"/Users/beltrano/bin/x\0a", None);
         assert_eq!(mac, "~/bin/x a");
         // Sem pasta pessoal, o texto fica como está; controles somem; o corte é 120.

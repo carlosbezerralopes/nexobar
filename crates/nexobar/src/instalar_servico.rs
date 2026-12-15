@@ -123,9 +123,22 @@ fn unidade(
         }
     }
     u.push_str(
-        "Restart=always\nRestartSec=5\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=default.target\n",
+        "Restart=always\nRestartSec=5\nRestartPreventExitStatus=2 3\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=default.target\n",
     );
     Ok(u)
+}
+
+/// Passos do `systemctl --user`. `enable --now` não reinicia unidade já ativa: com a unidade
+/// mudada, o `restart` faz o processo ler o `ExecStart` e o `Environment` novos.
+fn passos(mudou: bool, sem_ativar: bool) -> Vec<Vec<&'static str>> {
+    let mut v = vec![vec!["daemon-reload"]];
+    if !sem_ativar {
+        v.push(vec!["enable", "--now", NOME_DA_UNIDADE]);
+        if mudou {
+            v.push(vec!["restart", NOME_DA_UNIDADE]);
+        }
+    }
+    v
 }
 
 fn pasta_das_unidades() -> Option<PathBuf> {
@@ -236,12 +249,8 @@ pub(crate) fn executar(args: &[String]) -> ExitCode {
             "já estava em dia"
         }
     );
-    let passos: &[&[&str]] = if o.sem_ativar {
-        &[&["daemon-reload"]]
-    } else {
-        &[&["daemon-reload"], &["enable", "--now", NOME_DA_UNIDADE]]
-    };
-    for p in passos {
+    let passos = passos(mudou, o.sem_ativar);
+    for p in &passos {
         if let Err(m) = systemctl(p) {
             eprintln!("nexobar instalar-servico: {m}");
             return ExitCode::FAILURE;
@@ -263,8 +272,26 @@ mod testes {
         let u = unidade(Path::new("/home/u/.local/bin/nexobar"), None, None).unwrap();
         assert_eq!(
             u,
-            "[Unit]\nDescription=NexoBar: serviço de telemetria\n\n[Service]\nType=simple\nExecStart=\"/home/u/.local/bin/nexobar\" servico\nEnvironment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nRestart=always\nRestartSec=5\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=default.target\n"
+            "[Unit]\nDescription=NexoBar: serviço de telemetria\n\n[Service]\nType=simple\nExecStart=\"/home/u/.local/bin/nexobar\" servico\nEnvironment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nRestart=always\nRestartSec=5\nRestartPreventExitStatus=2 3\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=default.target\n"
         );
+    }
+
+    #[test]
+    fn passos_conforme_mudanca_e_ativacao() {
+        let u = NOME_DA_UNIDADE;
+        let recarregar = vec!["daemon-reload"];
+        let ativar = vec!["enable", "--now", u];
+        let reiniciar = vec!["restart", u];
+        assert_eq!(
+            passos(false, false),
+            vec![recarregar.clone(), ativar.clone()]
+        );
+        assert_eq!(
+            passos(true, false),
+            vec![recarregar.clone(), ativar, reiniciar]
+        );
+        assert_eq!(passos(true, true), vec![recarregar.clone()]);
+        assert_eq!(passos(false, true), vec![recarregar]);
     }
 
     #[test]

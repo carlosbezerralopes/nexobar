@@ -142,9 +142,13 @@ fn erro_c(r: libc::c_int) -> io::Result<libc::c_int> {
 fn abrir_pty() -> io::Result<(OwnedFd, OwnedFd)> {
     // SAFETY: chamadas simples de libc; cada retorno é verificado e o fd novo tem posse única.
     unsafe {
-        let m = erro_c(libc::posix_openpt(
-            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
-        ))?;
+        // A libc da Apple só aceita `O_RDWR | O_NOCTTY` no `posix_openpt` (EINVAL com outras
+        // flags): fora do Linux, o `CLOEXEC` vem do `fcntl` logo abaixo, com janela não atômica.
+        #[cfg(target_os = "linux")]
+        let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+        #[cfg(not(target_os = "linux"))]
+        let flags = libc::O_RDWR | libc::O_NOCTTY;
+        let m = erro_c(libc::posix_openpt(flags))?;
         let master = OwnedFd::from_raw_fd(m);
         erro_c(libc::grantpt(m))?;
         erro_c(libc::unlockpt(m))?;
