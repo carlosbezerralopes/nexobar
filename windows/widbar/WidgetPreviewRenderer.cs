@@ -130,19 +130,30 @@ internal sealed class WidgetPreviewRenderer
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center,
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center };
         button.Click += (_, _) => { ActivationLog.Write("célula: Click"); activate(new AppCommand(AppCommand.Settings, "widgets", slot, item.Id)); };
-        InputTrace.Attach(button, "célula", leftOnly: true);
         // A left press holds the rebuild until release or capture loss, so the button that got the press also gets the Click.
         bool pressed = false;
+        long pressTick = 0;
+        InputTrace.Attach(button, "célula", leftOnly: true, detail: e =>
+        {
+            var point = e.GetCurrentPoint(button);
+            var position = point.Position;
+            bool inside = position.X >= 0 && position.Y >= 0 && position.X <= button.ActualWidth && position.Y <= button.ActualHeight;
+            // The press line itself carries no interval: pressTick still holds the previous press there.
+            bool afterPress = pressTick != 0 && !point.Properties.IsLeftButtonPressed;
+            return "IsPressed=" + button.IsPressed + ", sobre=" + button.IsPointerOver + ", dentro=" + inside +
+                ", na árvore=" + (button.XamlRoot is not null) + (afterPress ? ", " + (Environment.TickCount64 - pressTick) + " ms do press" : "");
+        });
         void Release() { if (!pressed) return; pressed = false; CellReleased(); }
         button.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
         {
             if (pressed || !e.GetCurrentPoint(button).Properties.IsLeftButtonPressed) return;
-            pressed = true; CellPressed();
+            pressed = true; pressTick = Environment.TickCount64; CellPressed();
         }), true);
         button.AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => Release()), true);
         button.AddHandler(UIElement.PointerCaptureLostEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => Release()), true);
         button.AddHandler(UIElement.PointerCanceledEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => Release()), true);
-        button.Unloaded += (_, _) => Release();
+        // Logged only while pressed: a cell replaced between press and release explains a lost Click; every rebuild would be noise.
+        button.Unloaded += (_, _) => { if (pressed) ActivationLog.Write("célula: Unloaded com o botão pressionado"); Release(); };
         // A new menu for every opening: a MenuFlyout shown again ignored mouse clicks on its items (host test 15/12/2026:
         // first opening of each menu 4 of 4, reopenings 0 of 6; press and release reached the item, Click did not).
         MenuFlyout? menu = null;

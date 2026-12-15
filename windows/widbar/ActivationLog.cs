@@ -6,7 +6,9 @@ namespace NexoBar.Widget;
 // Entries carry no account data and no user profile path (AppActivation.Redact).
 internal static class ActivationLog
 {
-    private const long MaxBytes = 256 * 1024;
+    // Two generations of 4 MiB: with 256 KiB and one generation, 20 min of a host test round were lost (15/12/2026,
+    // two companions and many clicks; 01:52 to 02:12 had no copy). Each file holds hours of that load.
+    private const long MaxBytes = 4 * 1024 * 1024;
     private static readonly object Gate = new();
     private static string? path;
 
@@ -25,7 +27,11 @@ internal static class ActivationLog
                 {
                     path ??= Resolve();
                     var info = new FileInfo(path);
-                    if (info.Exists && info.Length > MaxBytes) File.Move(path, path + ".1", overwrite: true);
+                    if (info.Exists && info.Length > MaxBytes)
+                    {
+                        if (File.Exists(path + ".1")) File.Move(path + ".1", path + ".2", overwrite: true);
+                        File.Move(path, path + ".1", overwrite: true);
+                    }
                     File.AppendAllText(path, line + Environment.NewLine);
                 }
                 return;
