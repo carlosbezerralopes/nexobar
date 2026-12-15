@@ -316,15 +316,14 @@ private final class StatusIndicatorButton: NSButton {
         default: activityColor = nil
         }
         let quota = QuotaBarPresentation(windows: reading.windows)
-        let hasAccountWindows = quota.primary != nil || quota.secondary != nil
-            || [.claude, .codex].contains(item.id)
-        let displayedWindows = quota.availableWindows
-        stacked = item.id.isAI && displayedWindows.count > 1 && layout == .stacked
+        let displayedWindows = item.id == .antigravity ? reading.windows : quota.availableWindows
+        let usesQuotaRows = !displayedWindows.isEmpty || [.claude, .codex, .antigravity].contains(item.id)
+        stacked = item.id.isAI && displayedWindows.count == 2 && layout == .stacked
         let prefix = item.showLabel ? item.label + " " : ""
         let plan = appearance.showPlan && item.id.isAI ? reading.plan : nil
         side = plan.map { text($0, percent: nil, stale: reading.isStale, size: 9) }
         let stale = reading.isStale
-        if item.id.isAI && hasAccountWindows {
+        if item.id.isAI && usesQuotaRows {
             if displayedWindows.isEmpty {
                 rows = [text(prefix + "—", percent: nil, stale: stale, size: 11)]
             } else {
@@ -357,10 +356,10 @@ private final class StatusIndicatorButton: NSButton {
             "\(name): \(QuotaBarPresentation.value(for: window)) · renova em \(QuotaBarPresentation.remainingTime(reset: window?.resetsAt, now: now, detailedTime: true))"
         }
         let secondaryName = quota.secondary?.durationMinutes == 10080 || ["seven_day", "weekly_all"].contains(quota.secondary?.id ?? "") ? "Semanal" : "Secundária"
-        let accountDescriptions = displayedWindows.map { window in
+        let quotaDescriptions = displayedWindows.map { window in
             quotaDescription(window, name: window == quota.secondary ? secondaryName : window.name)
         }
-        let values = hasAccountWindows ? accountDescriptions : reading.windows.map { quotaDescription($0, name: $0.name) }
+        let values = usesQuotaRows ? quotaDescriptions : reading.windows.map { quotaDescription($0, name: $0.name) }
         let activity = reading.activity.map { "Atividade: \($0.summary)" }
         toolTip = ([item.label, reading.detail] + values + (stale ? ["Leitura antiga"] : []) + (activity.map { [$0] } ?? [])).filter { !$0.isEmpty }.joined(separator: "\n")
         if let childReading {
@@ -368,8 +367,8 @@ private final class StatusIndicatorButton: NSButton {
         }
         setAccessibilityLabel(item.label + (plan.map { " " + $0 } ?? ""))
         let accessibleValues: String
-        if item.id.isAI && hasAccountWindows {
-            accessibleValues = accountDescriptions.joined(separator: ", ")
+        if item.id.isAI && usesQuotaRows {
+            accessibleValues = quotaDescriptions.joined(separator: ", ")
         } else { accessibleValues = rows.map(\.string).joined(separator: ", ") }
         setAccessibilityValue(accessibleValues + (stale ? ", leitura antiga" : "") + (activity.map { ", " + $0 } ?? ""))
         measure()

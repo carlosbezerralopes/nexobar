@@ -82,6 +82,10 @@ Testes com fixtures e serviços simulados não comprovam a abertura pelo shell. 
 | Antigravity | `agy --print /usage` (0.7.2) | Só a sessão da CLI `agy` já logada; uma linha por limite, mostrando o usado (a CLI informa o restante). |
 | Cursor, Grok, OpenCode Go, GLM | Indisponível | Nenhuma interface segura validada no Windows neste ciclo. |
 
+Para Codex, Kiro e Antigravity, o leitor procura no PATH do processo e depois no PATH registrado no Windows, nessa ordem. Ele aceita o shim `codex.cmd` do npm. Kiro usa `kiro-cli` e Antigravity usa `agy`.
+
+Rode `NexoBar.exe --diagnose-ai --output <arquivo-absoluto.json>` para verificar a descoberta dos três executáveis. O diagnóstico sai com 0 se encontrar todos e 1 se faltar algum. Ele não inicia as CLIs nem verifica login ou cotas.
+
 Claude abre um terminal invisível de 160×80, envia somente `/usage` após reconhecer o prompt inicial confiável, aguarda terminar a atualização e um frame estável por 1s, e encerra a árvore própria. Limites: 45s e 512KiB de saída total, sem gravar transcrição. O parser VT incremental considera somente o frame atual; login, trust, setup e falhas de carregamento interrompem a consulta sem responder. O cliente usa sua própria autenticação interna; o NexoBar não lê credenciais, não faz login e não envia prompts ao modelo. RemoteControl e atualização automática são desativados somente no auxiliar; `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` não é usado porque impediu a leitura medida no Mac.
 
 As demais consultas têm stdin fechado, timeout de 20s e saída limitada a 512KiB; o Codex recebe apenas RPC fixo. Todos os processos são criados suspensos e vinculados a um Job kill-on-close antes de executar. Leitura e controle ConPTY usam canais separados, com drenagem concorrente durante o encerramento inclusive nas versões anteriores ao Windows 11 24H2. Timeout, cancelamento, saída precoce e Sair encerram os processos próprios. Falhas substituem a leitura por indisponível; não recuperam cota antiga. Claude é consultado a cada 5min ou por **Atualizar Claude**; os demais provedores, a cada minuto quando habilitados.

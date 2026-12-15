@@ -109,18 +109,21 @@ enum AIProviderIntegrations {
     }
     static func antigravityCLI(_ text: String, now: Date) throws -> IndicatorReading {
         let clean = text.replacingOccurrences(of: "\u{001B}\\[[0-9;:?]*[ -/]*[@-~]|\u{001B}\\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\\\)|\u{001B}[()][0-9A-Za-z]", with: "", options: .regularExpression)
-        guard clean.contains("Quota:") else { throw AIReadError.malformed }
+        let lower = clean.lowercased()
+        guard !["not logged in", "login required", "please log in", "sign in"].contains(where: lower.contains) else {
+            throw AIReadError.authentication
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm z"
+        formatter.isLenient = false
         let windows = clean.components(separatedBy: .newlines).compactMap { line -> QuotaWindow? in
-            let groups = AIUsageParser.captures(line, pattern: #"^\s*(.+?Limit) Remaining\s+(\d+(?:\.\d+)?)%\s+(.+?)\s*$"#)
-            guard groups.count == 3, let remaining = Double(groups[1]), (0...100).contains(remaining) else { return nil }
-            let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.isLenient = false
-            var reset = AIUsageParser.date(groups[2])
-            if reset == nil {
-                formatter.dateFormat = "yyyy-MM-dd HH:mm z"; reset = formatter.date(from: groups[2])
-            }
-            guard let reset else { return nil }
-            let duration: Double? = groups[0].contains("Weekly") ? 10080 : groups[0].contains("Five Hour") ? 300 : nil
-            return QuotaWindow(name: groups[0], usedPercent: 100 - remaining, resetsAt: reset, id: groups[0], durationMinutes: duration)
+            let groups = AIUsageParser.captures(line, pattern: #"^\s*(.*?Limit) Remaining\s+(\d+(?:\.\d+)?)%(?:\s+(.+?))?\s*$"#)
+            guard groups.count >= 2, let remaining = Double(groups[1]), (0...100).contains(remaining) else { return nil }
+            let name = groups[0].split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let reset = groups.dropFirst(2).first.flatMap { AIUsageParser.date($0) ?? formatter.date(from: $0) }
+            let duration: Double? = name.contains("Weekly") ? 10080 : name.contains("Five Hour") ? 300 : nil
+            return QuotaWindow(name: name, usedPercent: 100 - remaining, resetsAt: reset, id: name, durationMinutes: duration)
         }
         return try AIUsageParser.reading(.antigravity, windows: windows, headline: windows.first?.usedPercent, now: now, source: "Antigravity CLI /usage · percentual utilizado")
     }
