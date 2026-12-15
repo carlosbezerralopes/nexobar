@@ -11,7 +11,7 @@ internal sealed class WidgetSettingsView : UserControl
 {
     internal WidgetSettingsView(IWidgetSettingsContext context, WidgetInstanceSettings settings, WidgetGroup group,
         Func<DisplaySnapshot?> readOptions, Func<string, Task<DisplaySnapshot?>> readSlot,
-        Func<string> readMeasurement, Func<Action, Action> subscribe)
+        Func<string> readMeasurement, Func<AppCommand, Task<string?>> deliver, Func<Action, Action> subscribe)
     {
         string slotChoice = settings.Slot;
         var frames = new Dictionary<string, DisplaySnapshot>();
@@ -22,7 +22,19 @@ internal sealed class WidgetSettingsView : UserControl
         var panel = new StackPanel { Margin = new Thickness(20), Spacing = 12 };
         var title = new TextBlock { FontSize = 20, TextWrapping = TextWrapping.Wrap };
         panel.Children.Add(title);
-        var slotLabel = new TextBlock { Text = "Slot mostrado por este widget" };
+        // Customizing happens in the NexoBar app. This click only delivers a command: it never saves or touches the draft.
+        var customize = new Button { Content = "Personalizar no NexoBar" };
+        var customizeResult = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        customize.Click += async (_, _) =>
+        {
+            customize.IsEnabled = false;
+            try { customizeResult.Text = await deliver(new AppCommand(AppCommand.Settings, "widgets", Resolved())) ?? ""; }
+            catch (Exception) { customizeResult.Text = AppActivation.FallbackText; }
+            finally { customize.IsEnabled = true; }
+        };
+        panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { customize, customizeResult } });
+        panel.Children.Add(new TextBlock { Text = "Só esta cópia", FontSize = 16, Margin = new Thickness(0, 8, 0, 0) });
+        var slotLabel = new TextBlock { Text = "Slot mostrado" };
         var slotBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         for (int n = 0; n < 4; n++) slotBox.Items.Add(new ComboBoxItem());
         slotBox.SelectedIndex = slotChoice == WidgetInstanceSettings.AutoSlot ? 0 : int.Parse(slotChoice);
@@ -30,7 +42,7 @@ internal sealed class WidgetSettingsView : UserControl
         var width = new Slider { Minimum = WidgetLimits.MinWidth, Maximum = WidgetLimits.MaxWidth, StepFrequency = 1,
             Value = settings.EffectiveWidth(null), IsEnabled = settings.WidthOverride is not null };
         var caption = new TextBlock();
-        var namesLabel = new TextBlock { Text = "Nomes dos indicadores" };
+        var namesLabel = new TextBlock { Text = "Nomes" };
         var namesBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         for (int n = 0; n < 3; n++) namesBox.Items.Add(new ComboBoxItem());
         namesBox.SelectedIndex = settings.ShowNamesOverride switch { null => 0, true => 1, false => 2 };
@@ -40,8 +52,7 @@ internal sealed class WidgetSettingsView : UserControl
         panel.Children.Add(slotLabel); panel.Children.Add(slotBox);
         panel.Children.Add(inherit); panel.Children.Add(caption); panel.Children.Add(width);
         panel.Children.Add(namesLabel); panel.Children.Add(namesBox);
-        panel.Children.Add(new TextBlock { Text = "Para escolher os indicadores, abra NexoBar → Personalizar → Widgets do WidBar.", TextWrapping = TextWrapping.Wrap });
-        panel.Children.Add(new TextBlock { Text = "O host pode limitar a largura e a altura do preview. A prévia abaixo usa valores demonstrativos do slot escolhido; a medida é somente do preview hospedado.", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = "Prévia demonstrativa do slot. O host pode limitar a largura e a altura.", TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(measurement);
         panel.Children.Add(new ScrollViewer { Content = example, HorizontalScrollMode = ScrollMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled,
@@ -81,12 +92,12 @@ internal sealed class WidgetSettingsView : UserControl
                 // Unchecking "inherit" starts the slider at the inherited width, not at the limit.
                 if (inherit.IsChecked == true && (int)Math.Round(width.Value) != inheritedWidth) width.Value = inheritedWidth;
                 int effective = inherit.IsChecked == true ? inheritedWidth : (int)Math.Round(width.Value);
-                inherit.Content = $"Herdar largura do slot ({inheritedWidth} px)";
+                inherit.Content = $"Largura do slot ({inheritedWidth} px)";
                 caption.Text = inherit.IsChecked == true ? $"Largura herdada: {effective} px" : $"Largura própria: {effective} px";
                 width.IsEnabled = inherit.IsChecked != true;
                 example.Width = effective;
                 bool slotNames = frame?.WidgetOptions.ShowNames ?? true;
-                SetLabel(namesBox, 0, "Herdar do slot (" + (slotNames ? "mostrar" : "ocultar") + ")");
+                SetLabel(namesBox, 0, "Do slot (" + (slotNames ? "mostrar" : "ocultar") + ")");
                 SetLabel(namesBox, 1, "Mostrar"); SetLabel(namesBox, 2, "Ocultar");
                 measurement.Text = readMeasurement();
                 // Offline settings retain a labelled default demo, never a measurement of the host.
@@ -133,7 +144,7 @@ internal sealed class WidgetSettingsView : UserControl
         namesBox.SelectionChanged += (_, _) => { if (!refreshing && namesBox.SelectedIndex >= 0) Refresh(true); };
         inherit.Checked += (_, _) => Refresh(true); inherit.Unchecked += (_, _) => Refresh(true);
         width.ValueChanged += (_, _) => Refresh(true);
-        var reset = new Button { Content = "Restaurar largura herdada" };
+        var reset = new Button { Content = "Usar largura do slot" };
         reset.Click += (_, _) => { inherit.IsChecked = true; Refresh(true); };
         panel.Children.Add(reset);
         Action? unsubscribe = null;

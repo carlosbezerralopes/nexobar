@@ -59,6 +59,19 @@ public sealed class WindowsInstallServices(PackageDeployment deployment) : IInst
             if (File.Exists(path)) File.Delete(path); Directory.Delete(dir);
         }
     }
+    public string? ReadProtocolCommand()
+    {
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(NexoBar.Core.AppProtocol.KeyPath + @"\shell\open\command");
+        return key?.GetValue(null) as string;
+    }
+    public void WriteProtocol(string executable)
+    {
+        using var root = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(NexoBar.Core.AppProtocol.KeyPath);
+        root.SetValue(null, NexoBar.Core.AppProtocol.FriendlyName); root.SetValue("URL Protocol", "");
+        using (var icon = root.CreateSubKey("DefaultIcon")) icon.SetValue(null, NexoBar.Core.AppProtocol.IconFor(executable));
+        using var command = root.CreateSubKey(@"shell\open\command"); command.SetValue(null, NexoBar.Core.AppProtocol.CommandFor(executable));
+    }
+    public void RemoveProtocol() => Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(NexoBar.Core.AppProtocol.KeyPath, throwOnMissingSubKey: false);
     public async Task<ComponentResult> EnsureWidgetAsync(string package, CancellationToken cancellationToken, IProgress<string>? progress)
     {
         return await WidgetCoordinator.Ensure(deployment, package, CompanionTrusted, cancellationToken, progress);

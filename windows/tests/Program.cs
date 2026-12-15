@@ -765,6 +765,126 @@ foreach (var (input, expected) in new[] { (-1,0), (0,0), (4,4), (12,12), (13,12)
     var corrupt = Preferences.Load(corruptPath);
     Check(corrupt.SettingsTheme == "dark" && corrupt.Displays.WidgetSlots!.Count == 3 && corrupt.Displays.WidgetSlots[1].Rows == 2 && corrupt.Displays.WidgetSlots[1].Items[0] is { Row: 1, Order: 0 } && corrupt.Displays.WidgetKnownIds.Contains("a") && corrupt.Displays.WidgetKnownIds.Count(x => x == "a") == 1, "slots: corrupt slot data loads normalized instead of failing");
 }
+
+// App command: grammar, validator, pipe and protocol.
+{
+    AppCommand? Round(AppCommand c) => AppCommand.FromJson(c.ToJson()) is { } j && j == c && AppCommand.FromUri(c.ToUri()) == c ? c : null;
+    AppCommand? Args(params string[] a) => AppCommand.FromArgs(a) is { Kind: AppCommandParseKind.Command } r ? r.Command : null;
+    bool Invalid(params string[] a) => AppCommand.FromArgs(a) is { Kind: AppCommandParseKind.Invalid, Error: { Length: > 0 } };
+    var cases = new (string[] Args, AppCommand Expected, string Label)[]
+    {
+        (["--settings"], new("settings"), "settings without page"),
+        (["--settings", "--page", "format"], new("settings", "format"), "settings with page"),
+        (["--settings", "--page", "widgets", "--slot", "2"], new("settings", "widgets", "2"), "settings with page and slot"),
+        (["--settings", "--page", "indicators", "--indicator", "gpu:/gpu-nvidia/0"], new("settings", "indicators", null, "gpu:/gpu-nvidia/0"), "settings with GPU indicator"),
+        (["--settings", "--page", "widgets", "--slot", "3", "--indicator", "claude:1a2b3c4d"], new("settings", "widgets", "3", "claude:1a2b3c4d"), "settings with page, slot and indicator"),
+        (["--detail", "gpu:/gpu-nvidia/0"], new("detail", null, null, "gpu:/gpu-nvidia/0"), "detail GPU"),
+        (["--detail", "claude:1a2b3c4d"], new("detail", null, null, "claude:1a2b3c4d"), "detail Claude"),
+        (["--slot", "2"], new("settings", "widgets", "2"), "slot alone implies the widgets page"),
+        (["--data-directory", @"C:\x", "--settings"], new("settings"), "foreign flags are ignored with their values"),
+        (["--diagnose", "--output", "--settings", "--settings", "--page", "about"], new("settings", "about"), "foreign flag value is skipped"),
+    };
+    foreach (var (a, expected, label) in cases)
+        Check(Args(a) == expected && Round(expected) == expected, "app command: " + label + " round trip args, URI and JSON");
+    Check(AppCommand.FromArgs([]).Kind == AppCommandParseKind.None && AppCommand.FromArgs(["--diagnose", "--output", "x"]).Kind == AppCommandParseKind.None, "app command: no command arguments give None");
+    Check(Args("NEXOBAR://Settings/?page=about") == new AppCommand("settings", "about") && Args("nexobar://detail?id=gpu%3A%2Fgpu-nvidia%2F0") == new AppCommand("detail", null, null, "gpu:/gpu-nvidia/0"), "app command: URI positional argument is case-insensitive and unescaped");
+    Check(AppCommand.Pages.SequenceEqual(["overview", "widgets", "indicators", "stripTray", "format", "accounts", "about"]), "app command: pages follow the settings window");
+    Check(new string[][] { ["--settings", "--page", "xyz"], ["--settings", "--slot", "0"], ["--slot", "4"], ["--slot", "a"], ["--settings", "--slot", "2", "--page", "format"],
+        ["--settings", "--indicator"], ["--settings", "--indicator", "--page"], ["--settings", "--indicator", "a\u0007b"], ["--settings", "--indicator", new string('x', 257)], ["--settings", "--indicator", " x"],
+        ["--detail", "x", "--settings"], ["--detail"], ["--detail", "--settings"], ["--detail", new string('x', 257)], ["--settings", "--settings"], ["nexobar://settings", "--settings"], ["nexobar://detail", "nexobar://settings"],
+        ["nexobar://" + new string('a', 2048)], ["nexobar:x", "http://settings"]
+    }.All(x => Invalid(x)), "app command: invalid arguments are refused with a message");
+    // A nexobar: link is exclusive: no flag rides along, not even the ones the grammar otherwise skips.
+    Check(new string[][] { ["nexobar://settings", "--data-directory", @"C:\x"], ["--data-directory", @"C:\x", "nexobar://settings"], ["nexobar://settings", "--diagnose-claude", "--output", @"C:\x\o.json"],
+        ["--diagnose", "--output", @"C:\x\o.json", "nexobar://settings"], ["nexobar://settings", "--claude-id", "claude"], ["NEXOBAR://settings", "--detail", "cpu"], ["nexobar://settings", "x"], ["nexobar://settings", "nexobar://settings"] }
+        .All(x => Invalid(x) && AppCommand.MixesUriWithOtherArguments(x)), "app command: a nexobar: argument refuses any other argument");
+    Check(Args("nexobar://settings?page=about") == new AppCommand("settings", "about") && !AppCommand.MixesUriWithOtherArguments(["nexobar://settings"]) && !AppCommand.MixesUriWithOtherArguments(["--data-directory", @"C:\x", "--diagnose"]) && !AppCommand.MixesUriWithOtherArguments([]), "app command: a lone nexobar: argument is still accepted");
+    Check(AppCommandChannel.IsolationKey(@"C:\Fixture\X\") == AppCommandChannel.IsolationKey(@"c:\fixture\x") && AppCommandChannel.IsolationKey(@"C:\Fixture\X") != AppCommandChannel.IsolationKey(@"C:\Fixture\Y")
+        && AppCommandChannel.PipeName(AppCommandChannel.IsolationKey(@"C:\Fixture\X\")) == AppCommandChannel.PipeName(AppCommandChannel.IsolationKey(@"c:\fixture\x")), "app command: the isolation key ignores case and a trailing separator");
+    Check(Args("--settings", "--indicator", new string('x', 256)) is not null, "app command: indicator id of 256 characters is accepted");
+    foreach (string uri in new[] { "http://settings", "nexobar://unknown", "nexobar://settings?x=1", "nexobar://settings?page=about&page=about", "nexobar://settings?page=xyz", "nexobar://settings?slot=2&page=format",
+        "nexobar://detail", "nexobar://detail?page=about", "nexobar://settings#x", "nexobar://settings:80", "nexobar://detail?id=%0A", "nexobar://settings?page", "nexobar://settings?page=about&", "nexobar://settings/extra",
+        "nexobar://settings?indicator=" + new string('a', 2048), "nexobar:settings" })
+        Check(AppCommand.FromUri(uri) is null, "app command: URI refused " + (uri.Length > 60 ? uri[..60] : uri));
+    Check(AppCommand.FromUri("nexobar://settings?slot=1") == new AppCommand("settings", "widgets", "1") && new AppCommand("settings", "widgets", "2", "claude:1a2b3c4d").ToUri() == "nexobar://settings?page=widgets&slot=2&indicator=claude%3A1a2b3c4d", "app command: URI canonical form");
+    string J(string s) => s;
+    foreach (string json in new[] { """{"v":2,"action":"settings"}""", """{"v":1,"action":"reboot"}""", """{"v":1,"action":"settings""", """{"action":"settings"}""", """{"v":1,"action":"settings","extra":1}""",
+        """{"v":1,"action":"settings","page":"xyz"}""", """{"v":1,"action":"settings","slot":2}""", """{"v":1,"action":"settings","action":"settings"}""", """{"v":1,"action":"detail"}""", """[1]""", "", """{"v":1,"action":"settings"} x""",
+        """{"v":1,"action":"settings","slot":"2","page":"format"}""", """{"v":1,"action":"settings","page":null}""" })
+        Check(AppCommand.FromJson(System.Text.Encoding.UTF8.GetBytes(J(json))) is null, "app command: JSON refused " + (json.Length > 40 ? json[..40] : json));
+    Check(System.Text.Encoding.UTF8.GetString(new AppCommand("settings", "widgets", "2", "claude").ToJson()) == """{"v":1,"action":"settings","page":"widgets","slot":"2","indicator":"claude"}""" && AppCommand.FromJson("""{"v":1,"action":"settings","slot":"2"}"""u8) == new AppCommand("settings", "widgets", "2"), "app command: JSON shape and slot normalization");
+
+    // Real pipe, isolated by key.
+    string pipeKey = "fixture-" + Guid.NewGuid().ToString("N"), otherKey = "fixture-" + Guid.NewGuid().ToString("N");
+    var received = new List<AppCommand>();
+    var fakeNow = DateTimeOffset.Parse("2026-12-14T12:00:00Z");
+    int explode = 0;
+    using (var server = new AppCommandServer(c => { lock (received) received.Add(c); if (Volatile.Read(ref explode) == 1) throw new InvalidOperationException("boom"); }, pipeKey, () => fakeNow))
+    using (var other = new AppCommandServer(c => throw new Exception("must not receive"), otherKey, () => fakeNow))
+    {
+        Check(AppCommandChannel.PipeName(pipeKey) != AppCommandChannel.PipeName(otherKey) && AppCommandChannel.PipeName(pipeKey).StartsWith("NexoBar.Command.v1.") && AppCommandChannel.PipeName(pipeKey).Length == "NexoBar.Command.v1.".Length + 24 && AppCommandChannel.PipeName() != DisplayBridge.PipeName(), "app command: pipe name is stable, isolated and distinct from the display pipe");
+        var full = new AppCommand("settings", "widgets", "2", "gpu:/gpu-nvidia/0");
+        int reportedPid = -1;
+        var r1 = await AppCommandClient.SendAsync(full, pipeKey, onServerProcess: pid => reportedPid = pid);
+        AppCommand? got; lock (received) got = received.Count == 1 ? received[0] : null;
+        Check(r1 == AppCommandSendResult.Delivered && got == full && reportedPid == Environment.ProcessId, "app command: pipe delivers the command with all fields and reports the server PID");
+        fakeNow = fakeNow.AddMilliseconds(100);
+        var r2 = await AppCommandClient.SendAsync(new AppCommand("settings"), pipeKey);
+        lock (received) Check(r2 == AppCommandSendResult.Ignored && received.Count == 1, "app command: a second command within 250 ms is ignored and not delivered");
+        fakeNow = fakeNow.AddMilliseconds(260);
+        var r3 = await AppCommandClient.SendAsync(new AppCommand("detail", null, null, "claude:1a2b3c4d"), pipeKey);
+        lock (received) Check(r3 == AppCommandSendResult.Delivered && received.Count == 2 && received[1].Action == "detail", "app command: the debounce measures from the last accepted command");
+
+        async Task<string> Raw(byte[] bytes, int millis = 2000)
+        {
+            using var raw = new System.IO.Pipes.NamedPipeClientStream(".", AppCommandChannel.PipeName(pipeKey), System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+            using var cts = new CancellationTokenSource(millis);
+            await raw.ConnectAsync(millis, cts.Token);
+            await raw.WriteAsync(bytes, cts.Token);
+            byte[] head = new byte[4];
+            await raw.ReadExactlyAsync(head, cts.Token);
+            byte[] body = new byte[System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(head)];
+            await raw.ReadExactlyAsync(body, cts.Token);
+            return System.Text.Encoding.UTF8.GetString(body);
+        }
+        byte[] Header(int size) { byte[] h = new byte[4]; System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(h, size); return h; }
+        fakeNow = fakeNow.AddSeconds(1);
+        string big = await Raw(Header(AppCommandChannel.MaximumFrameBytes + 1));
+        byte[] garbage = System.Text.Encoding.UTF8.GetBytes("{not json");
+        string bad = await Raw(Header(garbage.Length).Concat(garbage).ToArray());
+        byte[] unknown = System.Text.Encoding.UTF8.GetBytes("""{"v":1,"action":"reboot"}""");
+        string unknownAction = await Raw(Header(unknown.Length).Concat(unknown).ToArray());
+        string zero = await Raw(Header(0));
+        Check(big == """{"v":1,"ok":false}""" && bad == """{"v":1,"ok":false}""" && unknownAction == """{"v":1,"ok":false}""" && zero == """{"v":1,"ok":false}""", "app command: oversized, malformed, unknown and empty frames are refused");
+        lock (received) Check(received.Count == 2, "app command: refused frames never reach onCommand");
+        var r4 = await AppCommandClient.SendAsync(new AppCommand("settings", "about"), pipeKey);
+        lock (received) Check(r4 == AppCommandSendResult.Delivered && received.Count == 3 && received[2].Page == "about", "app command: the server keeps accepting after bad frames");
+        Volatile.Write(ref explode, 1);
+        fakeNow = fakeNow.AddSeconds(1);
+        var r5 = await AppCommandClient.SendAsync(new AppCommand("settings"), pipeKey);
+        Volatile.Write(ref explode, 0);
+        fakeNow = fakeNow.AddSeconds(1);
+        var r6 = await AppCommandClient.SendAsync(new AppCommand("settings", "format"), pipeKey);
+        Check(r5 == AppCommandSendResult.Rejected && r6 == AppCommandSendResult.Delivered, "app command: an exception in onCommand is a rejection and does not stop the loop");
+        var cross = await AppCommandClient.SendAsync(new AppCommand("settings", "format"), otherKey);
+        lock (received) Check(cross == AppCommandSendResult.Rejected && received.Count == 5, "app command: servers with other isolation keys stay separate");
+    }
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    int unreported = 0;
+    var none = await AppCommandClient.SendAsync(new AppCommand("settings"), "fixture-" + Guid.NewGuid().ToString("N"), TimeSpan.FromMilliseconds(300), _ => unreported++);
+    Check(none == AppCommandSendResult.NoServer && unreported == 0 && watch.Elapsed < TimeSpan.FromSeconds(5), "app command: no server gives NoServer within the timeout");
+
+    // Protocol registration helpers.
+    string root = @"C:\Users\fixture\AppData\Local\NexoBar", exe = root + @"\versions\0.8.0\NexoBar.exe", oldExe = root + @"\versions\0.7.2\NexoBar.exe", spaced = @"C:\Program Files\Nexo Bar\NexoBar.exe";
+    Check(AppProtocol.Scheme == "nexobar" && AppProtocol.KeyPath == @"Software\Classes\nexobar" && AppProtocol.FriendlyName == "URL:NexoBar" && AppProtocol.CommandFor(spaced) == "\"" + spaced + "\" \"%1\"" && AppProtocol.IconFor(spaced) == "\"" + spaced + "\",0", "protocol: constants, command and icon values");
+    Check(AppProtocol.TryExecutable(AppProtocol.CommandFor(spaced), out string parsedExe) && parsedExe == spaced && !AppProtocol.TryExecutable(null, out _) && !AppProtocol.TryExecutable("", out _) && !AppProtocol.TryExecutable(spaced + " \"%1\"", out _) && !AppProtocol.TryExecutable("\"\" \"%1\"", out _) && !AppProtocol.TryExecutable("\"" + spaced, out _), "protocol: TryExecutable reads the quoted path with spaces");
+    string Cmd(string e) => AppProtocol.CommandFor(e);
+    Check(AppProtocol.IsOwned(Cmd(exe), root) && AppProtocol.IsOwned(Cmd(exe.ToUpperInvariant()), root.ToLowerInvariant()) && AppProtocol.IsOwned(Cmd(exe), root + @"\"), "protocol: IsOwned accepts a versioned executable under the install root");
+    Check(!AppProtocol.IsOwned(null, root) && !AppProtocol.IsOwned(Cmd(exe), @"C:\Other\NexoBar") && !AppProtocol.IsOwned(Cmd(root + @"\versions\0.8.0\Other.exe"), root) && !AppProtocol.IsOwned(Cmd(root + @"\versions\0.8.0\..\0.7.2\NexoBar.exe"), root) &&
+        !AppProtocol.IsOwned(Cmd(root + @"\versions\..\versions\0.8.0\NexoBar.exe"), root) && !AppProtocol.IsOwned(Cmd(@"versions\0.8.0\NexoBar.exe"), root) && !AppProtocol.IsOwned(Cmd(exe), "NexoBar") && !AppProtocol.IsOwned(Cmd(root + @"\versions\latest\NexoBar.exe"), root) &&
+        !AppProtocol.IsOwned(Cmd(root + @"\versions\0.8.0\x\NexoBar.exe"), root) && !AppProtocol.IsOwned(Cmd(root + @"\versions\NexoBar.exe"), root) && !AppProtocol.IsOwned(Cmd(root + @"2\versions\0.8.0\NexoBar.exe"), root), "protocol: IsOwned refuses other roots, other names, .., relative paths and invalid versions");
+    Check(AppProtocol.NeedsRepair(Cmd(oldExe), exe, root) && !AppProtocol.NeedsRepair(Cmd(exe), exe, root) && !AppProtocol.NeedsRepair(Cmd(exe), exe.ToUpperInvariant(), root) && !AppProtocol.NeedsRepair(Cmd(spaced), exe, root) && !AppProtocol.NeedsRepair(Cmd(oldExe), spaced, root) && !AppProtocol.NeedsRepair(null, exe, root) && !AppProtocol.NeedsRepair(Cmd(oldExe), @"C:\Other\versions\0.8.0\NexoBar.exe", root), "protocol: NeedsRepair only for our older command while a versioned copy runs");
+}
 Console.WriteLine($"SUCCESS {count} checks; no authenticated CLI or native Windows calls executed.");
 sealed class FakeTerminal : IClaudeTerminal { public List<(string? Dir, string Work, string Script)> Opened = []; public bool Open(string? configDir, string workingDirectory, string script) { Opened.Add((configDir, workingDirectory, script)); return true; } }
 sealed class FakeProbe : Dictionary<string, ClaudeAuthStatus>, IClaudeAuthProbe { public Task<ClaudeAuthStatus?> Probe(string? configDir, CancellationToken c) => Task.FromResult(TryGetValue(configDir ?? "", out var v) ? v : null); }

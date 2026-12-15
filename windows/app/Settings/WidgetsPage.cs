@@ -111,6 +111,20 @@ internal sealed class WidgetsPage : ISettingsPage, ISlotEditor
         else if (!statusTimer.IsEnabled) statusTimer.Start();
     }
 
+    // Command from the app: scroll to the slot card, light it for 2 s and focus the indicator chip when it is in the slot.
+    public void Focus(string? slot, string? indicator)
+    {
+        if (slot is null || !cards.TryGetValue(slot, out var card)) return;
+        // The page may have just been shown and not laid out yet.
+        card.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)(() =>
+        {
+            scroll.UpdateLayout();
+            card.BringIntoView();
+            card.Flash(TimeSpan.FromSeconds(2));
+            if (indicator is not null) card.FocusChip(indicator);
+        }));
+    }
+
     // ---- layout ---------------------------------------------------------------------------------------------------------
     private FrameworkElement Toolbar()
     {

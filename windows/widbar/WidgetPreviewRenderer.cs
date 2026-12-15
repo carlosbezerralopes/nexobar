@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using NexoBar.Core;
 using Windows.Foundation;
@@ -10,7 +11,14 @@ namespace NexoBar.Widget;
 internal sealed class WidgetPreviewRenderer
 {
     internal const double IconHeight = 16, LineHeight = 12, FontSize = 11;
-    private sealed record Block(DisplayIndicator Item, Grid Cell, StackPanel Values, TextBlock[] Texts, TextBlock? Name);
+    // Target carries the tooltip and automation data: the click button when the cell is interactive, else the cell itself.
+    private sealed record Block(DisplayIndicator Item, Grid Cell, FrameworkElement Target, StackPanel Values, TextBlock[] Texts, TextBlock? Name);
+    // Bare template: the button keeps the cell's look in every visual state (no pointer-over or pressed colors).
+    private static readonly Lazy<ControlTemplate> BareTemplate = new(() => (ControlTemplate)XamlReader.Load(
+        "<ControlTemplate xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" TargetType=\"Button\">" +
+        "<ContentPresenter Background=\"{TemplateBinding Background}\" Padding=\"{TemplateBinding Padding}\" " +
+        "HorizontalContentAlignment=\"{TemplateBinding HorizontalContentAlignment}\" VerticalContentAlignment=\"{TemplateBinding VerticalContentAlignment}\"/></ControlTemplate>"));
+    private string slotId = "1";
     private readonly List<Block> blocks = [];
     private readonly List<Grid> rows = [];
     internal IReadOnlyList<IReadOnlyList<int>> LineCounts { get; private set; } = [];
@@ -21,9 +29,10 @@ internal sealed class WidgetPreviewRenderer
         blocks.Clear(); rows.Clear(); LineCounts = [];
     }
     internal void Build(Grid root, IReadOnlyList<WidgetCell<DisplayIndicator>> cells, WidgetInstanceSettings instance,
-        DisplaySnapshot options, DateTimeOffset now, Action<string>? tapped = null, bool demonstration = false, string? highlight = null)
+        DisplaySnapshot options, DateTimeOffset now, Action<AppCommand>? activate = null, string slot = "1", bool demonstration = false, string? highlight = null)
     {
         Clear();
+        slotId = slot;
         bool showNames = instance.ShowNamesFor(options.WidgetOptions.ShowNames);
         root.Children.Clear(); root.RowDefinitions.Clear(); root.ColumnDefinitions.Clear();
         RowGap = Math.Clamp(options.WidgetOptions.RowGap, 0, 12);
@@ -59,10 +68,17 @@ internal sealed class WidgetPreviewRenderer
                     VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis } : null;
                 cell.Children.Add(icon); if (name is not null) { Grid.SetColumn(name, 1); cell.Children.Add(name); }
                 Grid.SetColumn(values, 2); cell.Children.Add(values);
-                if (tapped is not null) cell.Tapped += (_, _) => tapped(item.Id);
-                SetDescription(cell, item, options, now, demonstration);
-                Grid.SetColumn(cell, entry.Column); row.Children.Add(cell);
-                blocks.Add(new(item, cell, values, texts, name)); rowCounts.Add(texts.Length);
+                FrameworkElement target = cell, placed = cell;
+                if (activate is not null)
+                {
+                    // The cell margin moves to the button, so the 1:1 layout and the measured height do not change.
+                    var margin = cell.Margin; cell.Margin = new Thickness(0);
+                    var button = CreateButton(cell, margin, item, slot, activate);
+                    target = button; placed = button;
+                }
+                SetDescription(target, item, options, now, demonstration);
+                Grid.SetColumn(placed, entry.Column); row.Children.Add(placed);
+                blocks.Add(new(item, cell, target, values, texts, name)); rowCounts.Add(texts.Length);
             }
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             Grid.SetRow(row, root.RowDefinitions.Count - 1); root.Children.Add(row); rows.Add(row); counts.Add(rowCounts);
@@ -70,6 +86,28 @@ internal sealed class WidgetPreviewRenderer
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         LineCounts = counts;
         if (highlight is not null) AddHighlight(root, highlight);
+    }
+    private static Button CreateButton(Grid cell, Thickness margin, DisplayIndicator item, string slot, Action<AppCommand> activate)
+    {
+        var button = new Button { Content = cell, Template = BareTemplate.Value, Padding = new Thickness(0), BorderThickness = new Thickness(0),
+            Margin = margin, MinWidth = 0, MinHeight = 0, UseSystemFocusVisuals = true, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center };
+        button.Click += (_, _) => activate(new AppCommand(AppCommand.Settings, "widgets", slot, item.Id));
+        var menu = new MenuFlyout();
+        void Add(string text, AppCommand command)
+        {
+            var entry = new MenuFlyoutItem { Text = text };
+            entry.Click += (_, _) => activate(command);
+            menu.Items.Add(entry);
+        }
+        Add("Detalhe de " + item.Label, new AppCommand(AppCommand.Detail, null, null, item.Id));
+        Add("Personalizar este slot…", new AppCommand(AppCommand.Settings, "widgets", slot));
+        Add("Abrir o NexoBar", new AppCommand(AppCommand.Settings));
+        button.ContextFlyout = menu;
+        // Handled keeps the host from opening its own flyout on a right click.
+        button.RightTapped += (_, e) => e.Handled = true;
+        return button;
     }
     // Overlay only: it adds no row or border to the preview, so the measured height is unchanged.
     private static void AddHighlight(Grid root, string label)
@@ -100,7 +138,7 @@ internal sealed class WidgetPreviewRenderer
                 if (block.Texts[i].Text != value) block.Texts[i].Text = value;
             }
             if (block.Name is not null && block.Name.Text != block.Item.Label) block.Name.Text = block.Item.Label;
-            SetDescription(block.Cell, block.Item, options, now, false);
+            SetDescription(block.Target, block.Item, options, now, false);
         }
     }
     internal (double Top, double Bottom, bool Compressed) Bounds(Grid root)
@@ -139,7 +177,7 @@ internal sealed class WidgetPreviewRenderer
             Presentation.MetricLines(item.Reading, new(item.Id, item.Label, true, item.ShowTemperature, item.ShowFreeSpace, item.ShowRates),
                 new() { MemoryNominal = options.MemoryNominal, GpuMemory = options.GpuMemory });
     }
-    private static void SetDescription(Grid cell, DisplayIndicator item, DisplaySnapshot options, DateTimeOffset now, bool demo)
+    private void SetDescription(FrameworkElement cell, DisplayIndicator item, DisplaySnapshot options, DateTimeOffset now, bool demo)
     {
         var lines = item.Reading.Windows is not null ? Presentation.QuotaDisplayLines(item.Reading, now, true,
             true, options.ShowQuotaReset, options.DetailedCountdown) :
@@ -148,7 +186,14 @@ internal sealed class WidgetPreviewRenderer
         if (item.Id.StartsWith("gpu:", StringComparison.Ordinal) && GpuBrand.Wordmark(item.Reading.Vendor) is { } brand) label += " · " + brand;
         string description = label + " · " + string.Join(" | ", lines) + (demo ? " · demonstrativo" : "");
         if (ToolTipService.GetToolTip(cell) as string != description) ToolTipService.SetToolTip(cell, description);
-        if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(cell) != description)
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cell, description);
+        var automation = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(cell);
+        if (cell is Button)
+        {
+            string name = AppActivation.CellName(slotId, item.Label);
+            if (automation != name) Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cell, name);
+            if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(cell) != description)
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(cell, description);
+        }
+        else if (automation != description) Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cell, description);
     }
 }

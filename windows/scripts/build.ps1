@@ -23,7 +23,9 @@ $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
 $sdk = & dotnet --version
 if ($LASTEXITCODE -ne 0 -or $sdk -notmatch '^10\.') { throw '.NET SDK 10 é obrigatório.' }
 $testProject = Join-Path $root 'tests/NexoBar.Core.Tests.csproj'
-& dotnet run --project $testProject -c Release --artifacts-path $ArtifactsDirectory -- (Join-Path $ArtifactsDirectory 'fixture-state')
+$fixtureState = Join-Path $ArtifactsDirectory 'fixture-state'
+New-Item -ItemType Directory -Force $fixtureState | Out-Null
+& dotnet run --project $testProject -c Release --artifacts-path $ArtifactsDirectory -- $fixtureState
 if ($LASTEXITCODE -ne 0) { throw 'Fixtures do core falharam.' }
 $bridgeTests = Join-Path $root 'widbar/tests/Bridge.Tests.csproj'
 & dotnet run --project $bridgeTests -c Release --artifacts-path $ArtifactsDirectory

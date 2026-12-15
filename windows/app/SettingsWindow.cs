@@ -39,6 +39,7 @@ internal sealed class SettingsWindow : Window
         Title = "NexoBar · Personalizar"; Width = Math.Min(1240, work.Width - 40); Height = Math.Min(780, work.Height - 40); MinWidth = Math.Min(980, work.Width - 40); MinHeight = Math.Min(640, work.Height - 40);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         BuildShell();
+        System.Diagnostics.Debug.Assert(catalog.Select(p => p.Key).SequenceEqual(AppCommand.Pages), "SettingsWindow.Pages and AppCommand.Pages must list the same keys.");
         Show("overview");
     }
     private bool applied;
@@ -125,6 +126,14 @@ internal sealed class SettingsWindow : Window
         }
     }
     private static string Fold(string text) => new string(text.Normalize(System.Text.NormalizationForm.FormD).Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray()).ToLowerInvariant();
+
+    // Opens a page by key (an unknown or missing key means overview) and asks it to show the slot and the indicator.
+    internal void Navigate(string? page, string? slot, string? indicator)
+    {
+        string key = page is not null && AppCommand.Pages.Contains(page) && catalog.Any(p => p.Key == page) ? page : "overview";
+        Show(key);
+        if (pages.TryGetValue(key, out var shown)) shown.Focus(slot, indicator);
+    }
 
     // Pages are built once, on first visit, and kept; switching only swaps what the host shows.
     private void Show(string key)

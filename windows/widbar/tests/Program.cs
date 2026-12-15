@@ -460,6 +460,40 @@ Check(Measure(43).Invalidate().Caption(false).Contains("insuficiente na mediçã
     }
     else Check(true, "widbar sources not reachable from this run (checked by build.ps1 and setup/build.ps1)");
 }
+// Entrega do clique: pipe, protocolo ou flyout de reserva.
+{
+    var settings = new AppCommand(AppCommand.Settings, "widgets", "2", "cpu");
+    string activationKey = "fixture-" + Guid.NewGuid();
+    var received = new TaskCompletionSource<AppCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using (var commandServer = new AppCommandServer(command => received.TrySetResult(command), activationKey))
+    {
+        int launches = 0;
+        var route = await AppActivation.DeliverAsync(settings, command => AppCommandClient.SendAsync(command, activationKey, TimeSpan.FromSeconds(2)),
+            () => Task.FromResult(true), _ => { launches++; return Task.FromResult(true); });
+        var delivered = await received.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(route == ActivationRoute.Pipe && launches == 0 && delivered.Slot == "2" && delivered.Indicator == "cpu" && delivered.Page == "widgets",
+            "activation: running app receives slot and indicator through the pipe");
+    }
+    Uri? launched = null; int launchCount = 0;
+    var protocol = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.NoServer), () => Task.FromResult(true),
+        uri => { launched = uri; launchCount++; return Task.FromResult(true); });
+    Check(protocol == ActivationRoute.Protocol && launchCount == 1 && launched?.OriginalString == settings.ToUri(), "activation: no server with protocol launches the nexobar uri");
+    launchCount = 0;
+    var noProtocol = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.Failed), () => Task.FromResult(false),
+        _ => { launchCount++; return Task.FromResult(true); });
+    Check(noProtocol == ActivationRoute.Fallback && launchCount == 0, "activation: no protocol falls back without launching");
+    var refused = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.NoServer), () => Task.FromResult(true), _ => Task.FromResult(false));
+    Check(refused == ActivationRoute.Fallback, "activation: failed launch falls back");
+    launchCount = 0;
+    var rejected = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.Rejected), () => Task.FromResult(true),
+        _ => { launchCount++; return Task.FromResult(true); });
+    Check(rejected == ActivationRoute.Fallback && launchCount == 0, "activation: rejected command falls back");
+    var ignored = await AppActivation.DeliverAsync(settings, _ => Task.FromResult(AppCommandSendResult.Ignored), () => Task.FromResult(true), _ => Task.FromResult(true));
+    Check(ignored == ActivationRoute.Pipe, "activation: debounced command still counts as delivered");
+    var thrown = await AppActivation.DeliverAsync(settings, _ => throw new InvalidOperationException(), () => throw new InvalidOperationException(), _ => Task.FromResult(true));
+    Check(thrown == ActivationRoute.Fallback, "activation: a throwing route falls back");
+    Check(AppActivation.CellName("2", "CPU") == "Personalizar Slot 2: CPU", "activation: cell automation name");
+}
 Console.WriteLine($"{passed} bridge checks passed; same-user roundtrip only, cross-user ACL needs Windows native validation.");
 
 // Forma anterior do quadro (sem os campos de slot): o cliente antigo ignora o que nao conhece.

@@ -78,6 +78,7 @@ internal sealed class BarWindow : Window, IDisposable
         // Create the message hooks without briefly showing a disabled bar.
         new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
         if (preferences.DetectClaudeAccounts()) Save();
+        if (!isolated) ProtocolRegistration.RepairIfOwned();
         if (preferences.Displays.BarEnabled) Show(); else Tick();
     }
     private void Tick()
@@ -253,9 +254,24 @@ internal sealed class BarWindow : Window, IDisposable
         menu.Opened += (_, _) => openMenus++;
         menu.Closed += (_, _) => { openMenus = Math.Max(0, openMenus - 1); Render(); };
     }
-    internal void OpenSettings()
+    internal void OpenSettings() => OpenSettings(null);
+    // A command from the pipe or the arguments: Customize (optionally on a page, slot or indicator) or the detail of an indicator.
+    internal void Execute(AppCommand command)
     {
-        if (settings is { IsVisible: true }) { settings.Activate(); return; }
+        if (disposed) return;
+        if (command.Action == AppCommand.Detail && command.Indicator is { } id) OpenDetail(id);
+        else OpenSettings(command);
+    }
+    internal void OpenSettings(AppCommand? command)
+    {
+        if (settings is { IsVisible: true })
+        {
+            if (settings.WindowState == WindowState.Minimized) settings.WindowState = WindowState.Normal;
+            settings.Activate();
+            // A bare command (second launch with no target) only brings the window forward, on the page the person was on.
+            if (command is { Page: not null } or { Slot: not null } or { Indicator: not null }) settings.Navigate(command.Page, command.Slot, command.Indicator);
+            return;
+        }
         if (preferences.DetectClaudeAccounts()) { Save(); Tick(); }
         string? claudeFolder = preferences.ClaudeWorkingDirectory;
         string? codexFolder = preferences.CodexWorkingDirectory;
@@ -276,9 +292,12 @@ internal sealed class BarWindow : Window, IDisposable
             return saveError;
         }, () => displayBridges.Values.Any(b => b.HasClient), id => readings.TryGetValue(id, out var r) && r.HardwareName is { Length: > 0 } hardware ? hardware : id == "memory" ? "Memória" : null, SlotLastRead, UpdateDisplays);
         settings.Show();
+        if (command is not null) settings.Navigate(command.Page, command.Slot, command.Indicator);
+        settings.Activate();
     }
-    private void OpenDetail(string id)
+    internal void OpenDetail(string id)
     {
+        if (preferences.Indicators.All(p => p.Id != id)) { OpenSettings(new AppCommand(AppCommand.Settings, "indicators")); return; }
         detail?.Close();
         detail = new DetailWindow(() => Current(id), () => preferences.Indicators.First(p => p.Id == id).Label,
             () => history.Get(id, DateTimeOffset.UtcNow), OpenSettings, () => { nextPoll.Remove(id); Tick(); });
