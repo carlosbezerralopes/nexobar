@@ -2,14 +2,18 @@ import AppKit
 import WorkersTelemetry
 
 enum QuotaBarLayout: String, Codable, CaseIterable, Identifiable {
-    case stacked, inline, primary
+    case stacked, inline
     var id: String { rawValue }
     var title: String {
         switch self {
         case .stacked: return "Duas linhas"
         case .inline: return "Na mesma linha"
-        case .primary: return "Somente principal"
         }
+    }
+    /// Valor salvo desconhecido ou o antigo `primary` (removido, DP13) vira o layout horizontal.
+    init(storedValue: String?) { self = storedValue.flatMap(Self.init(rawValue:)) ?? .inline }
+    init(from decoder: Decoder) throws {
+        self.init(storedValue: try decoder.singleValueContainer().decode(String.self))
     }
 }
 
@@ -314,7 +318,7 @@ private final class StatusIndicatorButton: NSButton {
         let quota = QuotaBarPresentation(windows: reading.windows)
         let hasAccountWindows = quota.primary != nil || quota.secondary != nil
             || [.claude, .codex].contains(item.id)
-        let displayedWindows = layout == .primary ? Array(quota.availableWindows.prefix(1)) : quota.availableWindows
+        let displayedWindows = quota.availableWindows
         stacked = item.id.isAI && displayedWindows.count > 1 && layout == .stacked
         let prefix = item.showLabel ? item.label + " " : ""
         let plan = appearance.showPlan && item.id.isAI ? reading.plan : nil
@@ -364,7 +368,7 @@ private final class StatusIndicatorButton: NSButton {
         }
         setAccessibilityLabel(item.label + (plan.map { " " + $0 } ?? ""))
         let accessibleValues: String
-        if item.id.isAI && hasAccountWindows && layout != .primary {
+        if item.id.isAI && hasAccountWindows {
             accessibleValues = accountDescriptions.joined(separator: ", ")
         } else { accessibleValues = rows.map(\.string).joined(separator: ", ") }
         setAccessibilityValue(accessibleValues + (stale ? ", leitura antiga" : "") + (activity.map { ", " + $0 } ?? ""))

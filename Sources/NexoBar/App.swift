@@ -72,11 +72,14 @@ final class Dashboard: ObservableObject {
     private var timer: Timer?
     private var quotaTimer: Timer?
     private var activityTimer: Timer?
+    /// Pasta de dados em uso (padrão ou `--data-directory`).
+    let directory: URL
     private let settingsURL: URL
     private let appearanceURL: URL
     private let cliDirectoriesURL: URL
 
     init(directory: URL) {
+        self.directory = directory
         settingsURL = directory.appendingPathComponent("indicators.json")
         let cliURL = directory.appendingPathComponent("cli-directories.json")
         cliDirectoriesURL = cliURL
@@ -250,7 +253,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private let queueWidget = QueueWidgetReloader()
     private var popover = NSPopover()
     private var settingsWindow: NSWindow?
-    private var workerWindow: NSWindow?
+    private let settingsNavigation = SettingsNavigation()
     private let strip = StatusStrip(frame: .zero)
     private var selectedID: IndicatorID?
     private var contextID: IndicatorID?
@@ -317,7 +320,12 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         queueWidget.start()
         WorkerWaker.shared.onFinish = { [weak self] in self?.workersWidget.reload() }
         renderBar()
-        if arguments.contains("--settings") { openSettings() }
+        // `--settings-page <id>` abre numa página; `--appearance light|dark` força o tema da janela (capturas).
+        let startPage = arguments.firstIndex(of: "--settings-page").flatMap { i in arguments.indices.contains(i + 1) ? SettingsPage(argument: arguments[i + 1]) : nil }
+        let forcedAppearance = arguments.firstIndex(of: "--appearance").flatMap { i in arguments.indices.contains(i + 1) ? arguments[i + 1] : nil }
+            .flatMap { NSAppearance(named: $0 == "dark" ? .darkAqua : .aqua) }
+        func openSettingsForLaunch() { openSettings(page: startPage); settingsWindow?.appearance = forcedAppearance }
+        if arguments.contains("--settings") { openSettingsForLaunch() }
         if let index = arguments.firstIndex(of: "--capture-window"), arguments.indices.contains(index + 1) {
             let destination = URL(fileURLWithPath: arguments[index + 1])
             let detailID = arguments.firstIndex(of: "--capture-detail").flatMap { i in arguments.indices.contains(i + 1) ? IndicatorID(rawValue: arguments[i + 1]) : nil }
@@ -327,13 +335,39 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
                     if let anchor { self?.showDetail(id: detailID, anchor: anchor) }
                 }
             }
-            else { openSettings() }
+            else { openSettingsForLaunch() }
             DispatchQueue.main.asyncAfter(deadline: .now() + min(max(delay, 1), 60)) { [weak self] in
+                // cacheDisplay não desenha o material de seleção da barra lateral (sai preta): a janela das
+                // configurações é capturada como o sistema a mostra, e o bitmap abaixo fica só para o detalhe.
+                if detailID == nil, let window = self?.settingsWindow {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                    process.arguments = ["-x", "-o", "-l", String(window.windowNumber), destination.path]
+                    if (try? process.run()) != nil {
+                        process.waitUntilExit()
+                        if process.terminationStatus == 0 { print("Capture OK: settings, \(Int(window.frame.width))x\(Int(window.frame.height)), popover=false"); return }
+                    }
+                }
                 guard let view = detailID == nil ? self?.settingsWindow?.contentView : self?.popover.contentViewController?.view else { print("Capture failed: view unavailable"); return }
                 view.layoutSubtreeIfNeeded()
                 guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { print("Capture failed: empty bitmap bounds \(view.bounds)"); return }
                 view.cacheDisplay(in: view.bounds, to: bitmap)
-                if let png = bitmap.representation(using: .png, properties: [:]) {
+                // O fundo da janela é transparente no bitmap: compõe sobre a cor da janela no tema em uso.
+                var output = bitmap
+                if detailID == nil, let window = self?.settingsWindow,
+                   let flat = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: bitmap.pixelsWide, pixelsHigh: bitmap.pixelsHigh, bitsPerSample: 8,
+                                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                   let context = NSGraphicsContext(bitmapImageRep: flat) {
+                    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
+                    window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                        NSColor.windowBackgroundColor.setFill()
+                        NSRect(x: 0, y: 0, width: flat.pixelsWide, height: flat.pixelsHigh).fill()
+                    }
+                    bitmap.draw(in: NSRect(x: 0, y: 0, width: flat.pixelsWide, height: flat.pixelsHigh))
+                    NSGraphicsContext.restoreGraphicsState()
+                    output = flat
+                }
+                if let png = output.representation(using: .png, properties: [:]) {
                     do {
                         try png.write(to: destination)
                         print("Capture OK: \(detailID?.rawValue ?? "settings"), \(Int(view.bounds.width))x\(Int(view.bounds.height)), popover=\(self?.popover.isShown ?? false)")
@@ -398,7 +432,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private func showDetail(id: IndicatorID, anchor: NSView) {
         if popover.isShown && selectedID == id { popover.performClose(nil); return }
         selectedID = id
-        let controller = NSHostingController(rootView: IndicatorDetailView(model: dashboard, id: id, customize: { [weak self] in self?.openSettings() }))
+        let controller = NSHostingController(rootView: IndicatorDetailView(model: dashboard, id: id, customize: { [weak self] in self?.openSettings(page: .indicators) }))
         let detailSize = NSSize(width: 420, height: id.isAI ? 560 : 430)
         controller.view.frame = NSRect(origin: .zero, size: detailSize)
         popover.contentViewController = controller
@@ -470,7 +504,6 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             }
             menu.addItem(.separator())
         }
-        _ = add("Personalizar barra…", #selector(contextSettings))
         for owner in [IndicatorID.cpu, .gpu, .ssd] {
             let parent = NSMenuItem(title: dashboard.items.first(where: { $0.id == owner })?.label ?? owner.name, action: nil, keyEquivalent: "")
             let submenu = NSMenu()
@@ -501,12 +534,17 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         notify.state = dashboard.appearance.notifyResets ? .on : .off
         menu.addItem(.separator())
         if let id {
-            if id.isAI { _ = add("Atualizar \(id.name)", #selector(refreshContext)) }
+            // "Atualizar Claude" é item comum (abaixo); para o Claude, o contextual sairia repetido.
+            if id.isAI, id != .claude { _ = add("Atualizar \(id.name)", #selector(refreshContext)) }
             _ = add("Ocultar \(id.name)", #selector(hideContext))
         }
-        _ = add("Atualizar todas as cotas", #selector(refreshAll))
+        _ = add("Personalizar…", #selector(contextSettings))
+        // Sem Claude ligado, o item fica desabilitado (nil action), como "Detalhar tempo restante".
+        let claude = add("Atualizar Claude", #selector(refreshClaude))
+        if dashboard.items.first(where: { $0.id == .claude })?.enabled != true { claude.action = nil }
+        _ = add("Reler cotas", #selector(refreshAll))
         menu.addItem(.separator())
-        _ = add("Sair do NexoBar", #selector(quit))
+        _ = add("Sair", #selector(quit))
         if let event { NSMenu.popUpContextMenu(menu, with: event, for: view) }
         else { menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY), in: view) }
     }
@@ -530,6 +568,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     @objc private func toggleResetNotices() { var value = dashboard.appearance; value.notifyResets.toggle(); dashboard.updateAppearance(value) }
     @objc private func refreshContext() { if let contextID { dashboard.refreshAI(id: contextID) } }
     @objc private func refreshAll() { dashboard.refreshAI() }
+    @objc private func refreshClaude() { dashboard.refreshAI(id: .claude) }
     @objc private func hideContext() {
         if var item = dashboard.items.first(where: { $0.id == contextID }) { item.enabled = false; dashboard.update(item) }
     }
@@ -575,51 +614,24 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         for url in urls where url.scheme == "nexobar" && url.host == "workers" {
             let parts = url.pathComponents.filter { $0 != "/" }
             if parts.count == 2, parts[0] == "posicao", let position = Int(parts[1]), (0..<WidgetLayoutConfig.positions).contains(position) {
-                openWorkerPosition(position)
+                // A posição clicada abre a página Widgets das configurações (plano, seção 5).
+                settingsNavigation.openWidget(position: position)
+                openSettings(page: .widgets)
             }
         }
     }
 
-    private func openWorkerPosition(_ position: Int) {
-        workerWindow?.close()
-        let config = WidgetLayoutConfig.load()
-        let shown = WorkersLayout.arrange(WorkersTelemetry.loadAll(), config: config)
-        let currentWorker = shown.first { $0.position == position }
-        let current = currentWorker?.id
-        let sleeping = currentWorker.flatMap { w -> (id: String, name: String)? in
-            w.isStale(at: Date()) && WorkerWaker.canWake(w.id) ? (w.id, w.displayName) : nil
-        }
-        let options = shown.sorted { $0.id < $1.id }.map { (id: $0.id, name: WorkerSnapshot.defaultName(id: $0.id, host: $0.reading?.host)) }
-        let selected = config.ordem.indices.contains(position) ? config.ordem[position] ?? "" : ""
-        // No automático, a janela mostra (desabilitados) o apelido e as contas do PC que está no cartão.
-        let shownID = selected.isEmpty ? (current ?? "") : selected
-        let present = Dictionary(shown.map { w in (w.id, Set((w.reading?.ia?.contas ?? []).compactMap(\.cliente))) }, uniquingKeysWith: { a, _ in a })
-        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Posição \(position + 1) do widget"
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: WorkerPositionView(
-            position: position, sleeping: sleeping, options: options, selected: selected,
-            nickname: config.apelidos[shownID] ?? "",
-            hidden: config.hiddenAccounts(of: shownID), shownID: shownID, presentAccounts: present, config: config,
-            onSave: { [weak self, weak window] value in
-                try? value.save()
-                self?.workersWidget.reload()
-                window?.close()
-            },
-            onCancel: { [weak window] in window?.close() }))
-        window.center()
-        workerWindow = window
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    private func openSettings() {
+    /// Abre a configuração; `page` escolhe a página, e sem ela mantém a que estava aberta.
+    private func openSettings(page: SettingsPage? = nil) {
         dismissExpandedInterface()
+        if let page { settingsNavigation.page = page }
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 740), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.title = "Personalizar NexoBar"
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: SettingsView(model: dashboard))
+            window.contentView = NSHostingView(rootView: SettingsView(model: dashboard, navigation: settingsNavigation,
+                                                                      onWorkersChanged: { [weak self] in self?.workersWidget.reload() }))
+            window.setContentSize(SettingsView.size)
             window.center()
             settingsWindow = window
         }

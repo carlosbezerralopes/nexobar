@@ -135,7 +135,8 @@ extension BarAppearance {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         iconStyle = try values.decodeIfPresent(IndicatorIconStyle.self, forKey: .iconStyle) ?? .outline
         identity = try values.decodeIfPresent(NexoIdentity.self, forKey: .identity) ?? .connection
-        quotaLayout = try values.decodeIfPresent(QuotaBarLayout.self, forKey: .quotaLayout) ?? .inline
+        // String primeiro: um valor removido (`primary`) não pode derrubar o arquivo inteiro.
+        quotaLayout = QuotaBarLayout(storedValue: try values.decodeIfPresent(String.self, forKey: .quotaLayout))
         detailedTime = try values.decodeIfPresent(Bool.self, forKey: .detailedTime) ?? false
         notifyResets = try values.decodeIfPresent(Bool.self, forKey: .notifyResets) ?? true
         interactionDisplay = try values.decodeIfPresent(StatusInteractionDisplay.self, forKey: .interactionDisplay) ?? .main

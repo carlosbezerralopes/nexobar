@@ -147,8 +147,9 @@ enum ClaudeUsageParser {
     }
 
     /// The startup header names the plan ("Opus 5.5 · Claude Max"); /usage itself does not repeat it.
+    /// "· Claude Code" is the product name, never a plan.
     static func plan(_ screen: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: #"·\s*Claude\s+([A-Za-z][A-Za-z ]{0,30}?)\s*$"#, options: .anchorsMatchLines),
+        guard let regex = try? NSRegularExpression(pattern: #"·\s*Claude\s+(?!Code\s*$)([A-Za-z][A-Za-z ]{0,30}?)\s*$"#, options: [.anchorsMatchLines, .caseInsensitive]),
               let match = regex.firstMatch(in: screen, range: NSRange(screen.startIndex..., in: screen)),
               let range = Range(match.range(at: 1), in: screen) else { return nil }
         return BarText.plan(String(screen[range]))
