@@ -97,8 +97,9 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         flyoutTitle = Text("", 20); flyoutState = new TextBlock { TextWrapping = TextWrapping.Wrap };
         flyoutNote = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var open = new Button { Content = "Abrir o NexoBar" };
-        open.Click += (_, _) => { ActivationLog.Write("flyout abrir: Click"); Activate(new AppCommand(AppCommand.Settings, "widgets", slotId)); };
         InputTrace.Attach(open, "flyout abrir");
+        var rescue = new ClickRescue(open, "flyout abrir", () => Activate(new AppCommand(AppCommand.Settings, "widgets", slotId)));
+        open.Click += (_, _) => { if (!rescue.TakeClick()) return; ActivationLog.Write("flyout abrir: Click"); Activate(new AppCommand(AppCommand.Settings, "widgets", slotId)); };
         panel.Children.Add(flyoutTitle); panel.Children.Add(flyoutState); panel.Children.Add(open); panel.Children.Add(flyoutNote);
         RefreshFlyout();
         return new ScrollViewer { Content = panel, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };

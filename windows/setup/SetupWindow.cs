@@ -84,7 +84,7 @@ public sealed class SetupWindow : Window
             using var cert = payload!.PublicCertificate();
             var signature = SignatureVerifier.Verify(payload.Companion, payload.Manifest.CompanionName, payload.Manifest.CompanionPublisher, payload.Manifest.CompanionVersion, cert);
             if (!signature.Integrity) throw new IOException("Falha na integridade do companion: " + signature.Detail);
-            status.Text = $"Destino: {plan.Target}\n{plan.Message}\nFaixa: {Yes(bar)} · Bandeja: {Yes(tray)} · Widget: {Yes(widget)}\nInicialização automática: {(autoChanged ? Yes(autostart) : "preservar opção atual")}\nTemperaturas de CPU e SSD: {Yes(sensors)}{(sensors.IsChecked == true ? " — o Windows pedirá administrador uma vez para instalar o serviço em Arquivos de Programas e o driver PawnIO (GPL-2.0, assinado por namazso.eu)" : "")}\n{signature.Detail}{(services.IsAppRunning() ? "\nO NexoBar em execução será fechado e reaberto ao final." : "")}\nSe o WidBar estiver usando o widget, ele será fechado e reaberto.\nClique Instalar para confirmar as escolhas.";
+            status.Text = $"Destino: {plan.Target}\n{plan.Message}\nFaixa: {Yes(bar)} · Bandeja: {Yes(tray)} · Widget: {Yes(widget)}\nInicialização automática: {(autoChanged ? Yes(autostart) : "preservar opção atual")}\nTemperaturas de CPU e SSD: {Yes(sensors)}{(sensors.IsChecked != true ? "" : SensorInstaller.Current(payload) ? " — serviço NexoBar Sensores já instalado e atualizado; sem pedido de administrador" : " — o Windows pedirá administrador uma vez para instalar o serviço em Arquivos de Programas e o driver PawnIO (GPL-2.0, assinado por namazso.eu)")}\n{signature.Detail}{(services.IsAppRunning() ? "\nO NexoBar em execução será fechado e reaberto ao final." : "")}\nSe o WidBar estiver usando o widget, ele será fechado e reaberto.\nClique Instalar para confirmar as escolhas.";
             if (widget.IsChecked == true)
                 status.Text += (signature.Trusted ? "" : cert is null ? "\nCertificado público não incluído no pacote: o companion ficará pendente." : $"\nO Windows pedirá administrador uma vez para confiar neste certificado público (somente ele, sem chave privada) em TrustedPeople: {cert.Subject}, validade {cert.NotBefore:d} a {cert.NotAfter:d}, SHA256 {Convert.ToHexStringLower(SHA256.HashData(cert.RawData))}. Instalar confirma essa autorização.") +
                     (WidgetChoice.CompanionPending(deployment.CompanionVersion()) ? "\nCompanion WidBar ausente ou desatualizado: será instalado nesta execução." : "");
@@ -137,6 +137,8 @@ public sealed class SetupWindow : Window
     }
     async Task<string> InstallSensors()
     {
+        // Same service, files and driver as this setup carries: nothing to install, so no UAC prompt (host test 15/12/2026).
+        if (payload is not null && await Task.Run(() => SensorInstaller.Current(payload))) return "Serviço NexoBar Sensores já instalado e atualizado; nenhum pedido de administrador.";
         status.Text = "Instalando o serviço de sensores (o Windows pedirá administrador)…";
         try
         {

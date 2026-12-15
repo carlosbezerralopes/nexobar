@@ -18,8 +18,18 @@ public sealed class WindowsInstallServices(PackageDeployment deployment) : IInst
     {
         using var current = Process.GetCurrentProcess();
         foreach (var p in Process.GetProcessesByName("NexoBar")) using (p)
-            try { if (p.SessionId == current.SessionId) return true; } catch (InvalidOperationException) { }
+            try { if (p.SessionId == current.SessionId && IsApp(p)) return true; } catch (InvalidOperationException) { }
         return false;
+    }
+    // GetProcessesByName ignores case, so the version resource decides. An unreadable process is not ours to close.
+    static bool IsApp(Process p)
+    {
+        try
+        {
+            var info = p.MainModule?.FileVersionInfo;
+            return HostChecks.IsNexoBarApp(info?.OriginalFilename, info?.ProductName);
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { return false; }
     }
     // NexoBar keeps no unsaved state (preferences are written on change), so a running copy in this session is closed for the update.
     public bool CloseApp()
@@ -27,7 +37,7 @@ public sealed class WindowsInstallServices(PackageDeployment deployment) : IInst
         bool closed = false;
         using var current = Process.GetCurrentProcess();
         foreach (var p in Process.GetProcessesByName("NexoBar")) using (p)
-            try { if (p.SessionId == current.SessionId) { p.Kill(entireProcessTree: true); p.WaitForExit(5000); closed = true; } }
+            try { if (p.SessionId == current.SessionId && IsApp(p)) { p.Kill(entireProcessTree: true); p.WaitForExit(5000); closed = true; } }
             catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         return closed;
     }

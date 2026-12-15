@@ -164,8 +164,9 @@ internal sealed class WidgetPreviewRenderer
             void Add(string text, string tag, AppCommand command)
             {
                 var entry = new MenuFlyoutItem { Text = text };
-                entry.Click += (_, _) => { ActivationLog.Write("menu " + tag + ": Click"); activate(command); };
                 InputTrace.Attach(entry, "menu " + tag);
+                var rescue = new ClickRescue(entry, "menu " + tag, () => { created.Hide(); activate(command); });
+                entry.Click += (_, _) => { if (!rescue.TakeClick()) return; ActivationLog.Write("menu " + tag + ": Click"); activate(command); };
                 created.Items.Add(entry);
             }
             Add("Detalhe de " + item.Label, "detalhe", new AppCommand(AppCommand.Detail, null, null, item.Id));
@@ -178,7 +179,7 @@ internal sealed class WidgetPreviewRenderer
             {
                 if (menu == created) openingSince = null;
                 counted = true;
-                ActivationLog.Write("menu: aberto"); opened(); ToolTipService.SetToolTip(button, null);
+                ActivationLog.Write("menu: aberto (primeiro plano " + ClickRescue.Foreground() + ")"); opened(); ToolTipService.SetToolTip(button, null);
             };
             created.Closed += (_, _) =>
             {
