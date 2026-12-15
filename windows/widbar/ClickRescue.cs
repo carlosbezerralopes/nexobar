@@ -6,7 +6,8 @@ namespace NexoBar.Widget;
 
 // Runs the action of a left press and release on the same element when the control itself dropped the Click.
 // Host test 15/12/2026 (injected mouse): "Personalizar este slot…" got the press (handled) and then an unhandled release with
-// no Click in 9 of 51 menus; the flyout button lost capture just before the release in 1 of 20. The cause is not proven; this
+// no Click in 9 of 51 menus; the flyout button got press and release with no Click in 1 of 20 (PointerCaptureLost also shows in
+// every success, so only the missing Click marks the failure). The cause is not proven; this
 // workaround does not depend on it, and the log lines below (rescue, pointer exit and foreground window) are there to find it.
 // The Click and the rescue share one gesture, so a press and release run the action once.
 internal sealed class ClickRescue
