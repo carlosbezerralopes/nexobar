@@ -146,6 +146,7 @@ internal sealed class WidgetPreviewRenderer
         // A new menu for every opening: a MenuFlyout shown again ignored mouse clicks on its items (host test 15/12/2026:
         // first opening of each menu 4 of 4, reopenings 0 of 6; press and release reached the item, Click did not).
         MenuFlyout? menu = null;
+        long? openingSince = null;
         MenuFlyout NewMenu()
         {
             var created = new MenuFlyout();
@@ -159,15 +160,31 @@ internal sealed class WidgetPreviewRenderer
             Add("Detalhe de " + item.Label, "detalhe", new AppCommand(AppCommand.Detail, null, null, item.Id));
             Add("Personalizar este slot…", "personalizar", new AppCommand(AppCommand.Settings, "widgets", slot));
             Add("Abrir o NexoBar", "abrir", new AppCommand(AppCommand.Settings));
+            // Only an instance that raised Opened releases the open count, so a menu closed before it opened cannot zero it.
+            bool counted = false;
             // The cell tooltip would open over the menu (host test 15/12/2026: 4 of 8 menus had it); it returns on the next update.
-            created.Opened += (_, _) => { ActivationLog.Write("menu: aberto"); opened(); ToolTipService.SetToolTip(button, null); };
-            created.Closed += (_, _) => { ActivationLog.Write("menu: fechado"); closed(); };
+            created.Opened += (_, _) =>
+            {
+                if (menu == created) openingSince = null;
+                counted = true;
+                ActivationLog.Write("menu: aberto"); opened(); ToolTipService.SetToolTip(button, null);
+            };
+            created.Closed += (_, _) =>
+            {
+                if (menu == created) openingSince = null;
+                ActivationLog.Write("menu: fechado");
+                if (counted) { counted = false; closed(); }
+            };
             return created;
         }
-        bool IsOpen() => menu?.IsOpen == true;
+        // Between ShowAt and Opened, IsOpen is still false. A second request in that gap (ContextRequested after the press,
+        // host test 15/12/2026: 3 of 8 openings logged "fechado" before "aberto") would replace the menu that is opening.
+        // The gap ends after 1 s even without Opened, so a menu that never opened does not block the next one.
+        bool IsOpen() => menu?.IsOpen == true || (openingSince is { } since && Environment.TickCount64 - since < 1000);
         void Show(Point? position)
         {
             menu = NewMenu();
+            openingSince = Environment.TickCount64;
             if (position is { } point) menu.ShowAt(button, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = point });
             else menu.ShowAt(button);
         }
@@ -175,6 +192,7 @@ internal sealed class WidgetPreviewRenderer
         button.ContextRequested += (_, e) =>
         {
             e.Handled = true;
+            ActivationLog.Write("menu: ContextRequested, menu " + (IsOpen() ? "já aberto" : "novo"));
             if (IsOpen()) return;
             Show(e.TryGetPosition(button, out var point) ? point : null);
         };

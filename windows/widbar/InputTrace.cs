@@ -5,8 +5,8 @@ namespace NexoBar.Widget;
 
 // Click diagnostics in the activation log. Pointer events are logged with handledEventsToo, so a press that a control consumes
 // still shows. A press without Click means the control saw the input; no press means it never arrived (host test 15/12/2026:
-// it separated the reused-menu defect from a harness that clicked the flyout button too early: 0 ms after it appeared,
-// no pointer event; 150 ms or more, 6 of 6).
+// it separated the reused-menu defect from a harness that clicked the flyout button too early: about 300 ms after the flyout
+// appeared, no pointer event in 4 of 4; about 450 ms or more, 6 of 6).
 // PointerEntered and moves are not logged: the host flyout raised PointerEntered every 0.5 s while idle.
 internal static class InputTrace
 {
