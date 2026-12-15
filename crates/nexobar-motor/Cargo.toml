@@ -1,0 +1,18 @@
+[package]
+name = "nexobar-motor"
+version = "0.0.0"
+description = "Motor do serviço de telemetria do NexoBar: tique da máquina, agenda de IA, complementos, estado e recarga da configuração. Relógio, sensores e provedores entram por trait."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+nexobar-armazem = { version = "0.0.0", path = "../nexobar-armazem" }
+nexobar-contrato = { version = "0.0.0", path = "../nexobar-contrato" }
+jiff = "1"
+serde = "1"
+serde_json = "1"
+
+[lints]
+workspace = true
