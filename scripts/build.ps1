@@ -23,10 +23,6 @@ try {
     Copy-Item 'LICENSE' "$contents/Resources/LICENSE" -Force
     Copy-Item 'docs/ATTRIBUTION.md' "$contents/Resources/ATTRIBUTION.md" -Force
     Copy-Item 'docs/HARDWARE-NOTICES.md' "$contents/Resources/HARDWARE-NOTICES.md" -Force
-    $bridgeResources = Join-Path $contents 'Resources/claude-statusline'
-    New-Item -ItemType Directory -Force $bridgeResources | Out-Null
-    Copy-Item 'scripts/claude-statusline/producer.py' "$bridgeResources/producer.py" -Force
-    Copy-Item 'scripts/claude-statusline/install.py' "$bridgeResources/install.py" -Force
     $binaryDirectory = (swift build -c release @swiftArgs --show-bin-path).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao localizar binário.' }
     Copy-Item (Join-Path $binaryDirectory 'NexoBar') "$contents/MacOS/NexoBar" -Force

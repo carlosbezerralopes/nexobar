@@ -1,0 +1,1 @@
+{"v":1,"contas":[{"cliente":"claude","conta":"carla@example.com","plano":"Max","lido":1797274700,"erro":null,"janelas":[{"id":"session","nome":"Sess\u00e3o","uso":42.0,"reset":1797283800},{"id":"weekly","nome":"Semana","uso":61.0,"reset":1797524800}]}]}

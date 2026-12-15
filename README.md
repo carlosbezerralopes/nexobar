@@ -14,12 +14,12 @@ Indicadores de hardware e limites de uso em uma barra compacta, com interface em
 
 ## O que você acompanha
 
-- **CPU, memória, GPU e temperaturas**, quando a plataforma e os sensores fornecem a leitura.
+- **CPU, GPU, SSD, RAM e temperaturas**, quando a plataforma e os sensores fornecem a leitura. O SSD mostra tempo ativo e, opcionalmente, leitura/escrita e espaço livre.
 - **Cotas de IA e horários de renovação** informados pelos clientes compatíveis. Uma janela semanal aparece sozinha quando não existe uma janela de sessão.
 - **Detalhes por indicador**, com gráficos de hardware dos últimos cinco minutos mantidos somente em memória.
 - **Workers Ubuntu na mesa do Mac** (macOS): widget com CPU, GPU, SSD, RAM, temperaturas, ventoinha e processos lidos da telemetria publicada pelo coletor `telemetria-workers`. Veja o [widget dos workers](docs/WORKERS-WIDGET.md).
 - **Fila de trabalho na mesa do Mac** (macOS): widget grande ou extragrande com o que roda em cada máquina, as vagas, a espera, as falhas e a contagem de feitos da fila distribuída de GPU do `~/.agents`. Veja a [fila de trabalho](docs/WORKERS-WIDGET.md#fila-de-trabalho).
-- **Uma barra do seu jeito:** ordem, nomes, visibilidade, estilos, memória em GB ou percentual e cotas em uma ou duas linhas.
+- **Uma barra do seu jeito:** ordem, nomes curtos ou do hardware, visibilidade, estilos, memória em GB ou percentual, cotas em uma ou duas linhas e tempo até renovar opcional.
 
 Uma leitura ausente aparece como indisponível. O NexoBar não transforma ausência em zero nem usa consumo de CPU/GPU para inferir a atividade de uma tarefa de IA. Um contador que chegou a zero também não confirma que a cota foi renovada.
 
@@ -70,8 +70,8 @@ Os indicadores de IA são opcionais. Configure os clientes necessários fora do 
 | Codex | RPC de limites pelo `codex app-server`. | Consulta nativa Windows retornou uma janela; depende da CLI e sessão existentes. |
 | Kiro | No Mac, `_kiro/account/getUsage` pelo ACP do engine v3 (`kiro-cli acp`), com o `/usage` não interativo do v2 como fallback; no Windows, a mesma consulta ACP, com o mesmo fallback. | ACP ainda sem validação nativa no Windows; depende de versão/formato compatíveis. |
 | GitHub Copilot | Consulta pela sessão existente de `gh api`. | Cliente ausente no ambiente Windows validado; consulta pendente. |
-| Antigravity | `agy --print /usage` pela CLI. | Mesma consulta no Windows desde a 0.7.2. |
-| Cursor, Grok, OpenCode Go e GLM | Sem interface de sessão permitida validada neste modo. | Cotas indisponíveis. |
+| Antigravity | `agy --print /usage` pela CLI (Mac e Windows, 0.7.2). | Mesma consulta no Windows desde a 0.7.2. |
+| Cursor, Grok, OpenCode Go e GLM | Sem interface de sessão permitida validada neste modo. Sem código de leitura. | Leitores e parsers removidos; indicadores ficam na lista, desligados e sem fonte. Cotas indisponíveis. |
 
 Implementação não garante que uma conta ou versão específica do cliente exponha cotas. Os limites conhecidos estão na [política de sessão existente](docs/SESSION-ONLY.md) e na [matriz de paridade](docs/AI-PARITY.md).
 

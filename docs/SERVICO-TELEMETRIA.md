@@ -1,0 +1,179 @@
+# Serviço de telemetria do NexoBar: contrato
+
+Este documento define o contrato do serviço de telemetria e dos leitores nas três plataformas (macOS, Windows, Linux). Ele descreve o desenho-alvo. A implementação chega por unidades; o que ainda não existe fica marcado como "primeira entrega".
+
+As fixtures de `fixtures/telemetria/` são o exemplo normativo de cada arquivo. Elas usam nomes, e-mails e identificadores fictícios. Cada arquivo tem uma linha de JSON e termina em `\n`. A seção 8 lista o SHA-256 de cada uma. O `.gitattributes` marca `fixtures/telemetria/*.json` como `-text`: nenhuma conversão de fim de linha (`core.autocrlf`) altera os bytes nem o SHA-256. Os domínios de e-mail das fixtures são `example.com` (RFC 2606).
+
+## 1. Princípios
+
+1. **Um serviço por usuário e por máquina** mede o hardware, consulta os provedores e grava os arquivos. Nenhum outro processo consulta provedor nem mede hardware.
+2. **Os visualizadores só leem arquivos.** São eles: barra de menus e widget WidgetKit (macOS), faixa, bandeja e WidBar (Windows), barra do GNOME, XFCE e conky (Linux). Eles não têm cadência própria: releem quando o arquivo muda.
+3. **A configuração do serviço fica num arquivo.** Frequências, retenção, provedores, contas e remotos ficam em `servico.json`. O menu edita esse arquivo. O serviço recarrega sozinho.
+4. **O pedido do usuário vai por arquivo.** "Atualizar agora" cria um arquivo em `pedidos/`; o serviço o consome. Visualizador nunca consulta.
+5. **Esquema aditivo.** Todo arquivo de dados fica em `v: 1`. A revisão menor fica em `rev`. Leitor ignora campo que não conhece. Leitor existente exige `v == 1`.
+6. **Dado ausente não é zero.** Campo sem leitura fica ausente ou `null`.
+
+## 2. Processo por plataforma
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Binário | `NexoBar.app/Contents/MacOS/nexobar-servico` (alvo executável sobre uma biblioteca `NexoBarKit`) | `NexoBar.exe --service` (mesmo executável, modo sem janela) | `nexobar` (Python 3, só biblioteca padrão) em `~/.local/lib/nexobar/`, comando `~/.local/bin/nexobar` |
+| Quem inicia | LaunchAgent do usuário `com.nexobar.servico` (`KeepAlive`) | Tarefa agendada do usuário "NexoBar Serviço": no logon, sem janela, com reinício em falha. O app inicia o serviço se ele não responde. | Unidade `systemd --user` `nexobar.service` (`Restart=always`), gravada por `nexobar instalar-servico` |
+| Sensores | IOKit (SMC, IOReport, `IOBlockStorageDriver`) | `HardwareReader` e `SensorClient` para o `NexoBar.Sensors` elevado | `/proc`, `/sys/class/hwmon`, `nvidia-smi`, `lsblk`, `udevadm` |
+| IA | PTY `/usage`, `codex app-server`, ACP do Kiro, `agy` | ConPTY `/usage`, `codex app-server`, ACP do Kiro, `agy` | PTY `/usage`, `codex app-server`, ACP do Kiro, `agy` |
+| Instância única | `flock(LOCK_EX\|LOCK_NB)` em `servico.lock` | `FileStream` com `FileShare.None` em `servico.lock` | `fcntl.flock` em `servico.lock` |
+
+- A segunda instância sai com código 3 e a mensagem "serviço já em execução (pid N)". O sistema solta a trava quando o processo morre. Não existe arquivo de PID como fonte de verdade.
+- O serviço roda como o usuário, nunca como root, `LocalSystem` ou daemon de sistema. A consulta de IA usa a sessão do cliente desse usuário.
+- A coleta de IA tem marca de processo: todo processo da coleta herda `IA_CONTAS_COLETA=1`, o Claude roda com `argv[0]` `ia-contas-claude` e a pasta de trabalho é `.ia-contas`. As três plataformas mantêm essa marca.
+- `--diagnose-claude` continua uma ferramenta manual. Ele espera a trava `ia.claude.lock`, consulta e não grava na pasta canônica.
+
+## 3. Pastas e arquivos
+
+| Caminho | Conteúdo | Quem escreve |
+|---|---|---|
+| `~/.config/nexobar/servico.json` | Configuração do serviço (seção 4) | Menu, `nexobar config set`, e o `~/.agents` (só a chave `remotos`) |
+| `~/.local/state/telemetria/atual.json` | Leitura da máquina (seção 5) | Serviço |
+| `~/.local/state/telemetria/ia.json` | Cotas e contas (seção 6) | Serviço |
+| `~/.local/state/telemetria/estado.json` | Saúde do serviço: `pid`, `produtor`, `inicio`, `ultimo_tique`, cadências efetivas, `publicar`, erros recentes (até 20, sem saída de CLI), `proximo` de cada conta; `v`, `pid` (inteiro positivo) e `produtor` são obrigatórios | Serviço |
+| `~/.local/state/telemetria/AAAA-MM-DD.jsonl` | Histórico da máquina, uma linha a cada `historico_s` | Serviço |
+| `~/.local/state/telemetria/complementos/<nome>.json` | Blocos de terceiros mesclados no `atual.json` (seção 7) | Ferramentas externas (hoje o `~/.agents`) |
+| `~/.local/state/telemetria/pedidos/` | `ia-<cliente>.pedido` ou `ia-todos.pedido` | Visualizadores |
+| `~/.local/state/telemetria/remotos/<nome>.json`, `<nome>.estado.json`, `<nome>/AAAA-MM-DD.jsonl` | Leitura de outra máquina (seção 9) | Serviço (módulo de remotos) |
+| `~/.local/state/telemetria/logs/servico-AAAA-MM-DD.log` | Log do serviço, sem segredo | Serviço |
+
+- `~` é a home do usuário nas três plataformas (`%USERPROFILE%` no Windows). No Linux, `XDG_STATE_HOME` e `XDG_CONFIG_HOME` trocam a base. `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` trocam as pastas nos testes.
+- O caminho canônico é o mesmo no Windows e no macOS, sem junction nem link: processos de apps empacotados (MSIX) veem um `%APPDATA%` virtualizado, e arquivo trocado entre processos fica fora dele.
+- O widget do macOS roda em sandbox e lê só as pastas da exceção `home-relative-path.read-only`. A pasta canônica entra nessa lista.
+- Preferências de exibição ficam nos visualizadores (`indicators.json` e `appearance.json` no macOS e no Windows; `~/.config/nexobar/barra.json` no Linux). Elas não têm frequência.
+- Permissões: `0600` nos arquivos e `0700` nas pastas no POSIX (`umask 077`); ACL padrão do perfil no Windows.
+
+## 4. Configuração do serviço (`servico.json`, `v: 1`)
+
+Exemplo normativo: `servico-padrao.json`.
+
+| Chave | Padrão | Faixa aceita | No menu |
+|---|---|---|---|
+| `maquina_s` (leitura do hardware e escrita do `atual.json`) | 5 | 2 a 15 | Sim |
+| `ia_s` (cadência normal das cotas, por conta) | 300 | 120 a 3600 | Sim, em minutos |
+| `retencao_dias` (histórico local, histórico dos remotos e logs) | 14 | 1 a 365 | Sim |
+| `historico_s` | 30 | `maquina_s` a 300 | Sim, em "Avançado" |
+| `publicar` | `true` | booleano | Sim: "Publicar telemetria em arquivo" |
+| `provedores` | claude, codex, kiro e antigravity ligados; copilot desligado | booleano por provedor | Sim |
+| `claude` | `pasta_trabalho`, `detectar_contas`, `contas[]`, `ignoradas[]` | — | Sim |
+| `codex` | `pasta_trabalho` | — | Sim |
+| `remotos` | `[]` | lista de entradas (seção 9); `nome` casa `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$` | Só mostra |
+
+- Valor fora da faixa: o serviço usa o limite mais próximo e registra o ajuste no `estado.json`. Exemplo: `servico-fora-da-faixa.json` (`maquina_s` 1 vira 2, `ia_s` 60 vira 120, `retencao_dias` 999 vira 365, `historico_s` 1 vira 2). Os limites `maquina_s` 2 e `ia_s` 120 são propostas aguardando decisão; o teto de 15 s é decisão do usuário.
+- JSON inválido: o serviço mantém a configuração anterior e registra o erro.
+- Escrita: temporário e troca atômica. O serviço confere o `mtime` a cada tique e recarrega. A mudança vale em até `maquina_s`.
+- Arquivo ausente: o serviço usa os padrões e cria o arquivo na primeira execução.
+- `contas[].id` do Claude: `claude` para a principal; `claude:` mais 8 caracteres hexadecimais minúsculos do SHA-256 da pasta normalizada em minúsculas (vetor `idConta` em `vetor-chave-mascara.json`). Nova pasta de conta: `~/.claude-<nome>`.
+- `remotos` é a única chave que ferramentas externas escrevem. O menu a mostra, mas não a edita.
+
+**Publicar telemetria em arquivo (proposta, aguardando decisão).** Os visualizadores dependem dos arquivos; por isso o interruptor não desliga a escrita. Desligado, o serviço grava `atual.json`, `ia.json` e `estado.json` numa pasta privada (`$XDG_RUNTIME_DIR/nexobar` no Linux; `~/Library/Caches/NexoBar/vivo` no macOS; `%LOCALAPPDATA%\NexoBar\vivo` no Windows), sem histórico, sem complementos e sem remotos, e apaga os arquivos da pasta canônica. Os visualizadores do NexoBar leem a pasta que o `servico.json` indica.
+
+## 5. Ciclo do serviço e `atual.json`
+
+**Tique da máquina (a cada `maquina_s`):**
+1. Lê o hardware.
+2. Mescla os complementos válidos (seção 7) e a cópia do `ia.json` no bloco `ia`.
+3. Grava o `atual.json` por temporário e troca atômica (`rename` no POSIX; `File.Move(..., overwrite: true)` no Windows, com falha tolerada: o tique seguinte grava).
+4. A cada `historico_s`, acrescenta uma linha ao `AAAA-MM-DD.jsonl`.
+5. Consome os pedidos, confere o `mtime` da configuração e grava o `estado.json`.
+6. Uma vez por hora, apaga `*.jsonl` e `logs/*.log` com mais de `retencao_dias` (também em `remotos/*/`).
+
+**Agenda de IA (independente do tique).** Cada conta tem `proximo`.
+- Leitura boa: `proximo = tentado + ia_s`.
+- Falha de Codex, Kiro e Antigravity: espera de 60 s, dobrando até 1800 s; 900 s em limite de taxa.
+- Falha do Claude: `tentado + ia_s`.
+- Pedido: ignora o `proximo` e respeita 30 s desde o `tentado`.
+- Uma consulta de Claude por vez, com trava por cliente `ia.<cliente>.lock` durante a consulta.
+- Na partida, o serviço carrega o `ia.json` existente. Conta com `erro == null` e `agora < proximo` não é consultada de novo.
+
+**`atual.json` (`v: 1`, `rev: 2`).** Uma linha de JSON, UTF-8 sem BOM, terminada em `\n`, até 64 KiB. Exemplos: `atual-rev1-linux.json` (formato anterior, sem `rev`), `atual-rev2-windows.json`, `atual-rev2-complementos.json` (Linux, com os blocos `fila`, `zscaler`, `ltx` e `perfil` no formato do `telemetria.sh`).
+
+- Campos v1 que os leitores já usam: `v, host, ts, hora, cpu, ram, ssd, gpu, ventoinhas_rpm, perfil, top_cpu, claude_sessoes, uptime_s, fila, ia`.
+- Campos novos e opcionais: `rev`, `produtor`, `cadencia_s`, `gpus[]`, `discos[]`.
+- `gpu` e `ssd` trazem o primeiro dispositivo; `gpus[]` e `discos[]` trazem todos, com o `id` do indicador.
+- Windows, primeira entrega: o que o coletor já lê, mais `uptime_s` e `claude_sessoes`. `top_cpu` e `ventoinhas_rpm` ficam ausentes.
+- Linux: `load1`, `swap_gb`, `top_cpu`, `gpu.processos`, `ventoinhas_rpm` e `claude_sessoes` vêm do serviço. Os blocos `fila`, `zscaler`, `ltx` e `perfil` são da infraestrutura do `~/.agents` e chegam por complementos.
+- `discos[].nome` no Windows é a letra com dois-pontos, sem barra (`C:`). `gpu.processos[].nome` leva só o nome base do executável, nunca o caminho. `top_cpu[].cmd` não leva caminho pessoal.
+- Windows: o encoder padrão do `System.Text.Json` escreve ASCII com `\uXXXX`. O texto passa íntegro pelo SSH com `pwsh`.
+
+## 6. `ia.json`
+
+`v: 1`, `rev: 2`. Exemplos: `ia-rev1.json`, `ia-rev2-multiconta.json`, `ia-rev2-sem-sessao.json`, `ia-rev2-erro.json`. Contraexemplo: `ia-invalido.json`. Tamanho máximo: 64 KiB.
+
+`ia-rev1.json` reproduz o formato legado do `ia-contas.py`: sem `rev`, sem `id`, `chave`, `principal`, `tentado` e `proximo`, e com `conta` igual ao e-mail inteiro (ou ao `displayName`, ou ao `organizationName`). O e-mail da fixture é fictício. O conferidor aceita esse formato só na rev 1, com o aviso `rev1-email-inteiro`; na rev 2, o e-mail inteiro é erro.
+
+| Campo | Regra |
+|---|---|
+| ordem | A conta `principal` de cada cliente vem primeiro. O leitor antigo, que guarda a primeira por cliente, continua certo. |
+| `id` | `claude`, `claude:<hash8>`, `codex`, `kiro`, `antigravity`, `copilot`. |
+| `chave` | 16 caracteres hexadecimais minúsculos: início do SHA-256 (UTF-8) de `(accountUuid ou "email:" + e-mail em minúsculas) + "\|" + (organizationUuid ou "")`. O leitor casa a conta por `chave`, sem ver o e-mail. `null` se o cliente não informa conta. |
+| `conta` | E-mail **mascarado**: primeiro caractere, `***` e o texto a partir do `@`. Sem `@` ou com `@` na posição 0: sem máscara (`null`). O e-mail inteiro nunca vai a arquivo. |
+| `lido`, `tentado`, `proximo`, `erro` | `lido` muda só em leitura boa. Com `erro`, `janelas` e `lido` são os da última leitura boa, sem janela de reset vencido. `erro` tem até 120 caracteres, sem saída de CLI. Com erro, `tentado` é posterior ao `lido` e `proximo = tentado + ia_s` (Claude). |
+| `janelas[].id` | `session`, `weekly`, `credits`, `bonus`. Sem `session`, com `weekly` e sem `erro`: a conta não tem janela de 5 h; não é falha. |
+
+Vetores da `chave`, da máscara e do `id` de conta: `vetor-chave-mascara.json`. Toda implementação deve reproduzi-los.
+
+`ia-invalido.json` quebra duas regras: a conta principal não vem primeiro, e `conta` traz o e-mail inteiro.
+
+## 7. Complementos
+
+- Uma ferramenta externa grava `complementos/<nome>.json`: um objeto JSON numa linha, até 16 KiB, por troca atômica.
+- O serviço mescla cada complemento válido no `atual.json` como chave de topo `<nome>`.
+- `<nome>` casa `^[a-z][a-z0-9_]{0,31}$` e não é chave reservada do esquema: `v, rev, host, ts, hora, produtor, cadencia_s, cpu, ram, ssd, gpu, gpus, discos, ventoinhas_rpm, top_cpu, claude_sessoes, uptime_s, ia`.
+- Complemento com `mtime` acima de `3 × maquina_s` (mínimo 30 s), inválido, de nome reservado ou grande demais fica de fora e vai ao `estado.json`.
+- O NexoBar não executa comando de complemento. Ele só lê arquivos.
+- Exemplos: `atual-rev2-complementos.json` (resultado da mescla de `fila`, `zscaler`, `ltx` e `perfil`) e `complemento-reservado.json` (conteúdo que o serviço recusa se gravado como `cpu.json`).
+
+## 8. Fixtures e SHA-256
+
+| Arquivo | SHA-256 |
+|---|---|
+| `fixtures/telemetria/atual-rev1-linux.json` | `df9ed28cb0d938c6b60348574a21abad243ce248bdfeb480f0ac7bfe6c8e87d8` |
+| `fixtures/telemetria/atual-rev2-complementos.json` | `71f2ac435ca8fcf8dd3ac12644a13499ff739cee2f2aa2afd6ad70f489cb8827` |
+| `fixtures/telemetria/atual-rev2-windows.json` | `45c4df8af59e20d204892978f3136b41f4c865e7385d550bbc5ba2b101ce825d` |
+| `fixtures/telemetria/complemento-reservado.json` | `1b47a61cd5e6d994c548315fe3ae515fc0dc799dae4ac3f2e6fa33508025de61` |
+| `fixtures/telemetria/ia-invalido.json` | `df83704b1f8a7de52e8fa4aca39b7131b1fdaa1d37acc4349aab916596e346e6` |
+| `fixtures/telemetria/ia-rev1.json` | `3aed0609f322e12cbae10755fec455bcd6b5538e18c9dea5ca1037a6115fc7e4` |
+| `fixtures/telemetria/ia-rev2-erro.json` | `69c8dad083ce5e0ad5d5572a7133f9620f0c53cb7799d315af887e0800f2d04e` |
+| `fixtures/telemetria/ia-rev2-multiconta.json` | `f670593da54025d865b69a4e5a82509e59cebf321ecd9ea6f6326eae7e6c60d9` |
+| `fixtures/telemetria/ia-rev2-sem-sessao.json` | `d4a6fabef2065c0ae75ea14e9a92cf69132ebd25f213b9e42b370f07bbced07a` |
+| `fixtures/telemetria/remoto-estado.json` | `2c6ade8f0e4a42489a16cf9f186a51bc15e8cc263f75da3805af2dd317430751` |
+| `fixtures/telemetria/servico-fora-da-faixa.json` | `b2258c24343c37e7d10d7e5e7199f931bf2dc580351d78c874f33f4afb01bd6c` |
+| `fixtures/telemetria/servico-padrao.json` | `940304f342e80c7d1e10d3818cb288d5900da0288a6bac82e7bdfd7551acac9a` |
+| `fixtures/telemetria/vetor-chave-mascara.json` | `de7c7dbc60064dbd7aa57a08d3865ad91d8a76bdf64a73928e04a83c55e02c58` |
+
+Regenere o SHA-256 sempre que alterar uma fixture.
+
+## 9. Remotos
+
+Módulo do serviço, primeiro no macOS.
+
+- Entrada: `{"nome":"host-exemplo-linux","rotulo":"note","sistema":"linux","ia":true,"tentativas":[["host-exemplo-linux"],["host-exemplo-linux-reserva"]]}`. Cada tentativa é a lista de argumentos do `ssh` antes do comando. O NexoBar acrescenta `-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none` e o ambiente `WORKER_NAO_ACORDAR=1`.
+- Comando remoto por `sistema`:
+  - POSIX: `f=~/.local/state/telemetria/atual.json; while :; do cat "$f" 2>/dev/null || echo; sleep <maquina_s>; done`.
+  - Windows: `pwsh -NoProfile -Command "$f=\"$HOME/.local/state/telemetria/atual.json\"; while($true){try{[IO.File]::ReadAllText($f).TrimEnd()}catch{''}; Start-Sleep <maquina_s>}"`.
+- Saída: `remotos/<nome>.json` com `recebido` e `rotulo` acrescentados; `ia: false` tira o bloco `ia`; histórico a cada `historico_s`; `<nome>.estado.json` com `estado` (`conectando`, `conectado` ou `desconectado`), o último erro e `desde`. Exemplo: `remoto-estado.json`. Máquina desligada: nova tentativa a cada 60 s.
+- O NexoBar não guarda credencial: o `ssh` usa o `~/.ssh/config` do usuário.
+- Roteamento (salto, reserva, usuário próprio) é da infraestrutura. A ferramenta externa gera a lista e a grava na chave `remotos`.
+
+## 10. Contrato dos leitores
+
+Regra para todo leitor, nas três plataformas:
+1. Leia a pasta canônica (`~/.local/state/telemetria`), ou a pasta que o `servico.json` indica.
+2. Confira `v == 1`. Ignore campo desconhecido.
+3. Confira a idade. `atual.json` fresco: `ts` até `max(3 × cadencia_s, 15)` s. `ia.json`, por conta: `lido` até `cadencia_s + 120` s e sem `erro`.
+4. Nunca escreva nos arquivos de dados. Peça leitura por `pedidos/`.
+5. Arquivo velho ou ausente: mostre "indisponível" ou use a reserva própria do leitor. Nunca meça hardware nem consulte provedor no lugar do serviço.
+
+| Leitor | Como lê |
+|---|---|
+| Barra de menus do macOS | `atual.json` e `ia.json`, por FSEvents, com releitura a cada `cadencia_s` como reserva |
+| Widget WidgetKit do macOS | `atual.json` canônico e `remotos/*.json` |
+| Faixa, bandeja e detalhe do Windows | Arquivos, por `FileSystemWatcher`, com releitura de reserva |
+| WidBar (Windows) | Pipe do app, alimentado pelos arquivos. O companion não consulta. |
+| Barra do GNOME, XFCE (genmon) e conky | Extensão `nexobar` e `nexobar --linha`/`--conky`, que só leem o arquivo |
