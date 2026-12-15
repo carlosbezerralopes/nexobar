@@ -1,0 +1,27 @@
+{
+ "origem": "Derivado, nao captura: o valor 139193801 nJ do canal `GPU Energy` e o vetor de unidade de GPUEnergyTests.swift; os outros canais e o intervalo de 0,3 s sao plausiveis (o Swift testa a segunda amostra 0,3 s depois da primeira). O delta real vem de IOReportCreateSamplesDelta.",
+ "segundos": 0.3,
+ "canais": [
+  {
+   "nome": "GPU Energy",
+   "unidade": "nJ",
+   "valor": 139193801
+  },
+  {
+   "nome": "CPU Energy",
+   "unidade": "mJ",
+   "valor": 820
+  },
+  {
+   "nome": "ANE",
+   "unidade": "mJ",
+   "valor": 0
+  },
+  {
+   "nome": "DRAM",
+   "unidade": "mJ",
+   "valor": 95
+  }
+ ],
+ "watts_gpu_esperado": 0.4639793
+}

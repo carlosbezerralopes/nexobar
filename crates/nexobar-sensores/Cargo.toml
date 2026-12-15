@@ -32,5 +32,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation-sys = "0.8"
+libc = "0.2"
+libloading = "0.9"
+
 [lints]
 workspace = true
