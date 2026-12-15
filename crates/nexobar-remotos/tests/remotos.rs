@@ -468,6 +468,8 @@ fn entradas_invalidas_viram_recusa_e_as_outras_seguem() {
     let lista = vec![
         entrada("../fora", "linux", &[&["x"]]),
         entrada("x.estado", "linux", &[&["x"]]),
+        entrada("x.ESTADO", "linux", &[&["x"]]),
+        entrada("ponto.", "linux", &[&["x"]]),
         entrada("nul", "linux", &[&["x"]]),
         entrada("sistema", "ubuntu", &[&["x"]]),
         entrada("sem-rota", "linux", &[]),
@@ -475,6 +477,7 @@ fn entradas_invalidas_viram_recusa_e_as_outras_seguem() {
         entrada("arg-vazio", "linux", &[&["a", ""]]),
         boa.clone(),
         boa,
+        entrada("BOA", "linux", &[&["x"]]),
     ];
     let mut r = Remotos::novo(c.remotos.clone(), c.opcoes(None, 60_000));
     let recusas = r.aplicar(&lista, 5, UMA_HORA);
@@ -484,12 +487,15 @@ fn entradas_invalidas_viram_recusa_e_as_outras_seguem() {
         [
             "../fora",
             "x.estado",
+            "x.ESTADO",
+            "ponto.",
             "nul",
             "sistema",
             "sem-rota",
             "rota-vazia",
             "arg-vazio",
-            "boa"
+            "boa",
+            "BOA"
         ]
     );
     assert_eq!(recusas.last().unwrap().motivo, "nome repetido");
@@ -550,19 +556,20 @@ fn o_conferidor_python_aceita_a_saida() {
         .as_i64()
         .unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/conferir-telemetria.py");
-    let saida = match std::process::Command::new("python")
-        .arg("-I")
-        .arg(&script)
-        .args(["--pasta"])
-        .arg(&pasta)
-        .args(["--agora", &ts.to_string()])
-        .output()
-    {
-        Ok(s) => s,
-        Err(_) => {
-            eprintln!("PULADO: sem python no PATH");
-            return;
-        }
+    // No Mac e no Linux o executável costuma ser `python3`.
+    let saida = ["python3", "python"].iter().find_map(|py| {
+        std::process::Command::new(py)
+            .arg("-I")
+            .arg(&script)
+            .arg("--pasta")
+            .arg(&pasta)
+            .args(["--agora", &ts.to_string()])
+            .output()
+            .ok()
+    });
+    let Some(saida) = saida else {
+        eprintln!("PULADO: sem python3 nem python no PATH");
+        return;
     };
     let texto = String::from_utf8_lossy(&saida.stdout);
     // Só os avisos de `ia.json` e `estado.json` (que este teste não grava) são esperados.

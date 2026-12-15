@@ -30,6 +30,7 @@ pub use comando::{comando_remoto, nome_valido};
 use nexobar_armazem::pastas::criar_pasta;
 use nexobar_contrato::servico::Remoto;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -110,6 +111,11 @@ fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Chave de unicidade do nome: o sistema de arquivos pode ignorar maiúsculas.
+fn chave(nome: &str) -> String {
+    nome.to_ascii_lowercase()
+}
+
 fn validar(r: &Remoto, maquina_s: u64) -> Result<Assinatura, String> {
     if !nome_valido(&r.nome) {
         return Err("nome fora de ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ou reservado".to_string());
@@ -161,15 +167,16 @@ impl Remotos {
         for r in lista {
             let falha = if !pasta_ok {
                 Some("a pasta remotos/ não pôde ser criada".to_string())
-            } else if desejadas.contains_key(&r.nome) {
-                Some("nome repetido".to_string())
             } else {
-                match validar(r, maquina_s) {
-                    Ok(a) => {
-                        desejadas.insert(r.nome.clone(), a);
+                match (validar(r, maquina_s), desejadas.entry(chave(&r.nome))) {
+                    (Err(m), _) => Some(m),
+                    // APFS e NTFS não distinguem maiúsculas: `Note` e `note` gravariam no mesmo
+                    // arquivo.
+                    (Ok(_), Entry::Occupied(_)) => Some("nome repetido".to_string()),
+                    (Ok(a), Entry::Vacant(v)) => {
+                        v.insert(a);
                         None
                     }
-                    Err(m) => Some(m),
                 }
             };
             if let Some(motivo) = falha {
@@ -188,17 +195,22 @@ impl Remotos {
         for nome in sairam {
             if let Some(mut a) = self.ativos.remove(&nome) {
                 a.parar();
-                laco::remover_arquivos(&self.pasta, &nome);
+                laco::remover_arquivos(&self.pasta, &a.assinatura.nome);
             }
         }
-        for (nome, assinatura) in desejadas {
-            if let Some(a) = self.ativos.get_mut(&nome) {
+        for (chave, assinatura) in desejadas {
+            if let Some(a) = self.ativos.get_mut(&chave) {
                 if a.assinatura == assinatura {
                     a.historico_ms.store(ms(historico), Ordering::Relaxed);
                     continue;
                 }
                 a.parar();
-                self.ativos.remove(&nome);
+                let antigo = a.assinatura.nome.clone();
+                self.ativos.remove(&chave);
+                if antigo != assinatura.nome {
+                    // Só a caixa mudou: num sistema que a distingue, os arquivos velhos sobrariam.
+                    laco::remover_arquivos(&self.pasta, &antigo);
+                }
             }
             self.iniciar(assinatura, historico);
         }
@@ -229,7 +241,7 @@ impl Remotos {
             .spawn(move || laco::executar(&alvo))
             .ok();
         self.ativos.insert(
-            assinatura.nome.clone(),
+            chave(&assinatura.nome),
             Ativo {
                 assinatura,
                 parar,
@@ -239,9 +251,15 @@ impl Remotos {
         );
     }
 
-    /// Nomes das máquinas em andamento, em ordem.
+    /// Nomes das máquinas em andamento, em ordem alfabética.
     pub fn nomes(&self) -> Vec<String> {
-        self.ativos.keys().cloned().collect()
+        let mut nomes: Vec<String> = self
+            .ativos
+            .values()
+            .map(|a| a.assinatura.nome.clone())
+            .collect();
+        nomes.sort();
+        nomes
     }
 
     /// Para todas as máquinas e mata os `ssh`. Os arquivos ficam como estão. Também roda no
