@@ -788,7 +788,7 @@ foreach (var (input, expected) in new[] { (-1,0), (0,0), (4,4), (12,12), (13,12)
         Check(Args(a) == expected && Round(expected) == expected, "app command: " + label + " round trip args, URI and JSON");
     Check(AppCommand.FromArgs([]).Kind == AppCommandParseKind.None && AppCommand.FromArgs(["--diagnose", "--output", "x"]).Kind == AppCommandParseKind.None, "app command: no command arguments give None");
     Check(Args("NEXOBAR://Settings/?page=about") == new AppCommand("settings", "about") && Args("nexobar://detail?id=gpu%3A%2Fgpu-nvidia%2F0") == new AppCommand("detail", null, null, "gpu:/gpu-nvidia/0"), "app command: URI positional argument is case-insensitive and unescaped");
-    Check(AppCommand.Pages.SequenceEqual(["overview", "widgets", "indicators", "stripTray", "format", "accounts", "about"]), "app command: pages follow the settings window");
+    Check(AppCommand.Pages.SequenceEqual(["overview", "widgets", "indicators", "stripTray", "format", "accounts", "service", "about"]), "app command: pages follow the settings window");
     Check(new string[][] { ["--settings", "--page", "xyz"], ["--settings", "--slot", "0"], ["--slot", "4"], ["--slot", "a"], ["--settings", "--slot", "2", "--page", "format"],
         ["--settings", "--indicator"], ["--settings", "--indicator", "--page"], ["--settings", "--indicator", "a\u0007b"], ["--settings", "--indicator", new string('x', 257)], ["--settings", "--indicator", " x"],
         ["--detail", "x", "--settings"], ["--detail"], ["--detail", "--settings"], ["--detail", new string('x', 257)], ["--settings", "--settings"], ["nexobar://settings", "--settings"], ["nexobar://detail", "nexobar://settings"],
@@ -884,6 +884,117 @@ foreach (var (input, expected) in new[] { (-1,0), (0,0), (4,4), (12,12), (13,12)
         !AppProtocol.IsOwned(Cmd(root + @"\versions\..\versions\0.8.0\NexoBar.exe"), root) && !AppProtocol.IsOwned(Cmd(@"versions\0.8.0\NexoBar.exe"), root) && !AppProtocol.IsOwned(Cmd(exe), "NexoBar") && !AppProtocol.IsOwned(Cmd(root + @"\versions\latest\NexoBar.exe"), root) &&
         !AppProtocol.IsOwned(Cmd(root + @"\versions\0.8.0\x\NexoBar.exe"), root) && !AppProtocol.IsOwned(Cmd(root + @"\versions\NexoBar.exe"), root) && !AppProtocol.IsOwned(Cmd(root + @"2\versions\0.8.0\NexoBar.exe"), root), "protocol: IsOwned refuses other roots, other names, .., relative paths and invalid versions");
     Check(AppProtocol.NeedsRepair(Cmd(oldExe), exe, root) && !AppProtocol.NeedsRepair(Cmd(exe), exe, root) && !AppProtocol.NeedsRepair(Cmd(exe), exe.ToUpperInvariant(), root) && !AppProtocol.NeedsRepair(Cmd(spaced), exe, root) && !AppProtocol.NeedsRepair(Cmd(oldExe), spaced, root) && !AppProtocol.NeedsRepair(null, exe, root) && !AppProtocol.NeedsRepair(Cmd(oldExe), @"C:\Other\versions\0.8.0\NexoBar.exe", root), "protocol: NeedsRepair only for our older command while a versioned copy runs");
+}
+ServiceTests.Run(directory, Check);
+
+// Service page and servico.json (W4a, W4b): tuning, accounts, migration, state. Every path is under the isolated test directory.
+{
+    string svcRoot = Path.GetFullPath(Path.Combine(directory, "servico-w4")); if (Directory.Exists(svcRoot)) Directory.Delete(svcRoot, true); Directory.CreateDirectory(svcRoot);
+    Check(ClaudeSources.IdFor(@"D:\dados\claude-trabalho") == "claude:1226f8b3", "service: account id matches the contract vector");
+    var envPaths = ServicePaths.Resolve(Path.Combine(svcRoot, "indicators.json"), n => n == "NEXOBAR_CONFIG" ? svcRoot + @"\cfg" : n == "TELEMETRIA_DIR" ? svcRoot + @"\tel" : null, @"D:\fx", @"D:\fx\AppData\Local");
+    var besidePaths = ServicePaths.Resolve(Path.Combine(svcRoot, "indicators.json"), _ => null, @"D:\fx", @"D:\fx\AppData\Local");
+    var homePaths = ServicePaths.Resolve(@"D:\fx\AppData\Local\NexoBar\indicators.json", _ => null, @"D:\fx", @"D:\fx\AppData\Local");
+    Check(envPaths.ConfigFile == svcRoot + @"\cfg\servico.json" && envPaths.StateDirectory == svcRoot + @"\tel" && besidePaths.ConfigFile == Path.Combine(svcRoot, "servico", "servico.json") && besidePaths.StateFile == Path.Combine(svcRoot, "telemetria", "estado.json") &&
+        homePaths.ConfigFile == @"D:\fx\.config\nexobar\servico.json" && homePaths.RequestsDirectory == @"D:\fx\.local\state\telemetria\pedidos", "service: paths follow NEXOBAR_CONFIG/TELEMETRIA_DIR, an isolated profile, or the home folders");
+
+    Check(new ServiceTuning(1, 1, 60, 999, true).Normalized() == new ServiceTuning(2, 2, 120, 365, true) && new ServiceTuning(9, 5, 300, 14, false).Normalized().HistoryS == 9 && ServiceTuning.Default.AiMinutes == 5, "service: tuning clamps to the contract ranges and history never goes below the machine step");
+    var tuned = JsonNode.Parse("""{"v":1,"maquina_s":5,"ia_s":300.5,"retencao_dias":"x","publicar":"sim"}""")!.AsObject();
+    Check(ServiceTuning.FromDocument(tuned) == ServiceTuning.Default, "service: odd types in servico.json fall back to the defaults");
+    var written = new JsonObject { ["v"] = 1, ["remotos"] = new JsonArray(), ["extra"] = "fica" };
+    bool wroteKeys = (ServiceTuning.Default with { MachineS = 7, AiS = 600 }).WriteChanges(written, ServiceTuning.Default);
+    Check(wroteKeys && written["maquina_s"]!.ToJsonString() == "7" && written["ia_s"]!.ToJsonString() == "600" && written["retencao_dias"] is null && written["publicar"] is null && written["remotos"] is JsonArray && !ServiceTuning.Default.WriteChanges(new JsonObject { ["v"] = 1 }, ServiceTuning.Default),
+        "service: only changed keys are written, as integers");
+
+    // Migration over a servico.json that the service already created: nothing it holds is lost, and the profile's accounts are added.
+    string svcHome = Path.Combine(svcRoot, "home"); Directory.CreateDirectory(svcHome);
+    string accountA = Path.Combine(svcHome, ".claude-a"), accountB = Path.Combine(svcHome, "outra", "b"), ignoredDir = Path.Combine(svcHome, ".claude-velha"), work = Path.Combine(svcHome, "trabalho"); Directory.CreateDirectory(work);
+    var paths = new ServicePaths(Path.Combine(svcRoot, "cfg"), Path.Combine(svcRoot, "tel")); Directory.CreateDirectory(paths.ConfigDirectory);
+    File.WriteAllText(paths.ConfigFile, """{"v":1,"publicar":true,"maquina_s":5,"futuro":{"x":1},"claude":{"detectar_contas":true,"contas":[{"id":"claude","pasta":"D:\\fx\\.claude","rotulo":"Claude","principal":true}],"ignoradas":["claude:deadbeef"]},"remotos":[{"nome":"note","sistema":"linux","tentativas":[["note"]]}]}""");
+    var legacy = new Preferences { ClaudeWorkingDirectory = work, CodexWorkingDirectory = null, ClaudeAccounts = [new("Pessoal", accountA, null, false), new("Detectada", accountB, null, true)], IgnoredClaudeDirs = [ignoredDir] };
+    legacy.SyncClaudeAccounts(svcHome);
+    var binding = new ServiceBinding(legacy, paths, svcHome);
+    Check(binding.Open() is null && binding.Tuning == ServiceTuning.Default && !legacy.ServiceMigrated, "service: open reads the tuning and leaves the migration for the first apply");
+    Check(binding.Persist() is null && legacy.ServiceMigrated, "service: first persist writes and sets the migration flag");
+    var afterMigration = JsonNode.Parse(File.ReadAllText(paths.ConfigFile))!.AsObject();
+    var contas = afterMigration["claude"]!["contas"]!.AsArray();
+    Check(contas.Count == 3 && contas[0]!["id"]!.ToString() == "claude" && contas[0]!["principal"]!.ToJsonString() == "true" && contas[1]!["id"]!.ToString() == ClaudeSources.IdFor(accountA) && contas[1]!["rotulo"]!.ToString() == "Pessoal" && contas[2]!["detectada"]!.ToJsonString() == "true" &&
+        afterMigration["claude"]!["pasta_trabalho"]!.ToString() == work && afterMigration["codex"]!["pasta_trabalho"] is null && afterMigration["claude"]!["ignoradas"]!.AsArray().Select(n => n!.ToString()).SequenceEqual(["claude:deadbeef", ignoredDir]),
+        "service: migration adds the profile's accounts, folders and ignored list to the file the service created");
+    Check(afterMigration["futuro"]!["x"]!.ToJsonString() == "1" && afterMigration["remotos"]!.AsArray().Count == 1 && afterMigration["remotos"]![0]!["nome"]!.ToString() == "note" && afterMigration["maquina_s"]!.ToJsonString() == "5" && afterMigration["claude"]!["detectar_contas"]!.ToJsonString() == "true",
+        "service: unknown keys, remotos and the other settings survive the write");
+    string svcBytes = File.ReadAllText(paths.ConfigFile); var svcStamp = File.GetLastWriteTimeUtc(paths.ConfigFile); Thread.Sleep(30);
+    Check(binding.Persist() is null && File.ReadAllText(paths.ConfigFile) == svcBytes && File.GetLastWriteTimeUtc(paths.ConfigFile) == svcStamp && !svcBytes.StartsWith('\uFEFF') && svcBytes.EndsWith('\n'), "service: persist with no change does not touch the file, and the file is UTF-8 without BOM");
+    Check(Directory.GetFiles(paths.ConfigDirectory, "*.tmp").Length == 0, "service: no temporary file is left behind");
+
+    // A second profile (another machine step, a rename, a removal) changes only what it changed; an outside edit made while the window was open is kept.
+    var second = new Preferences { ServiceMigrated = true }; var secondBinding = new ServiceBinding(second, paths, svcHome);
+    Check(secondBinding.Open() is null && second.ClaudeAccounts.Select(a => a.Label).SequenceEqual(["Pessoal", "Detectada"]) && second.ClaudeWorkingDirectory == work && second.IgnoredClaudeDirs.SequenceEqual([ignoredDir]), "service: open brings the accounts, folders and ignored list from the file into an empty profile");
+    var outside = JsonNode.Parse(File.ReadAllText(paths.ConfigFile))!.AsObject(); outside["retencao_dias"] = 30; File.WriteAllText(paths.ConfigFile, outside.ToJsonString());
+    secondBinding.Tuning = secondBinding.Tuning with { MachineS = 3 };
+    second.ClaudeAccounts[0] = second.ClaudeAccounts[0] with { Label = "Renomeada" };
+    Check(secondBinding.Persist() is null, "service: second persist works");
+    var afterSecond = JsonNode.Parse(File.ReadAllText(paths.ConfigFile))!.AsObject();
+    Check(afterSecond["maquina_s"]!.ToJsonString() == "3" && afterSecond["retencao_dias"]!.ToJsonString() == "30" && afterSecond["claude"]!["contas"]![1]!["rotulo"]!.ToString() == "Renomeada" && afterSecond["remotos"]!.AsArray().Count == 1, "service: a persist writes what changed and keeps an outside edit and remotos");
+
+    // A file that does not parse is never overwritten.
+    File.WriteAllText(paths.ConfigFile, "{ isto nao e json"); string badBytes = File.ReadAllText(paths.ConfigFile);
+    var third = new Preferences { ClaudeAccounts = [new("X", accountA)] }; var badBinding = new ServiceBinding(third, paths, svcHome);
+    Check(badBinding.Open() is { Length: > 0 } && badBinding.Persist() is { Length: > 0 } && File.ReadAllText(paths.ConfigFile) == badBytes && third.ClaudeAccounts.Count == 1 && !third.ServiceMigrated, "service: an invalid servico.json is reported and left alone, and the profile keeps its accounts");
+    File.WriteAllText(paths.ConfigFile, """{"v":2}""");
+    Check(new ServiceBinding(new Preferences(), paths, svcHome).Open() is { Length: > 0 }, "service: servico.json with another version is refused");
+
+    // ~ in the file is expanded to the home folder when read; the profile never keeps a relative path.
+    File.WriteAllText(paths.ConfigFile, """{"v":1,"claude":{"pasta_trabalho":"~/trabalho","contas":[{"id":"claude:x","pasta":"~/.claude-a","rotulo":"Til"}]},"codex":{"pasta_trabalho":"relativo"}}""");
+    var tilde = new Preferences { ServiceMigrated = true }; new ServiceBinding(tilde, paths, svcHome).Open();
+    Check(tilde.ClaudeWorkingDirectory == work && tilde.ClaudeAccounts.Count == 1 && tilde.ClaudeAccounts[0].ConfigDir == accountA && tilde.ClaudeAccounts[0].Label == "Til" && tilde.CodexWorkingDirectory is null, "service: ~ is expanded on read and a relative folder is dropped");
+
+    // Missing file: the first persist creates it with the contract version.
+    string freshConfig = Path.Combine(svcRoot, "novo"); var freshPaths = new ServicePaths(freshConfig, Path.Combine(svcRoot, "novo-tel"));
+    var freshPrefs = new Preferences(); var freshBinding = new ServiceBinding(freshPrefs, freshPaths, svcHome); freshBinding.Open(); freshBinding.Tuning = freshBinding.Tuning with { Publish = false };
+    var freshOut = freshBinding.Persist() is null ? JsonNode.Parse(File.ReadAllText(freshPaths.ConfigFile))!.AsObject() : null;
+    Check(freshOut is not null && freshOut["v"]!.ToJsonString() == "1" && freshOut["publicar"]!.ToJsonString() == "false" && freshOut["claude"]!["contas"]![0]!["id"]!.ToString() == "claude", "service: a missing servico.json is created by the first persist");
+
+    // Clearing a folder reaches the file and stays cleared; migrating at startup needs no Options window; Remover is a persistent ignore.
+    var cfgClear = new ServicePaths(Path.Combine(svcRoot, "limpa"), Path.Combine(svcRoot, "limpa-tel"));
+    var clearing = new Preferences { CodexWorkingDirectory = work, ClaudeWorkingDirectory = work, ClaudeAccounts = [new("Pessoal", accountA), new("Outra", accountB)] };
+    Check(ServiceBinding.MigrateIfNeeded(clearing, cfgClear, svcHome) is null && clearing.ServiceMigrated && JsonNode.Parse(File.ReadAllText(cfgClear.ConfigFile))!["codex"]!["pasta_trabalho"]!.ToString() == work, "service: MigrateIfNeeded hands the profile to servico.json at startup and sets the flag");
+    string migratedBytes = File.ReadAllText(cfgClear.ConfigFile);
+    Check(ServiceBinding.MigrateIfNeeded(clearing, cfgClear, svcHome) is null && File.ReadAllText(cfgClear.ConfigFile) == migratedBytes, "service: MigrateIfNeeded does nothing once migrated");
+    var clearBinding = new ServiceBinding(clearing, cfgClear, svcHome); clearBinding.Open();
+    clearing.CodexWorkingDirectory = null; clearing.ClaudeWorkingDirectory = null;
+    Check(clearBinding.Persist() is null && JsonNode.Parse(File.ReadAllText(cfgClear.ConfigFile))!["codex"]!["pasta_trabalho"] is null && JsonNode.Parse(File.ReadAllText(cfgClear.ConfigFile))!["claude"]!["pasta_trabalho"] is null, "service: a cleared CLI folder is written as null");
+    var reopened = new Preferences { ServiceMigrated = true }; new ServiceBinding(reopened, cfgClear, svcHome).Open();
+    Check(reopened.CodexWorkingDirectory is null && reopened.ClaudeWorkingDirectory is null && reopened.ClaudeAccounts.Count == 2, "service: a cleared folder stays cleared when the Options open again");
+    var removing = new ServiceBinding(reopened, cfgClear, svcHome); removing.Open();
+    reopened.IgnoreClaudeAccount(accountA);
+    Check(removing.Persist() is null, "service: Remover do NexoBar persists");
+    var removed = JsonNode.Parse(File.ReadAllText(cfgClear.ConfigFile))!.AsObject();
+    Check(removed["claude"]!["contas"]!.AsArray().Select(n => n!["id"]!.ToString()).SequenceEqual(["claude", ClaudeSources.IdFor(accountB)]) && removed["claude"]!["ignoradas"]!.AsArray().Select(n => n!.ToString()).SequenceEqual([accountA]), "service: a removed account leaves contas and enters ignoradas, the other stays");
+    var stale = new Preferences { ClaudeAccounts = [new("Pessoal", accountA), new("Outra", accountB)] }; var staleBinding = new ServiceBinding(stale, cfgClear, svcHome);
+    Check(staleBinding.Open() is null && stale.ClaudeAccounts.Select(a => a.ConfigDir).SequenceEqual([accountB]) && stale.IgnoredClaudeDirs.SequenceEqual([accountA]), "service: a stale mirror does not bring a removed account back");
+    var tabbed = new JsonObject { ["v"] = 1, ["ia_s"] = 150 };
+    Check(!ServiceTuning.FromDocument(tabbed).WriteChanges(tabbed, ServiceTuning.FromDocument(tabbed)) && tabbed["ia_s"]!.ToJsonString() == "150", "service: a value that was not edited is not rewritten");
+
+    // Profile fields: the migration flag is saved, the source path is not.
+    string profilePath = Path.Combine(svcRoot, "perfil", "indicators.json"); var profile = new Preferences { ServiceMigrated = true }; profile.Save(profilePath);
+    var profileBack = Preferences.Load(profilePath);
+    Check(profileBack.ServiceMigrated && profileBack.SourcePath == profilePath && !File.ReadAllText(profilePath).Contains("SourcePath"), "service: Preferences keeps the migration flag and knows its own path without saving it");
+
+    // State of the service and the request for an update.
+    var live = new ServicePaths(Path.Combine(svcRoot, "c2"), Path.Combine(svcRoot, "t2")); Directory.CreateDirectory(Path.Combine(live.RemotesDirectory)); Directory.CreateDirectory(live.ComplementsDirectory);
+    Check(!ServiceStatus.Read(live).Present && ServiceStatus.Read(live).IsRunning(1000) == false, "service status: no estado.json reads as absent");
+    long tick = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    File.WriteAllText(live.StateFile, $$"""{"v":1,"pid":4242,"produtor":"nexobar/0.8.0 (windows)","inicio":{{tick - 600}},"ultimo_tique":{{tick - 4}},"maquina_s":5,"ia_s":300,"historico_s":30,"retencao_dias":14,"publicar":true,"ajustes":[{"campo":"ia_s","de":60,"para":120}],"proximo":{"claude":{{tick + 120}},"codex":{{tick - 5}}},"consultando":["codex"],"complementos_fora":[{"nome":"fila","motivo":"velho"}],"erros":[{"ts":{{tick - 30}},"msg":"falha curta"}]}""");
+    File.WriteAllText(Path.Combine(live.RemotesDirectory, "note.estado.json"), $$"""{"v":1,"nome":"note","rotulo":"Note","estado":"conectado","desde":{{tick - 100}}}""");
+    File.WriteAllText(Path.Combine(live.ComplementsDirectory, "fila.json"), "{}");
+    var info = ServiceStatus.Read(live);
+    Check(info.Present && info.IsRunning(tick) && !info.IsRunning(tick + 100) && info.Pid == 4242 && info.AgeSeconds(tick) == 4 && info.Next["claude"] == tick + 120 && info.Querying.SequenceEqual(["codex"]) && info.Adjustments.Single() == "ia_s: 60 → 120" &&
+        info.Errors.Single().Message == "falha curta" && info.ComplementsOut.Single() == "fila: velho" && info.Complements.SequenceEqual(["fila"]) && info.Remotes.Single().State == "conectado" && info.Remotes[0].Label == "Note" && info.Publish == true,
+        "service status: estado.json, remotes and complements are read; freshness follows 3 x maquina_s");
+    File.WriteAllText(live.StateFile, """{"v":2,"pid":1,"produtor":"x"}""");
+    Check(!ServiceStatus.Read(live).Present && ServiceStatus.Read(live).Problem is { Length: > 0 }, "service status: another schema version is not read");
+    Check(ServiceRequests.Ask(live) is null && File.Exists(Path.Combine(live.RequestsDirectory, "ia-todos.pedido")) && ServiceRequests.Ask(live, "claude") is null && File.Exists(Path.Combine(live.RequestsDirectory, "ia-claude.pedido")) && ServiceRequests.Ask(live, "../x") is not null && ServiceRequests.Ask(live, "cursor") is not null &&
+        new FileInfo(Path.Combine(live.RequestsDirectory, "ia-todos.pedido")).Length == 0, "service request: an empty ia-<cliente>.pedido is created, and unknown clients are refused");
 }
 Console.WriteLine($"SUCCESS {count} checks; no authenticated CLI or native Windows calls executed.");
 sealed class FakeTerminal : IClaudeTerminal { public List<(string? Dir, string Work, string Script)> Opened = []; public bool Open(string? configDir, string workingDirectory, string script) { Opened.Add((configDir, workingDirectory, script)); return true; } }

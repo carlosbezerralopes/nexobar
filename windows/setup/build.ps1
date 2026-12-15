@@ -7,6 +7,8 @@ param(
     [string]$PublicCertificate = (Join-Path $PSScriptRoot 'publisher.cer'),
     # Folder with the official PawnIO_setup.exe, COPYING.txt (GPL) and README-PawnIO.txt.
     [Parameter(Mandatory)][string]$PawnIODirectory,
+    # Output of windows/scripts/build-nucleo.ps1: signed nexobar.exe, nexobar-servico.exe and LICENCAS-RUST.txt.
+    [Parameter(Mandatory)][string]$NucleoDirectory,
     [string]$ArtifactsDirectory,
     [string]$PackagesDirectory
 )
@@ -85,6 +87,31 @@ foreach ($file in $files) {
 if (Get-ChildItem -LiteralPath $PortableDirectory -Recurse -File | Where-Object { $_.Extension -in @('.pfx','.p12','.key','.pem') }) { throw 'Material privado no portátil: remova-o da entrada do build.' }
 Copy-Item -LiteralPath $SignedCompanion -Destination (Join-Path $stage 'companion/NexoBar.Widget.msix')
 if ($PublicCertificate) { Copy-Item -LiteralPath $PublicCertificate -Destination (Join-Path $stage 'companion/publisher.cer') }
+# Rust core: both executables must already be signed by the publisher certificate; they land in versions\<v>\nucleo\.
+$NucleoDirectory = (Resolve-Path -LiteralPath $NucleoDirectory).Path
+$nucleoStage = Join-Path $stage 'app/nucleo'
+New-Item -ItemType Directory -Force $nucleoStage | Out-Null
+foreach ($name in 'nexobar.exe', 'nexobar-servico.exe') {
+    $source = Join-Path $NucleoDirectory $name
+    if (!(Test-Path -LiteralPath $source)) { throw "Núcleo sem $name em $NucleoDirectory (rode windows/scripts/build-nucleo.ps1)." }
+    $exeSignature = Get-AuthenticodeSignature -LiteralPath $source
+    if (!$exeSignature.SignerCertificate -or $exeSignature.Status -notin 'Valid', 'UnknownError') { throw "$name sem assinatura utilizável: $($exeSignature.Status)." }
+    if ($exeSignature.SignerCertificate.Subject -ne 'CN=NexoBar' -or !$exeSignature.TimeStamperCertificate) { throw "$name não está assinado por CN=NexoBar com carimbo de tempo." }
+    if ([Convert]::ToHexString($exeSignature.SignerCertificate.RawData) -ne [Convert]::ToHexString($signature.SignerCertificate.RawData)) { throw "$name assinado por outro certificado que o do companion." }
+    $exeText = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($source))
+    foreach ($forbidden in 'VCRUNTIME140', 'MSVCP140', 'api-ms-win-crt') { if ($exeText.IndexOf($forbidden, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$name depende de ${forbidden}: CRT não estática." } }
+    Copy-Item -LiteralPath $source -Destination (Join-Path $nucleoStage $name)
+}
+$smoke = Join-Path $context 'smoke'
+$savedTel, $savedCfg = $env:TELEMETRIA_DIR, $env:NEXOBAR_CONFIG
+try {
+    $env:TELEMETRIA_DIR = Join-Path $smoke 'tel'; $env:NEXOBAR_CONFIG = Join-Path $smoke 'cfg'
+    $run = Start-Process -FilePath (Join-Path $nucleoStage 'nexobar-servico.exe') -ArgumentList 'servico', '--uma-vez', '--sintetico' -Wait -PassThru -WindowStyle Hidden
+    if ($run.ExitCode -ne 0) { throw "nexobar-servico.exe servico --uma-vez --sintetico saiu com $($run.ExitCode)." }
+    if ((Get-Content -LiteralPath (Join-Path $env:TELEMETRIA_DIR 'estado.json') -Raw | ConvertFrom-Json).produtor -ne 'nexobar/0.7.3 (windows)') { throw 'produtor do núcleo diferente de nexobar/0.7.3 (windows).' }
+}
+finally { $env:TELEMETRIA_DIR, $env:NEXOBAR_CONFIG = $savedTel, $savedCfg; Remove-Item -LiteralPath $smoke -Recurse -Force -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath (Join-Path $NucleoDirectory 'LICENCAS-RUST.txt')) { Copy-Item -LiteralPath (Join-Path $NucleoDirectory 'LICENCAS-RUST.txt') -Destination $nucleoStage } else { throw 'LICENCAS-RUST.txt ausente do núcleo.' }
 # Sensor service: self-contained single file, installed under Program Files by the elevated helper.
 $PawnIODirectory = (Resolve-Path -LiteralPath $PawnIODirectory).Path
 $pawnio = Join-Path $PawnIODirectory 'PawnIO_setup.exe'

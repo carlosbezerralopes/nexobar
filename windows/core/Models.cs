@@ -18,7 +18,9 @@ public sealed record Reading(string Id, string Name, DateTimeOffset CapturedAt, 
     double? Temperature = null, ulong? UsedBytes = null, ulong? TotalBytes = null,
     IReadOnlyList<QuotaWindow>? Windows = null, string Source = "", string? Unavailable = null,
     string Activity = "Atividade não informada pela fonte", GpuVendor Vendor = GpuVendor.Unknown, string? Plan = null,
-    double? ReadRate = null, double? WriteRate = null, string? HardwareName = null, ulong? SharedUsedBytes = null, string? DuplicateOf = null);
+    double? ReadRate = null, double? WriteRate = null, string? HardwareName = null, ulong? SharedUsedBytes = null, string? DuplicateOf = null,
+    // Free space of a disk when the source gives no total (the service's discos[].livre_gb). Integrated: null = decide by the id text (the old rule).
+    ulong? FreeBytes = null, bool? Integrated = null);
 public sealed record IndicatorPreference(string Id, string Label, bool Enabled = true, bool ShowTemperature = true, bool ShowFreeSpace = true, bool ShowRates = false);
 public sealed class Preferences
 {
@@ -26,6 +28,10 @@ public sealed class Preferences
     public string? MonitorId { get; set; }
     public string? ClaudeWorkingDirectory { get; set; }
     public string? CodexWorkingDirectory { get; set; }
+    // True once the CLI folders and Claude accounts were handed to servico.json (ServiceBinding). Those fields stay here as a mirror for the bar until the UI reads the service files.
+    public bool ServiceMigrated { get; set; }
+    // Where this profile was loaded from or saved to; the service files of an isolated profile sit beside it. Not part of the file.
+    [System.Text.Json.Serialization.JsonIgnore] public string? SourcePath { get; set; }
     public DisplayOptions Displays { get; set; } = new();
     public bool MemoryNominal { get; set; } = true;
     public bool StackedQuotas { get; set; } = true;
@@ -39,6 +45,12 @@ public sealed class Preferences
     // Shared use is read from the D3D counters; its limit and a combined total are not exposed by the sensor backend, so "total" is not offered.
     public string GpuMemory { get; set; } = "dedicated";
     public static string NormalizeGpuMemory(string? mode) => mode is "shared" or "both" ? mode : "dedicated";
+    // GPU identity bookkeeping (R4c). DevicePci: indicator id -> "<vendor>:<device>@<bus>:<dev>.<fn>" of the GPU it was last matched to, so a
+    // changed gpu:<n> order is matched again by the PCI address. GpuAliases: LibreHardwareMonitor id of the old profile -> migrated id, used only
+    // when the app collects by itself (no service), so the old collector never adds the same GPU a second time.
+    public Dictionary<string, string> DevicePci { get; set; } = [];
+    public Dictionary<string, string> GpuAliases { get; set; } = [];
+    public string CanonicalId(string id) => GpuAliases is not null && GpuAliases.TryGetValue(id, out var target) ? target : id;
     public List<IndicatorPreference> Indicators { get; set; } = Defaults();
     // Extra Claude accounts (CLAUDE_CONFIG_DIR + label). The main account (~/.claude) is the "claude" indicator and is never listed. Factory default: none.
     public List<ClaudeAccount> ClaudeAccounts { get; set; } = [];
@@ -126,17 +138,18 @@ public sealed class Preferences
             if (!Indicators.Any(p => p.Id == reading.Id))
             {
                 // Short default names (GPU, SSD) in the order CPU · GPU · SSD · RAM; the hardware name stays restorable.
-                bool gpu = reading.Id.StartsWith("gpu:", StringComparison.Ordinal), integrated = gpu && IsIntegrated(reading.Id);
+                bool gpu = reading.Id.StartsWith("gpu:", StringComparison.Ordinal), integrated = gpu && IsIntegrated(reading);
                 string label = gpu ? integrated ? "GPU integrada" : "GPU" : reading.Name;
                 for (int n = 2; Indicators.Any(p => p.Label == label); n++) label = (gpu ? integrated ? "GPU integrada" : "GPU" : reading.Name) + " " + n;
-                bool enabled = !(integrated && all.Any(r => r.Id.StartsWith("gpu:", StringComparison.Ordinal) && !IsIntegrated(r.Id)));
+                bool enabled = !(integrated && all.Any(r => r.Id.StartsWith("gpu:", StringComparison.Ordinal) && !IsIntegrated(r)));
                 int index = Indicators.FindLastIndex(p => p.Id == "cpu" || p.Id.StartsWith("gpu:", StringComparison.Ordinal) || (!gpu && IsDevice(p.Id))) + 1;
                 Indicators.Insert(index, new(reading.Id, label, enabled));
                 changed = true;
             }
         return SyncWidgetSlots() | changed;
     }
-    static bool IsIntegrated(string id) => id.Contains("integrated", StringComparison.OrdinalIgnoreCase);
+    // The service says it by manufacturer and memory (DeviceId.IsIntegrated); the old collector's identifier still carries the word.
+    static bool IsIntegrated(Reading reading) => reading.Integrated ?? reading.Id.Contains("integrated", StringComparison.OrdinalIgnoreCase);
     // Ids of the enabled indicators in preference order (what the slots can show) and of all indicators.
     public List<string> EnabledIds() => Indicators.Where(p => p.Enabled).Select(p => p.Id).ToList();
     // Fresh profile: three factory slots from the enabled indicators; every current indicator is already known.
@@ -165,6 +178,10 @@ public sealed class Preferences
     }
     public static Preferences Load(string path)
     {
+        var loaded = LoadFile(path); loaded.SourcePath = path; return loaded;
+    }
+    static Preferences LoadFile(string path)
+    {
         try
         {
             if (!File.Exists(path) || new FileInfo(path).Length > 128 * 1024) return Fresh();
@@ -175,6 +192,8 @@ public sealed class Preferences
             foreach (var item in Defaults()) if (!result.Indicators.Any(p => p.Id == item.Id)) result.Indicators.Add(item);
             result.GpuMemory = NormalizeGpuMemory(result.GpuMemory);
             result.ClaudeAccounts ??= []; result.IgnoredClaudeDirs ??= []; result.DesktopMarkedIds ??= [];
+            result.DevicePci = (result.DevicePci ?? []).Where(x => WidgetPaging.ValidId(x.Key) && DeviceId.PciKey(x.Value) is not null).Take(64).ToDictionary(x => x.Key, x => x.Value);
+            result.GpuAliases = (result.GpuAliases ?? []).Where(x => WidgetPaging.ValidId(x.Key) && WidgetPaging.ValidId(x.Value) && IsDevice(x.Value)).Take(64).ToDictionary(x => x.Key, x => x.Value);
             // Displays is cleaned before the sync so the slot sync never meets corrupt data (and never re-normalizes on the sensor tick).
             result.Displays ??= new();
             result.Displays.Normalize();
@@ -191,6 +210,7 @@ public sealed class Preferences
     static Preferences Fresh() { var fresh = new Preferences(); fresh.EnsureWidgetSlots(); return fresh; }
     public void Save(string path)
     {
+        SourcePath = path;
         Displays ??= new();
         Displays.Normalize();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -255,12 +275,13 @@ public static class Presentation
         // Disks: active time, read/write rates (Resource Monitor), temperature, then free space when enabled.
         if (disk && pref.ShowRates && r.ReadRate is { } read && r.WriteRate is { } write) value += Separator + Rates(read, write);
         value += pref.ShowTemperature && r.Id != "memory" && r.Temperature is { } temperature ? $"{Separator}{temperature:0}°C" : "";
-        if (disk && pref.ShowFreeSpace && r.UsedBytes is { } diskUsed && r.TotalBytes is { } diskTotal && diskTotal >= diskUsed)
-            value += $"{Separator}{Size(diskTotal - diskUsed)} livre";
+        if (disk && pref.ShowFreeSpace && FreeSpace(r) is { } free) value += $"{Separator}{Size(free)} livre";
         // GPUs: dedicated memory used/total in GB, the same shape as the nominal Memória ("1,7/24 GB"); only when the sensor reports both.
         if (r.Id.StartsWith("gpu:", StringComparison.Ordinal) && GpuMemoryText(r, p.GpuMemory) is { } vram) value += Separator + vram;
         return value;
     }
+    // The free bytes of a disk: given directly (service) or total minus used (the old collector).
+    public static ulong? FreeSpace(Reading r) => r.FreeBytes ?? (r.UsedBytes is { } used && r.TotalBytes is { } total && total >= used ? total - used : null);
     public static string? GpuMemoryText(Reading r, string? mode)
     {
         string? dedicated = r.UsedBytes is { } used && r.TotalBytes is { } total && total > 0 && total >= used ? $"{used / 1073741824d:0.#}/{total / 1073741824d:0} GB" : null;

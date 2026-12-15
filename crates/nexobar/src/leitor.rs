@@ -36,7 +36,11 @@ pub(crate) fn executar(modo: Modo) -> ExitCode {
         eprintln!("nexobar: sem pasta de telemetria (defina HOME ou USERPROFILE)");
         return ExitCode::FAILURE;
     };
-    let bytes = ler_limitado(&pastas.atual(), TAM_ATUAL).ok();
+    let bytes = ler_limitado(
+        &pastas.saida_conforme_servico().join("atual.json"),
+        TAM_ATUAL,
+    )
+    .ok();
     let agora = agora_epoch();
     let doc = bytes.as_deref().and_then(|b| atual_valido(b, agora));
     let mut saida = std::io::stdout().lock();

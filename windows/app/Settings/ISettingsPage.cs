@@ -13,7 +13,8 @@ internal sealed record SettingsContext(
     Func<string, DateTimeOffset?> SlotLastRead,
     Action PublishFrames,
     Window Owner,
-    Action<string> Navigate);
+    Action<string> Navigate,
+    ServiceBinding Service);
 
 internal interface ISettingsPage
 {

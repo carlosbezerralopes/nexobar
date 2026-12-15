@@ -31,7 +31,8 @@ public sealed record InstallManifest(int SchemaVersion, string Version, string A
             if (!seen.Add(f.Path) || f.Bytes < 0 || f.Bytes > 1024L * 1024 * 1024 || f.Sha256.Length != 64 || !f.Sha256.All(Uri.IsHexDigit))
                 throw new InvalidDataException("Entrada inválida ou duplicada no manifesto.");
         }
-        if (!Files.Any(f => f.Path == "app/NexoBar.exe") || !Files.Any(f => f.Path == "companion/NexoBar.Widget.msix"))
+        if (!Files.Any(f => f.Path == "app/NexoBar.exe") || !Files.Any(f => f.Path == "companion/NexoBar.Widget.msix") ||
+            !Files.Any(f => f.Path == "app/nucleo/nexobar.exe") || !Files.Any(f => f.Path == "app/nucleo/nexobar-servico.exe"))
             throw new InvalidDataException("Componentes obrigatórios ausentes.");
     }
     public static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));

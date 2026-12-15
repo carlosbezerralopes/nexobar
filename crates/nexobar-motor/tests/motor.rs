@@ -47,12 +47,17 @@ impl Pasta {
     fn pastas(&self) -> Pastas {
         Pastas {
             telemetria: self.0.join("tel"),
+            vivo: self.0.join("vivo"),
             config: self.0.join("cfg"),
         }
     }
 
     fn tel(&self, nome: &str) -> PathBuf {
         self.0.join("tel").join(nome)
+    }
+
+    fn vivo(&self, nome: &str) -> PathBuf {
+        self.0.join("vivo").join(nome)
     }
 
     fn servico_json(&self) -> PathBuf {
@@ -1377,6 +1382,236 @@ fn estado_adiado_e_regravado_no_passo_seguinte() {
     r.dormir(Duration::from_secs(1));
     motor.passo(); // sem tique, mas o estado seguia sujo
     assert_eq!(estado_json(&p)["ultimo_tique"], T0 + 5);
+}
+
+// ---- publicar = false: pasta privada (D4) ----
+
+const SAIDA: [&str; 3] = ["atual.json", "ia.json", "estado.json"];
+
+fn existem(pasta: &Path) -> Vec<bool> {
+    SAIDA.iter().map(|n| pasta.join(n).is_file()).collect()
+}
+
+fn ler_json(caminho: &Path) -> Value {
+    serde_json::from_slice(&fs::read(caminho).unwrap()).unwrap()
+}
+
+#[test]
+fn sem_publicar_grava_so_na_pasta_privada_sem_historico_complementos_nem_remotos() {
+    let p = Pasta::nova();
+    let r = relogio(T0);
+    fs::create_dir_all(p.0.join("cfg")).unwrap();
+    escrever_config(&p, r#"{"v":1,"publicar":false}"#, 1);
+    let claude = Roteiro::claude();
+    let mut motor = abrir(&p, &r, &[&claude], Execucao::Sincrona).unwrap();
+    // Um complemento válido e um arquivo de remoto: nenhum entra na saída privada.
+    escrever_privado(
+        &p.0.join("tel/complementos/extra.json"),
+        br#"{"v":1,"ts":1797274800,"produtor":"x","dados":{"a":1}}"#,
+    );
+    fs::create_dir_all(p.0.join("tel/remotos/outra")).unwrap();
+    escrever_privado(&p.0.join("tel/remotos/outra/atual.json"), b"{}\n");
+    rodar(&mut motor, &r, 12);
+
+    assert_eq!(existem(&p.0.join("vivo")), [true, true, true]);
+    assert_eq!(existem(&p.0.join("tel")), [false, false, false]);
+    let jsonl: Vec<_> = fs::read_dir(p.0.join("vivo"))
+        .unwrap()
+        .chain(fs::read_dir(p.0.join("tel")).unwrap())
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".jsonl"))
+        .collect();
+    assert!(jsonl.is_empty(), "sem histórico");
+    assert!(p.0.join("tel/remotos/outra/atual.json").is_file());
+    assert!(
+        p.0.join("tel/servico.lock").is_file(),
+        "a trava continua na canônica"
+    );
+    assert_eq!(ler_json(&p.vivo("estado.json"))["publicar"], false);
+    assert_eq!(
+        ler_json(&p.vivo("atual.json"))["ia"]["contas"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert!(
+        ler_json(&p.vivo("atual.json")).get("a").is_none()
+            && ler_json(&p.vivo("atual.json")).get("extra").is_none()
+    );
+    assert!(claude.total() >= 1);
+}
+
+#[test]
+fn pasta_privada_so_do_usuario() {
+    let p = Pasta::nova();
+    let r = relogio(T0);
+    fs::create_dir_all(p.0.join("cfg")).unwrap();
+    escrever_config(&p, r#"{"v":1,"publicar":false}"#, 1);
+    let mut motor = abrir(&p, &r, &[], Execucao::Sincrona).unwrap();
+    motor.passo();
+    let vivo = p.0.join("vivo");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let modo = |c: &Path| fs::metadata(c).unwrap().permissions().mode() & 0o777;
+        assert_eq!(modo(&vivo), 0o700);
+        assert_eq!(modo(&vivo.join("atual.json")), 0o600);
+    }
+    #[cfg(windows)]
+    {
+        let saida = Command::new("icacls").arg(&vivo).output().unwrap();
+        let texto = String::from_utf8_lossy(&saida.stdout).into_owned();
+        // A primeira linha do icacls é `<caminho> <ACE>`: o caminho (o TEMP pode estar em
+        // `C:\Users`) sai antes de olhar as ACEs.
+        let sem_caminho = texto.replace(&vivo.to_string_lossy().into_owned(), "");
+        let entradas: Vec<&str> = sem_caminho.lines().filter(|l| l.contains(":(")).collect();
+        // Uma só entrada, sem herança: o usuário com controle total, e mais ninguém.
+        assert_eq!(entradas.len(), 1, "ACL com mais de uma entrada:\n{texto}");
+        assert!(entradas[0].contains("(F)"), "{texto}");
+        assert!(
+            !sem_caminho.contains("(I)"),
+            "herança ainda ligada:\n{texto}"
+        );
+        // Grupos comuns, só por tokens ASCII (a página de código OEM estraga nomes localizados;
+        // a contagem acima cobre o resto).
+        for fora in [
+            "SYSTEM",
+            "Administrators",
+            "Administradores",
+            "BUILTIN\\Users",
+            "Everyone",
+            "Authenticated Users",
+            "S-1-5-32-545",
+        ] {
+            assert!(
+                !entradas.iter().any(|e| e.contains(fora)),
+                "{fora} na ACL:\n{texto}"
+            );
+        }
+    }
+}
+
+#[test]
+fn alternar_de_publicar_para_privado_migra_e_nao_deixa_a_canonica_com_dados_velhos() {
+    let p = Pasta::nova();
+    let r = relogio(T0);
+    let claude = Roteiro::claude();
+    let mut motor = abrir(&p, &r, &[&claude], Execucao::Sincrona).unwrap();
+    rodar(&mut motor, &r, 8);
+    assert_eq!(existem(&p.0.join("tel")), [true, true, true]);
+    assert!(!p.0.join("vivo").exists());
+    let historico = |p: &Pasta| {
+        fs::read_dir(p.0.join("tel"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".jsonl"))
+            .count()
+    };
+    assert_eq!(historico(&p), 1);
+
+    escrever_config(&p, r#"{"v":1,"publicar":false}"#, 1);
+    rodar(&mut motor, &r, 3);
+    assert_eq!(
+        existem(&p.0.join("tel")),
+        [false, false, false],
+        "canônica sem arquivo de dados"
+    );
+    assert_eq!(existem(&p.0.join("vivo")), [true, true, true]);
+    // A saída nova já é a do instante da troca, não a anterior.
+    assert!(ler_json(&p.vivo("atual.json"))["ts"].as_i64().unwrap() >= T0 + 8);
+    assert_eq!(ler_json(&p.vivo("estado.json"))["publicar"], false);
+    assert_eq!(ia_json_em(&p.vivo("ia.json")).contas.len(), 1);
+    // Sem histórico novo: o arquivo do dia fica como estava.
+    let tamanho = fs::metadata(
+        fs::read_dir(p.0.join("tel"))
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().ends_with(".jsonl"))
+            .unwrap()
+            .path(),
+    )
+    .unwrap()
+    .len();
+    rodar(&mut motor, &r, 12);
+    let depois = fs::metadata(
+        fs::read_dir(p.0.join("tel"))
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().ends_with(".jsonl"))
+            .unwrap()
+            .path(),
+    )
+    .unwrap()
+    .len();
+    assert_eq!(tamanho, depois);
+    assert_eq!(existem(&p.0.join("tel")), [false, false, false]);
+}
+
+#[test]
+fn alternar_de_privado_para_publicar_migra_de_volta_e_apaga_a_privada() {
+    let p = Pasta::nova();
+    let r = relogio(T0);
+    fs::create_dir_all(p.0.join("cfg")).unwrap();
+    escrever_config(&p, r#"{"v":1,"publicar":false}"#, 1);
+    let claude = Roteiro::claude();
+    let mut motor = abrir(&p, &r, &[&claude], Execucao::Sincrona).unwrap();
+    rodar(&mut motor, &r, 8);
+    assert_eq!(existem(&p.0.join("vivo")), [true, true, true]);
+
+    escrever_config(&p, r#"{"v":1,"publicar":true}"#, 2);
+    rodar(&mut motor, &r, 3);
+    assert_eq!(
+        existem(&p.0.join("vivo")),
+        [false, false, false],
+        "privada sem arquivo de dados"
+    );
+    assert_eq!(existem(&p.0.join("tel")), [true, true, true]);
+    assert!(ler_json(&p.tel("atual.json"))["ts"].as_i64().unwrap() >= T0 + 8);
+    assert_eq!(ler_json(&p.tel("estado.json"))["publicar"], true);
+    assert_eq!(ia_json(&p).contas.len(), 1);
+    let (ok, texto) = conferir(&p, T0 + 11);
+    assert!(ok, "conferidor recusou:\n{texto}");
+}
+
+#[test]
+fn partida_sem_publicar_apaga_o_que_a_execucao_anterior_deixou_na_canonica() {
+    let p = Pasta::nova();
+    let r = relogio(T0);
+    {
+        let mut antigo = abrir(&p, &r, &[], Execucao::Sincrona).unwrap();
+        rodar(&mut antigo, &r, 2);
+    }
+    assert_eq!(existem(&p.0.join("tel")), [true, true, true]);
+    escrever_config(&p, r#"{"v":1,"publicar":false}"#, 1);
+    let mut motor = abrir(&p, &r, &[], Execucao::Sincrona).unwrap();
+    rodar(&mut motor, &r, 3);
+    assert_eq!(existem(&p.0.join("tel")), [false, false, false]);
+    assert_eq!(existem(&p.0.join("vivo")), [true, true, true]);
+}
+
+fn ia_json_em(caminho: &Path) -> Ia {
+    ler(&fs::read(caminho).unwrap(), true, Some(TAM_IA)).unwrap()
+}
+
+#[test]
+fn sem_publicar_pedidos_e_trava_de_consulta_ficam_na_pasta_privada() {
+    let p = Pasta::nova();
+    let r = relogio(T0);
+    fs::create_dir_all(p.0.join("cfg")).unwrap();
+    escrever_config(&p, r#"{"v":1,"publicar":false}"#, 1);
+    let codex = Roteiro::codex();
+    let mut motor = abrir(&p, &r, &[&codex], Execucao::Sincrona).unwrap();
+    motor.passo();
+    assert!(p.vivo("ia.codex.lock").is_file());
+    assert!(!p.tel("ia.codex.lock").exists());
+
+    // 31 s depois da tentativa: o pedido feito na pasta privada vale e é consumido.
+    r.avancar(31);
+    let pedidos = p.0.join("vivo/pedidos");
+    nexobar_armazem::pedidos::pedir(&pedidos, &Pedido::Cliente("codex".into())).unwrap();
+    motor.passo();
+    assert!(!pedidos.join("ia-codex.pedido").exists());
+    assert_eq!(codex.total(), 2);
 }
 
 // ---- trava: soltura no Drop ----

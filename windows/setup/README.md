@@ -4,9 +4,61 @@
 
 O usuário escolhe faixa, bandeja e WidBar independentemente (o WidBar e o companion vêm marcados em instalação nova; uma preferência `WidgetEnabled: false` é respeitada), revisa o destino e confirma a instalação. A inicialização automática é uma escolha separada: vem marcada em instalação nova; em atualização, segue o atalho Startup existente e, se ligada, é reapontada para a nova versão. O app também a liga ou desliga em **Iniciar com o Windows**. Em instalação nova, somente CPU/memória começam habilitadas; todos os indicadores de IA ficam desligados.
 
-O aplicativo fica em `%LOCALAPPDATA%/Programs/NexoBar/versions/<versão>`. O recibo `install-state.json` e o atalho próprio no menu Iniciar identificam a instalação. A instalação sobrescreve: depois de confirmar a nova versão, as pastas de versões anteriores são removidas, e uma pasta existente da mesma versão que não seja idêntica ao pacote é substituída (movida de lado e restaurada se a instalação falhar). Uma versão superior não é substituída; um recibo de outro produto é recusado. Arquivos presos brevemente por antivírus/Explorer são tentados de novo por cerca de 5 s. Se o NexoBar estiver em execução na sessão, o instalador o fecha antes da troca de versão e o reabre ao final.
+O aplicativo fica em `%LOCALAPPDATA%/Programs/NexoBar/versions/<versão>`. O recibo `install-state.json` e o atalho próprio no menu Iniciar identificam a instalação. Depois de confirmar a nova versão, a pasta da versão anterior mais recente fica por 14 dias **contados da substituição** (a primeira execução que a encontra como anterior grava `.substituida-em` nela); as mais antigas são removidas e a mais recente sai na primeira execução depois dos 14 dias. A pasta guarda os arquivos para apontar a tarefa de volta à mão: o setup da versão anterior não reinstala, porque o instalador recusa downgrade. Uma pasta existente da mesma versão que não seja idêntica ao pacote é substituída (movida de lado e restaurada se a instalação falhar). Uma versão superior não é substituída; um recibo de outro produto é recusado. Arquivos presos brevemente por antivírus/Explorer são tentados de novo por cerca de 5 s. Se o NexoBar estiver em execução na sessão (o `NexoBar.exe` da pasta de instalação; o `nucleo\nexobar.exe` não conta), o instalador o fecha antes da troca de versão e o reabre ao final.
 
 As preferências em `%LOCALAPPDATA%/NexoBar/indicators.json` recebem somente os três booleanos de apresentação confirmados. Campos desconhecidos, ordem, nomes, pastas das CLIs, largura, posições, visibilidade de renovação e espaço entre linhas são preservados. JSON corrompido ou schema desconhecido permanece intacto e gera pendência; alteração concorrente exige nova revisão. Nenhuma CLI de IA, autenticação ou coletor é instanciado pelo instalador.
+
+## Núcleo Rust e serviço de telemetria
+
+`versions/<v>/nucleo/` recebe `nexobar.exe` (CLI: `estado`, `config`, `pedir`, leitores) e `nexobar-servico.exe` (a mesma imagem com o subsistema do PE em WINDOWS, para não abrir console), os dois assinados com `CN=NexoBar` e carimbo de tempo, com a CRT estática, e `LICENCAS-RUST.txt`. O setup confere cada arquivo por SHA256 como o resto do pacote.
+
+A tarefa agendada **NexoBar Serviço** (Agendador de Tarefas, no perfil do usuário, **sem administrador**) roda `nucleo\nexobar-servico.exe servico` no logon do usuário: token interativo, privilégio mínimo, oculta, sem limite de tempo, vale na bateria, uma instância e reinício a cada 1 min em falha. O serviço é um por usuário e nunca roda elevado. O nome da tarefa é fixo e fica na pasta raiz do Agendador: se existir uma tarefa com esse nome de **outro usuário do Windows** (acesso negado ou principal diferente), o instalador não a lê, não a para e não a sobrescreve; o serviço deste usuário fica pendente (aviso no log e saída `4`). Um nome por usuário (SID) exige migrar a tarefa antiga e está pendente.
+
+Troca de versão com o serviço rodando (plano 5.4): o payload é conferido em uma pasta de preparo; o instalador **para a tarefa e os processos `nucleo\*.exe` desta instalação** e só então move as pastas; depois do commit, aponta a tarefa para a pasta nova, a executa e, por último, remove as versões antigas. Se algo falha antes do commit, a tarefa volta para a pasta antiga e é reiniciada. Se a tarefa não consegue apontar para a pasta nova, o app continua instalado, a execução fica incompleta e a versão anterior é preservada, mesmo depois dos 14 dias. Um setup que reutiliza a mesma versão com a tarefa já correta e rodando não para nem reinicia nada.
+
+Na janela, **Serviço de telemetria** vem marcado. Desmarcado (ou `/sem-servico`), uma tarefa que já existe é atualizada (nunca fica apontando para uma pasta removida), mas nenhuma é criada; a tarefa que o usuário desabilitou continua desabilitada e só é iniciada se estava rodando. Marcado, a tarefa é criada ou atualizada, habilitada e iniciada. Uma tarefa desabilitada nunca é iniciada (o `Run` falharia). O `/silent` sem `/sem-servico` segue a janela: com a tarefa desabilitada, a escolha do serviço começa desmarcada, a tarefa é só apontada para a versão nova e continua desabilitada; marcar a caixa (a janela) é o pedido explícito de habilitar. O registro e o início são passos separados: se só o início falhar, a tarefa nova continua registrada, a execução fica incompleta e o serviço sobe no próximo logon. Uma falha da tarefa também não impede a instalação do WidBar.
+
+**Remover a tarefa.** O instalador não tem fluxo de desinstalação: apagar a pasta do NexoBar deixa a tarefa tentando executar um `.exe` ausente a cada logon (reinício a cada 1 min). Antes de apagar, remova-a: `Unregister-ScheduledTask -TaskName 'NexoBar Serviço' -Confirm:$false` (ou `schtasks /delete /tn "NexoBar Serviço" /f`).
+
+## Instalação silenciosa e conferência
+
+```text
+NexoBar-Setup-x64.exe /silent [/config <servico.json>] [/sem-widbar] [/sem-autostart] [/sem-servico] [/sem-sensores] [/log <arquivo>]
+NexoBar-Setup-x64.exe /check [/log <arquivo>]
+```
+
+`/silent` refaz o fluxo da janela sem interface e sem `MessageBox`; erros (inclusive o de uso, com a opção `/log` antes do erro) vão para o console de origem e para `/log`. O EXE é um programa de janela: o PowerShell e o cmd **não o aguardam** nem preenchem o código de saída quando ele é chamado direto. Use `$p = Start-Process -Wait -PassThru .\NexoBar-Setup-x64.exe -ArgumentList '/silent'; $p.ExitCode` (no cmd, `start /wait NexoBar-Setup-x64.exe /silent` e `%ERRORLEVEL%`); a saída no console só aparece quando o processo foi iniciado de um console, então prefira `/log`. Sem opção, vale o que a janela mostra: instalação nova liga faixa, WidBar e companion, o atalho de inicialização do app e o serviço; em atualização, as preferências de exibição e o atalho de inicialização existentes são mantidos (o arquivo de preferências só é regravado quando um valor muda).
+
+| Opção | Efeito |
+|---|---|
+| `/config <arquivo>` | Copia o JSON (objeto com `"v": 1`, até 1 MiB) para `servico.json` **somente se ele não existe**; nunca sobrescreve. Sem esta opção, o próprio serviço grava os padrões na primeira partida (máquina 5 s, IA 5 min, retenção 14 dias, publicar ligado). A pasta é `NEXOBAR_CONFIG` ou `%USERPROFILE%\.config\nexobar`. |
+| `/sem-widbar` | Não instala o companion e grava `WidgetEnabled: false`. |
+| `/sem-autostart` | Remove (ou não cria) o atalho de inicialização do **app** em Startup. Não mexe na tarefa do serviço. |
+| `/sem-servico` | Não cria a tarefa; uma existente é só atualizada. |
+| `/sem-sensores` | Não instala o serviço de sensores e o driver PawnIO. |
+| `/log <arquivo>` | Acrescenta as linhas, com data e hora, ao arquivo. |
+
+Elevação: o certificado em `TrustedPeople` (só com o widget) e o serviço de sensores precisam de administrador. Já elevado, o EXE os executa no próprio processo; senão, abre o UAC, que o usuário aprova uma vez (sem resposta em 5 min, o item fica pendente). Qualquer falha ao abrir o UAC (recusado, sessão SSH, sem desktop) deixa o item pendente, nunca derruba a instalação. O `/silent` só pede administrador para os sensores quando o serviço `NexoBarSensors` não está rodando ou os arquivos em Arquivos de Programas diferem do manifesto.
+
+Setup **elevado** não reabre o NexoBar (ele herdaria o token de administrador, e tudo o que ele abre): o log pede para abri-lo pelo menu Iniciar.
+
+Códigos de saída de `/silent`: `0` tudo instalado e o serviço gravando arquivos novos (espera até 30 s); `1` falha antes ou durante a instalação do app, ou plano recusado (downgrade, recibo desconhecido); `2` argumento inválido; `4` app instalado com pendências (companion, certificado, sensores ou serviço), listadas no log. `3010` não é usado: nenhum passo exige reinício. `/check` só lê e sai `0` ou `1`.
+
+`/check` confere, sem executar `nexobar estado` (a sonda da trava pode derrubar um serviço que está subindo):
+
+1. recibo: produto, versão e hash do manifesto deste EXE;
+2. arquivos da pasta da versão contra o manifesto (inclui `nucleo\`);
+3. assinatura `CN=NexoBar` nos dois `.exe` do núcleo;
+4. chave `nexobar:` apontando para o `NexoBar.exe` desta versão;
+5. tarefa existente, habilitada e com a ação `versions\<v>\nucleo\nexobar-servico.exe servico`;
+6. `estado.json`: `pid` vivo e com essa imagem, `produtor` `nexobar/<v> (windows)`, `ultimo_tique` com no máximo 3 × `maquina_s` (2 a 15, padrão 5; no mínimo 10 s);
+7. `atual.json` gravado dentro da mesma janela.
+
+O `/check` e a espera do `/silent` leem a **pasta ativa** do serviço, pela mesma regra do app e do serviço (contrato, seção 4, decisão D4): a pasta privada (`NEXOBAR_VIVO`; com `TELEMETRIA_DIR`, `<TELEMETRIA_DIR>-vivo`; senão `%LOCALAPPDATA%\NexoBar\vivo`) quando o `servico.json` diz `"publicar": false`, a canônica nos outros casos. Com o `servico.json` ausente ou ilegível, vale o `estado.json` válido que o serviço grava na pasta ativa (o de `ultimo_tique` maior, se houver dois). O detalhe dos itens `serviço` e `telemetria` informa a pasta lida. `pedidos/` e `ia.<cliente>.lock` ficam na pasta ativa; `servico.lock` e `logs/` ficam na canônica.
+
+As pastas de telemetria e de configuração seguem `TELEMETRIA_DIR`, `NEXOBAR_CONFIG` (e `NEXOBAR_VIVO` para a privada) e, sem elas, `%USERPROFILE%\.local\state\telemetria` e `%USERPROFILE%\.config\nexobar`.
+
+Teste isolado: `NEXOBAR_SETUP_DIR=<pasta>` move a raiz, as preferências, os atalhos e a chave `nexobar:` (um arquivo) para a pasta e **força desligados** o companion (Store, MSIX e certificado), o serviço de sensores (Program Files, `sc.exe`, PawnIO) e a tarefa do serviço, com ou sem as opções `/sem-*`. Nada toca o `%LOCALAPPDATA%`, o registro, o Agendador, a Store nem o driver reais. Use também `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` para o `servico.json` e a telemetria.
 
 **Protocolo `nexobar:`.** O instalador grava em `HKCU\Software\Classes\nexobar` o protocolo que aponta para o `NexoBar.exe` instalado, e preserva a chave quando ela pertence a outro aplicativo. O app instalado corrige o caminho ao subir, se a chave aponta para outra versão do NexoBar. Limite: a operação que remove a chave existe, mas o instalador ainda não tem fluxo de desinstalação que a chame. É a primeira chave de registro do NexoBar. O portátil não grava registro. Veja [linha de comando e protocolo](../README.md#linha-de-comando-e-protocolo).
 
@@ -27,12 +79,18 @@ APIs documentadas: [WINTRUST_DATA](https://learn.microsoft.com/windows/win32/api
 Desenvolvimento exige Windows x64, PowerShell 7, SDK .NET 10 e acesso ao NuGet. Gere primeiro o portátil 0.7.3 e o companion MSIX 0.7.3.x assinado com `windows/widbar/sign.ps1` (certificado e carimbo de tempo; veja o [README do companion](../widbar/README.md#assinar)). A identidade exigida é `NexoBar.Widget`, publisher `CN=NexoBar`, arquitetura x64.
 
 ```powershell
+pwsh -NoProfile -File windows/scripts/build-nucleo.ps1 `
+  -OutputDirectory C:/build/nucleo `
+  -CertificateThumbprint <thumbprint do certificado CN=NexoBar em Cert:\CurrentUser\My>
 pwsh -NoProfile -File windows/setup/build.ps1 `
   -PortableDirectory C:/build/portable/publish `
+  -NucleoDirectory C:/build/nucleo `
   -SignedCompanion C:/build/NexoBar-WidBar-x64-0.7.3-signed.msix `
   -PawnIODirectory C:/build/pawnio `
   -ArtifactsDirectory C:/build/setup
 ```
+
+`build-nucleo.ps1` exige `cargo` (rustup; a toolchain vem de `rust-toolchain.toml`) e `signtool.exe` x64. Compila com `--locked`, CRT estática (`+crt-static`) e `NEXOBAR_VERSAO=0.7.3`, troca o subsistema da cópia `nexobar-servico.exe` para WINDOWS **antes** de assinar, recusa dependência de `VCRUNTIME140`/`MSVCP140`/`api-ms-win-crt`, roda um passo do serviço sintético em pastas temporárias em cada `.exe` e assina com o certificado indicado (o thumbprint nunca é um padrão do repositório). `setup/build.ps1 -NucleoDirectory` recusa `.exe` sem a assinatura do mesmo certificado do companion e roda o mesmo teste de fumaça.
 
 `-PublicCertificate` assume `windows/setup/publisher.cer`. Deve ser público DER e coincidir com o signatário. O build recusa MSIX sem carimbo de tempo. `-PawnIODirectory` precisa de `PawnIO_setup.exe` 2.2.0 (SHA256 `1f519a22…3032`), `COPYING.txt` e `README-PawnIO.txt`. O build recusa MSIX não assinado/confiável no ambiente de build e material privado; inclui app/runtime, documentação e licenças, excluindo harnesses, fonte, PDBs, caches, relatórios e scripts de diagnóstico. Gera `publish/NexoBar-Setup-x64.exe`, `build-result.json` e a verificação do recurso incorporado. A assinatura do EXE é etapa de distribuição separada, obrigatória antes da entrega final. O script não instala nem publica nada.
 
@@ -42,6 +100,8 @@ Um build de desenvolvimento sem `SetupPayloadDirectory` compila e mostra erro cl
 dotnet run --project windows/setup/tests/NexoBar.Setup.Tests.csproj -c Release `
   --artifacts-path C:/build/setup-tests -- C:/build/setup-fixtures
 ```
+
+Acrescente `--tarefa-real` para exercitar o Agendador de Tarefas de verdade com uma tarefa descartável (nome único, apagada no fim, sem elevação) e `--nucleo <pasta>` para provar que `StopService` encerra só o serviço da raiz testada. Sem as opções, o Agendador não é tocado.
 
 A versão 0.7.3 atualiza a 0.7.2, a 0.7.1 e a 0.7.0, e recusa downgrade. A instalação física é uma verificação separada das fixtures.
 

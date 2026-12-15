@@ -167,10 +167,21 @@ fn diagnosticar_claude(args: &[String]) -> ExitCode {
     let agora = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
+    // A trava de consulta fica na pasta de saída que o `servico.json` indica.
+    let saida = pastas.saida_conforme_servico().to_path_buf();
+    if saida == pastas.vivo
+        && let Err(e) = nexobar_armazem::pastas::criar_pasta_privada(&saida)
+    {
+        eprintln!(
+            "nexobar diagnosticar-claude: pasta privada inacessível ({})",
+            e.kind()
+        );
+        return ExitCode::FAILURE;
+    }
     diagnostico::diagnosticar(
         provedor.as_ref(),
         &cfg,
-        &pastas.ia_lock("claude"),
+        &saida.join("ia.claude.lock"),
         espera,
         agora,
         &mut std::io::stdout(),

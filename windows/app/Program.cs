@@ -33,6 +33,16 @@ internal static class Program
             var identity = ClaudeSources.Identity(diagnosed.ClaudeAccounts.FirstOrDefault(a => a.Id == claudeId)?.ConfigDir, home);
             var accountState = ClaudeAccountHelper.Verify(diagnosed, claudeId, new ClaudeAuthProbe(), home, ClaudeSources.DesktopIdentity(), CancellationToken.None).GetAwaiter().GetResult();
             using var reader = new AIReader(diagnosed);
+            // The service holds ia.claude.lock while it queries; wait for it so this manual check never doubles the query.
+            // The effective folder of the profile in use (--data-directory, NEXOBAR_CONFIG, TELEMETRIA_DIR, "publicar"); created so the lock exists before a first service does.
+            string lockFolder = ServicePaths.Resolve(Path.Combine(directory, "indicators.json")).EffectiveDirectory();
+            try { Directory.CreateDirectory(lockFolder); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            using var gate = QueryLock.Acquire(lockFolder, "claude", TimeSpan.FromSeconds(60));
+            if (gate is null)
+            {
+                File.WriteAllText(args[output + 1], JsonSerializer.Serialize(new { claudeId, result = "O serviço NexoBar está consultando o Claude; tente de novo", durationSeconds = watch.Elapsed.TotalSeconds }, new JsonSerializerOptions { WriteIndented = true }));
+                return 1;
+            }
             var reading = Task.Run(() => reader.Read(claudeId, CancellationToken.None)).GetAwaiter().GetResult();
             File.WriteAllText(args[output + 1], JsonSerializer.Serialize(new { claudeId, account = identity?.Masked, state = accountState.Kind + ": " + accountState.Text, accounts = diagnosed.ClaudeAccounts.Select(a => new { a.Id, a.Label, a.ConfigDir, a.Detected }), result = reading.Unavailable ?? "ok", duplicateOf = reading.DuplicateOf, durationSeconds = watch.Elapsed.TotalSeconds,
                 ownedJobsAfterCompletion = reader.ActiveClaudeJobs, windows = reading.Windows?.Select(w => new { w.Id, w.UsedPercent, w.ResetsAt }),

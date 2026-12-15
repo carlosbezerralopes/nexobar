@@ -53,7 +53,7 @@ O workspace Cargo fica na raiz. Os crates `nexobar-contrato`, `nexobar-armazem` 
 
 - `servico`: o serviço, com sensores e provedores de IA sintéticos (os reais chegam por unidade).
 - `--linha`, `--conky` e `--json`: leitores que só leem `atual.json`. Sem arquivo válido e fresco, mostram `indisponível`; nunca medem o hardware.
-- `estado`: situação do serviço (pela trava `servico.lock`) e o resumo de `estado.json`.
+- `estado`: situação do serviço (pela trava `servico.lock`) e o resumo de `estado.json` (da pasta que o `servico.json` indica).
 - `config get [chave]` e `config set <chave> <valor>`: as chaves do menu (`publicar`, `maquina_s`, `ia_s`, `retencao_dias`, `historico_s` e `provedores.<cliente>`). `remotos` e `acordar` ficam de fora: só o `~/.agents` os grava.
 - `pedir <claude|codex|kiro|antigravity|copilot|todos>`: cria o pedido de consulta em `pedidos/`.
 
