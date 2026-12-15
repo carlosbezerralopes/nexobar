@@ -11,6 +11,8 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // A nexobar: link only navigates. Refuse it, before any other branch, when anything else rides along (an unescaped %1 could inject flags).
+        if (AppCommand.MixesUriWithOtherArguments(args)) return 2;
         string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexoBar");
         int dataIndex = Array.IndexOf(args, "--data-directory");
         if (dataIndex >= 0)
@@ -51,9 +53,12 @@ internal static class Program
             }
             catch (Exception) { return 1; }
         }
-        // One GUI instance per data directory: a second launch (installer reopen plus a shortcut) exits instead of doubling sensors and CLI queries.
-        using var instance = new Mutex(true, "Local\\NexoBar-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(directory).TrimEnd('\\').ToLowerInvariant())))[..16], out bool firstInstance);
-        if (!firstInstance) return 0;
+        var parsed = AppCommand.FromArgs(args);
+        if (parsed.Kind == AppCommandParseKind.Invalid) return 2;
+        string? isolation = dataIndex >= 0 ? AppCommandChannel.IsolationKey(directory) : null;
+        // One GUI instance per data directory: a second launch (installer reopen, shortcut, nexobar: link) hands its command to the first and exits.
+        using var instance = new Mutex(true, "Local\\NexoBar-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(AppCommandChannel.IsolationKey(directory))))[..16], out bool firstInstance);
+        if (!firstInstance) return Forward(parsed.Command ?? new AppCommand(AppCommand.Settings), isolation);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.DispatcherUnhandledException += (_, e) =>
         {
@@ -61,10 +66,34 @@ internal static class Program
             e.Handled = true;
             app.Shutdown(1);
         };
-        using var bar = new BarWindow(directory, dataIndex >= 0);
-        app.Exit += (_, _) => bar.Dispose();
-        bar.Start();
-        if (args.Contains("--settings")) bar.OpenSettings();
+        // The server listens before the bar is built (a cold start can take seconds); queued commands run once app.Run() pumps the dispatcher, after bar exists.
+        BarWindow? bar = null;
+        using var server = new AppCommandServer(command => app.Dispatcher.BeginInvoke(() => bar?.Execute(command)), isolation);
+        using var window = new BarWindow(directory, dataIndex >= 0);
+        bar = window;
+        app.Exit += (_, _) => window.Dispose();
+        window.Start();
+        if (parsed.Command is { } own) window.Execute(own);
         return app.Run();
     }
+
+    // Exit 0: the running instance got the command (or ignored a repeat); 4: the mutex exists but nothing answered in time.
+    private static int Forward(AppCommand command, string? isolation)
+    {
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        TimeSpan budget = TimeSpan.FromSeconds(3);
+        while (deadline.Elapsed < budget)
+        {
+            var remaining = budget - deadline.Elapsed;
+            var result = AppCommandClient.SendAsync(command, isolation, remaining < TimeSpan.FromMilliseconds(50) ? TimeSpan.FromMilliseconds(50) : remaining,
+                pid => AllowSetForegroundWindow(pid)).GetAwaiter().GetResult();
+            if (result is AppCommandSendResult.Delivered or AppCommandSendResult.Ignored) return 0;
+            if (result is AppCommandSendResult.NoServer or AppCommandSendResult.Rejected) return 4;
+            Thread.Sleep(100);
+        }
+        return 4;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(int processId);
 }

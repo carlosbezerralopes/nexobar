@@ -31,6 +31,9 @@ public interface IInstallServices
     bool IsAppRunning();
     byte[] CreateShortcut(string executable);
     bool OwnsShortcut(byte[] content, string root);
+    string? ReadProtocolCommand();
+    void WriteProtocol(string executable);
+    void RemoveProtocol();
     Task<ComponentResult> EnsureWidgetAsync(string package, CancellationToken cancellationToken, IProgress<string>? progress);
 }
 public sealed record InstallEnvironment(string Root, string Preferences, string StartMenuShortcut, string StartupShortcut, IInstallServices Services)

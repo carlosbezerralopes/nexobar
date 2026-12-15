@@ -64,6 +64,7 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
             WriteTracked(environment.StartMenuShortcut, shortcut, shortcutBefore, rollback);
             byte[] stateAfter = JsonSerializer.SerializeToUtf8Bytes(new InstallState("NexoBar", manifest.Version, exe, manifestHash));
             WriteTracked(environment.StatePath, stateAfter, stateBefore, rollback);
+            bool protocolPending = WriteProtocolTracked(exe, rollback, messages);
             if (options.AutoStart is true) WriteTracked(environment.StartupShortcut, shortcut, startupBefore, rollback);
             else if (options.AutoStart is false && startupBefore is not null)
             {
@@ -84,7 +85,7 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
                 }
                 catch (Exception e) { messages.Add("WidBar/companion pendente: " + e.Message); return new(true, false, exe, messages); }
             }
-            return new(true, prefs.Warning is null, exe, messages);
+            return new(true, prefs.Warning is null && !protocolPending, exe, messages);
         }
         catch (Exception failure)
         {
@@ -113,6 +114,36 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { failed.Add(Path.GetFileName(folder)); }
         }
         return failed.Count == 0 ? null : "Versões anteriores não removidas (em uso): " + string.Join(", ", failed);
+    }
+    // nexobar: in HKCU. A key of another application is kept; a write failure is a pending item, not a failed install.
+    bool WriteProtocolTracked(string exe, Stack<Action> rollback, List<string> messages)
+    {
+        var services = environment.Services;
+        try
+        {
+            string? current = services.ReadProtocolCommand();
+            if (current is not null && !NexoBar.Core.AppProtocol.IsOwned(current, environment.Root))
+            {
+                messages.Add("Protocolo nexobar: de outro aplicativo foi preservado; o clique no widget só abre o NexoBar quando ele está aberto.");
+                return false;
+            }
+            if (current == NexoBar.Core.AppProtocol.CommandFor(exe)) return false;
+            services.WriteProtocol(exe);
+            string? previous = current is not null && NexoBar.Core.AppProtocol.TryExecutable(current, out string old) ? old : null;
+            rollback.Push(() => { if (previous is null) services.RemoveProtocol(); else services.WriteProtocol(previous); });
+            return false;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            messages.Add("Protocolo nexobar pendente: " + e.Message);
+            return true;
+        }
+    }
+    // For the future uninstall flow: removes the key only when it belongs to NexoBar under this root.
+    public static bool RemoveProtocolIfOwned(InstallEnvironment environment)
+    {
+        if (!NexoBar.Core.AppProtocol.IsOwned(environment.Services.ReadProtocolCommand(), environment.Root)) return false;
+        environment.Services.RemoveProtocol(); return true;
     }
     void CheckShortcut(byte[]? before)
     { if (before is not null && !environment.Services.OwnsShortcut(before, environment.Root)) throw new IOException("Atalho existente desconhecido foi preservado."); }

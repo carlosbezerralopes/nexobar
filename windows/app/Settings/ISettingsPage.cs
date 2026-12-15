@@ -21,6 +21,8 @@ internal interface ISettingsPage
     // Do first-time work in the constructor or OnShown; tie timers and events to context.Owner (Activated, Closed).
     FrameworkElement Content { get; }
     void OnShown() { }
+    // After OnShown, when a command names a slot or an indicator. Pages without such targets ignore it.
+    void Focus(string? slot, string? indicator) { }
     // A message blocks Aplicar, Fechar and the X save; null means the page is valid.
     string? Validate() => null;
 }

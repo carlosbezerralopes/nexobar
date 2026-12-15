@@ -28,7 +28,7 @@ $SignedCompanion = (Resolve-Path -LiteralPath $SignedCompanion).Path
 Write-Host 'Conferindo versão, identidade e assinatura das entradas…'
 if (!(Test-Path -LiteralPath (Join-Path $PortableDirectory 'NexoBar.exe'))) { throw 'Portátil não contém NexoBar.exe.' }
 $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PortableDirectory 'NexoBar.exe')).ProductVersion
-if ($version -notmatch '^0\.7\.2([+.-]|$)') { throw "Versão portátil incompatível: $version" }
+if ($version -notmatch '^0\.7\.3([+.-]|$)') { throw "Versão portátil incompatível: $version" }
 if ((Get-Item -LiteralPath $SignedCompanion).Extension -ne '.msix') { throw 'Companion deve ser MSIX.' }
 $signature = Get-AuthenticodeSignature -LiteralPath $SignedCompanion
 if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate) { throw "Companion sem assinatura válida/confiável no ambiente de build: $($signature.Status). Não aceitar erro de cadeia como prova de integridade. Se o certificado é o publisher.cer deste repositório, confie nele em Cert:\LocalMachine\TrustedPeople, com PowerShell elevado (Import-Certificate -FilePath windows/setup/publisher.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople; em CurrentUser a assinatura continua UnknownError) e repita." }
@@ -48,7 +48,7 @@ try {
     $reader = [IO.StreamReader]::new($archive.GetEntry('AppxManifest.xml').Open())
     try { [xml]$appx = $reader.ReadToEnd() } finally { $reader.Dispose() }
     $identity = $appx.Package.Identity
-    if ($identity.Name -ne 'NexoBar.Widget' -or $identity.Publisher -ne 'CN=NexoBar' -or $identity.Version -notmatch '^0\.7\.2\.\d+$' -or $identity.ProcessorArchitecture -ne 'x64') { throw 'Identidade/versão/arquitetura do companion incompatível.' }
+    if ($identity.Name -ne 'NexoBar.Widget' -or $identity.Publisher -ne 'CN=NexoBar' -or $identity.Version -notmatch '^0\.7\.3\.\d+$' -or $identity.ProcessorArchitecture -ne 'x64') { throw 'Identidade/versão/arquitetura do companion incompatível.' }
     $companionVersion = [string]$identity.Version
     # The companion offers three catalog widgets: each AppExtension needs its plugin.json (same id, same executable) in its public folder.
     $expected = @{ 'com.nexobar.indicators'='Public'; 'com.nexobar.hardware'='PublicHardware'; 'com.nexobar.ai'='PublicAi' }
@@ -105,7 +105,7 @@ Get-ChildItem -LiteralPath (Join-Path $PortableDirectory 'licenses') -File | Whe
 $entries = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName | ForEach-Object {
     [ordered]@{ Path = [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\','/'); Bytes = $_.Length; Sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
-$manifest = [ordered]@{ SchemaVersion=1; Version='0.7.2'; Architecture='x64'; CompanionName='NexoBar.Widget'; CompanionPublisher='CN=NexoBar'; CompanionVersion=$companionVersion; Files=$entries }
+$manifest = [ordered]@{ SchemaVersion=1; Version='0.7.3'; Architecture='x64'; CompanionName='NexoBar.Widget'; CompanionPublisher='CN=NexoBar'; CompanionVersion=$companionVersion; Files=$entries }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $context 'manifest.json') -Encoding utf8NoBOM
 $output = [IO.Compression.ZipFile]::Open((Join-Path $context 'payload.zip'), [IO.Compression.ZipArchiveMode]::Create)
 try { foreach ($file in Get-ChildItem -LiteralPath $stage -Recurse -File) { [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($output, $file.FullName, [IO.Path]::GetRelativePath($stage,$file.FullName).Replace('\','/'), [IO.Compression.CompressionLevel]::Optimal) | Out-Null } }
@@ -122,4 +122,4 @@ $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = Join-Path $ArtifactsDirectory 'runtime-ext
 Write-Host 'Verificando payload e assinatura MSIX incorporados (sem instalação)…'
 $verification = Start-Process -FilePath $exe -ArgumentList '--verify-embedded-payload' -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput (Join-Path $ArtifactsDirectory 'embedded-verification.json') -RedirectStandardError (Join-Path $ArtifactsDirectory 'embedded-verification-error.txt')
 if ($verification.ExitCode -ne 0) { throw "Payload incorporado recusado: $($verification.ExitCode). Leia embedded-verification-error.txt." }
-[ordered]@{ exe=$exe; bytes=(Get-Item -LiteralPath $exe).Length; sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant(); version='0.7.2'; selfContained=$true; singleFile=$true; signedExe=$false; payloadContext=$context; embeddedVerification=(Get-Content -Raw (Join-Path $ArtifactsDirectory 'embedded-verification.json')); deployment='não executado; Store/MSIX/trust simulados no harness' } | ConvertTo-Json -Depth 6 | Tee-Object -FilePath (Join-Path $ArtifactsDirectory 'build-result.json')
+[ordered]@{ exe=$exe; bytes=(Get-Item -LiteralPath $exe).Length; sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant(); version='0.7.3'; selfContained=$true; singleFile=$true; signedExe=$false; payloadContext=$context; embeddedVerification=(Get-Content -Raw (Join-Path $ArtifactsDirectory 'embedded-verification.json')); deployment='não executado; Store/MSIX/trust simulados no harness' } | ConvertTo-Json -Depth 6 | Tee-Object -FilePath (Join-Path $ArtifactsDirectory 'build-result.json')

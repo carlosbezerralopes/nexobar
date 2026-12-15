@@ -321,7 +321,18 @@ internal sealed class SlotCard : Border
     // True when a widget read the slot recently (used by Identificar to warn when nothing will light up).
     public bool IsBeingRead => Slot is { Enabled: true } && SlotReadStatus.IsFresh(editor.LastRead(slotId));
 
-    public void Highlight(bool on) => BorderBrush = on ? SettingsTheme.Accent : SettingsTheme.CardBorder;
+    // The border is lit while the pointer is over the card or a command flash runs; each source keeps its own flag so neither switches the other off.
+    private bool hovered, flashing;
+    private DispatcherTimer? flashTimer;
+    public void Highlight(bool on) { hovered = on; PaintBorder(); }
+    private void PaintBorder() => BorderBrush = hovered || flashing ? SettingsTheme.Accent : SettingsTheme.CardBorder;
+    public void Flash(TimeSpan duration)
+    {
+        flashing = true; PaintBorder();
+        flashTimer?.Stop();
+        flashTimer = new DispatcherTimer(duration, DispatcherPriority.Background, (_, _) => { flashTimer?.Stop(); flashing = false; PaintBorder(); }, Dispatcher);
+        flashTimer.Start();
+    }
 
     // ---- focus after a keyboard move ------------------------------------------------------------------------------------
     public bool FocusChip(string id)

@@ -1,7 +1,6 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using NexoBar.Core;
 using WidBar.SDK;
@@ -17,8 +16,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private int generation, layoutRevision;
     private string? layoutShape;
     private event Action? PreviewChanged;
-    private StackPanel? detail;
-    private readonly List<(TextBlock Text, DateTimeOffset Reset)> detailCountdowns = [];
+    private TextBlock? flyoutTitle, flyoutState, flyoutNote;
+    private string? fallbackNote;
     private DisplaySnapshot? snapshot;
     private DisplaySnapshot? settingsVisualOptions;
     private WidgetInstanceSettings instanceSettings = WidgetInstanceSettings.Parse(null);
@@ -28,7 +27,6 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private CancellationTokenSource? polling;
     private Task? pollTask;
     private bool flyoutOpen, disposed, highlightShown;
-    private string? selectedId;
     private readonly WidgetGroup group;
     private string slotId;
     public MainPlugin() : this(WidgetGroup.All) { }
@@ -36,7 +34,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     public override string Id => WidgetGroups.PluginId(group);
     // Catalog items are generic slots; the content comes from the NexoBar app.
     public override string Name => "NexoBar · Slot " + WidgetGroups.DefaultSlot(group);
-    public override string Version => "0.7.2";
+    public override string Version => "0.7.3";
     public override int PreviewLogicalWidth => instanceSettings.EffectiveWidth(snapshot?.WidgetOptions.Width ?? settingsVisualOptions?.WidgetOptions.Width);
     public override int FlyoutWidth => 390;
     public override int FlyoutHeight => 420;
@@ -64,13 +62,19 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     }
     public override UIElement? CreateFlyoutContent()
     {
-        detail = new StackPanel { Padding = new Thickness(20), Spacing = 10 };
-        RenderDetail();
-        return new ScrollViewer { Content = detail, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        // Short fallback flyout: shown for a click outside an indicator, an unavailable widget, or when no delivery route worked.
+        var panel = new StackPanel { Padding = new Thickness(20), Spacing = 10 };
+        flyoutTitle = Text("", 20); flyoutState = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        flyoutNote = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var open = new Button { Content = "Abrir o NexoBar" };
+        open.Click += (_, _) => Activate(new AppCommand(AppCommand.Settings, "widgets", slotId));
+        panel.Children.Add(flyoutTitle); panel.Children.Add(flyoutState); panel.Children.Add(open); panel.Children.Add(flyoutNote);
+        RefreshFlyout();
+        return new ScrollViewer { Content = panel, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     }
     public UIElement? CreateSettingsContent(IWidgetSettingsContext context) => new WidgetSettingsView(context,
         WidgetInstanceSettings.Parse(context.SettingsJson), group, () => settingsVisualOptions,
-        slot => DisplayBridge.ReadAsync(slotId: slot), ReadMeasurement,
+        slot => DisplayBridge.ReadAsync(slotId: slot), ReadMeasurement, DeliverAsync,
         listener => { PreviewChanged += listener; return () => PreviewChanged -= listener; });
     public override void OnSettingsDraftChanged(string settingsJson)
     {
@@ -83,14 +87,13 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     public void OnFlyoutShown()
     {
         flyoutOpen = true;
-        selectedId ??= VisibleItems().FirstOrDefault()?.Id;
         SetActive(true);
-        RenderDetail();
+        RefreshFlyout();
     }
     public void OnFlyoutHidden()
     {
         flyoutOpen = false;
-        selectedId = null;
+        fallbackNote = null;
         SetActive(Context?.IsPreviewVisible ?? false);
     }
     private void VisibilityChanged(object? sender, bool visible)
@@ -158,8 +161,6 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             InvalidateMeasurement();
             renderer.Clear();
             preview?.Children.Clear();
-            detail?.Children.Clear();
-            detailCountdowns.Clear();
         }
     }
     // The poll task owns one slot; a slot change restarts it so a late frame of the old slot is never shown.
@@ -223,18 +224,12 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         else
         {
             if (snapshot is { WidgetEnabled: true } current) renderer.UpdateText(instanceSettings, current, now);
-            foreach (var entry in detailCountdowns)
-            {
-                string text = ResetDetail(entry.Reset, now);
-                if (entry.Text.Text != text) entry.Text.Text = text;
-            }
         }
     }
     private IReadOnlyList<WidgetCell<DisplayIndicator>> VisibleCells() => snapshot is { WidgetEnabled: true } value &&
         DisplayBridge.IsFresh(value, DateTimeOffset.UtcNow) ?
         WidgetPaging.LayoutPage(value.Indicators, x => x.Id, 0, value.WidgetOptions.ItemsPerPage,
             value.WidgetOptions.Layout, value.WidgetOptions.Placements) : [];
-    private IReadOnlyList<DisplayIndicator> VisibleItems() => VisibleCells().Select(x => x.Item).ToArray();
     private static TextBlock Text(string value, double fontSize = 12) => new() {
         Text = value, FontSize = fontSize, TextTrimming = TextTrimming.CharacterEllipsis,
         VerticalAlignment = VerticalAlignment.Center
@@ -256,8 +251,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             string? highlight = WidgetFrames.HighlightLabel(snapshot, now);
             highlightShown = highlight is not null;
             if (IsPreviewVisible && snapshot is { WidgetEnabled: true } value && cells.Count > 0)
-                renderer.Build(preview, cells, instanceSettings, value, now,
-                    id => { selectedId = id; RenderDetail(); Context?.RequestOpenFlyout(); }, highlight: highlight);
+                renderer.Build(preview, cells, instanceSettings, value, now, Activate, slotId, highlight: highlight);
             else
             {
                 renderer.Clear();
@@ -268,58 +262,39 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
             measurementDirty = true;
         }
         PreviewChanged?.Invoke();
-        RenderDetail();
+        RefreshFlyout();
     }
-    private Preferences PresentationOptions() => new() { MemoryNominal = snapshot?.MemoryNominal ?? true,
-        StackedQuotas = snapshot?.StackedQuotas ?? false, DetailedCountdown = snapshot?.DetailedCountdown ?? false,
-        ShowQuotaReset = snapshot?.ShowQuotaReset ?? true, GpuMemory = Preferences.NormalizeGpuMemory(snapshot?.GpuMemory) };
-    private void RenderDetail()
+    private void RefreshFlyout()
     {
-        if (detail is null) return;
-        detailCountdowns.Clear();
-        detail.Children.Clear();
-        var item = DisplayBridge.IsFresh(snapshot, DateTimeOffset.UtcNow) && snapshot!.WidgetEnabled ?
-            snapshot.Indicators.FirstOrDefault(x => x.Id == selectedId) : null;
-        detail.Children.Add(Text(item?.Label ?? "NexoBar", 20));
-        if (item is null || item.Reading is null || item.Reading.Unavailable is not null)
-        {
-            detail.Children.Add(new TextBlock { Text = "Indisponível. Abra o NexoBar e habilite o modo WidBar. O indicador selecionado precisa estar habilitado.", TextWrapping = TextWrapping.Wrap });
-            if (item is not null && ProviderSetup.Requirement(item.Id) is { } requirement)
-                detail.Children.Add(new TextBlock { Text = requirement, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
-            AddSlotFooter();
-            return;
-        }
-        var reading = item.Reading;
-        if (reading.Windows is { } windows)
-        {
-            foreach (var window in windows)
-            {
-                detail.Children.Add(Text(window.Label + " · " + Presentation.QuotaValue(window), 16));
-                if (window.ResetsAt is { } reset)
-                {
-                    var countdown = Text(ResetDetail(reset, DateTimeOffset.UtcNow));
-                    detail.Children.Add(countdown); detailCountdowns.Add((countdown, reset));
-                }
-            }
-            detail.Children.Add(new TextBlock { Text = "Atividade não informada pela fonte", TextWrapping = TextWrapping.Wrap });
-        }
-        else
-        {
-            foreach (string line in Presentation.MetricLines(reading, new(item.Id, item.Label, true, true), PresentationOptions())) detail.Children.Add(Text(line, 20));
-            if (item.Id.StartsWith("gpu:", StringComparison.Ordinal))
-                foreach (string line in Presentation.GpuMemoryLines(reading)) detail.Children.Add(Text(line));
-            else if (reading.UsedBytes is not null || reading.TotalBytes is not null)
-                detail.Children.Add(Text(Presentation.Bytes(reading.UsedBytes) + " / " + Presentation.Bytes(reading.TotalBytes)));
-        }
-        detail.Children.Add(Text("Leitura: " + reading.CapturedAt.ToLocalTime().ToString("T"), 10));
-        AddSlotFooter();
+        if (flyoutTitle is null || flyoutState is null || flyoutNote is null) return;
+        flyoutTitle.Text = WidgetFrames.SlotLabel(snapshot, slotId);
+        flyoutState.Text = DisplayBridge.IsFresh(snapshot, DateTimeOffset.UtcNow) && snapshot!.WidgetEnabled ? "Conectado ao NexoBar." : "Abra o NexoBar para ver as leituras";
+        flyoutNote.Text = fallbackNote ?? "";
     }
-    private void AddSlotFooter()
+    // Only a user click reaches the app. The periodic read never activates anything.
+    [System.Runtime.InteropServices.DllImport("user32.dll")] [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(int processId);
+    private static Task<ActivationRoute> DeliverCoreAsync(AppCommand command) => AppActivation.DeliverAsync(command,
+        // The process that received the click may give the foreground right to the app it just reached.
+        cmd => AppCommandClient.SendAsync(cmd, isolationKey: null, connectTimeout: TimeSpan.FromMilliseconds(300), onServerProcess: pid => AllowSetForegroundWindow(pid)),
+        () => Task.FromResult(OperatingSystem.IsWindows() && AppActivation.RegisteredExecutable() is not null),
+        AppActivation.LaunchRegistered);
+    private async Task<string?> DeliverAsync(AppCommand command)
     {
-        if (snapshot?.WidgetOptions.SlotId is { } id) detail!.Children.Add(Text(WidgetFrames.SlotLabel(snapshot, id), 10));
+        try { return await DeliverCoreAsync(command) == ActivationRoute.Fallback ? AppActivation.FallbackText : null; }
+        catch (Exception) { return AppActivation.FallbackText; }
     }
-    private static string ResetDetail(DateTimeOffset reset, DateTimeOffset now) =>
-        "Renovação: " + reset.ToLocalTime().ToString("g") + " · " + Presentation.Countdown(reset, now, true);
+    private async void Activate(AppCommand command)
+    {
+        try
+        {
+            fallbackNote = await DeliverAsync(command);
+            if (fallbackNote is null) return;
+            RefreshFlyout();
+            Context?.RequestOpenFlyout();
+        }
+        catch (Exception) { }
+    }
     public override async ValueTask DisposeAsync()
     {
         disposed = true;
@@ -329,7 +304,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         if (pollTask is not null) await pollTask.ConfigureAwait(false);
         polling?.Dispose(); polling = null;
         DisconnectPreview(); PreviewChanged = null;
-        detailCountdowns.Clear();
-        snapshot = null; settingsVisualOptions = null; preview = null; detail = null;
+        snapshot = null; settingsVisualOptions = null; preview = null;
+        flyoutTitle = flyoutState = flyoutNote = null;
     }
 }
