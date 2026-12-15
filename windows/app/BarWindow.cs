@@ -22,8 +22,9 @@ internal sealed class BarWindow : Window, IDisposable
     private readonly DispatcherTimer refresh;
     private readonly System.Windows.Forms.NotifyIcon tray;
     private readonly IndicatorTray indicatorTray;
-    private readonly DisplayBridgeServer displayBridge;
-    private DisplaySnapshot displaySnapshot;
+    // One read-only channel per slot plus the legacy one; the workers only read the immutable frame set published by UpdateDisplays.
+    private readonly Dictionary<string, DisplayBridgeServer> displayBridges = [];
+    private SlotFrameSet displayFrames;
     private readonly ResetWatcher resets = new();
     private readonly Dictionary<string, Reading> readings = [];
     private readonly HashSet<string> pending = [];
@@ -64,8 +65,11 @@ internal sealed class BarWindow : Window, IDisposable
         tray.ContextMenuStrip = trayMenu;
         tray.MouseClick += (_, e) => { if (e.Button == System.Windows.Forms.MouseButtons.Left) Dispatcher.Invoke(OpenSettings); };
         indicatorTray = new IndicatorTray(OpenDetail, OpenSettings, Reread, Quit);
-        displaySnapshot = Snapshot();
-        displayBridge = new DisplayBridgeServer(() => Volatile.Read(ref displaySnapshot), isolated ? Path.GetFullPath(directory) : null);
+        displayFrames = Frames();
+        string? isolation = isolated ? Path.GetFullPath(directory) : null;
+        displayBridges[""] = new DisplayBridgeServer(() => Volatile.Read(ref displayFrames).Legacy, isolation);
+        foreach (string slotId in WidgetSlotOps.Ids)
+            displayBridges[slotId] = new DisplayBridgeServer(() => Volatile.Read(ref displayFrames).For(slotId), isolation, slotId);
         refresh = new DispatcherTimer(TimeSpan.FromSeconds(3), DispatcherPriority.Background, (_, _) => Tick(), Dispatcher);
         refresh.Start();
     }
@@ -73,6 +77,7 @@ internal sealed class BarWindow : Window, IDisposable
     {
         // Create the message hooks without briefly showing a disabled bar.
         new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
+        if (preferences.DetectClaudeAccounts()) Save();
         if (preferences.Displays.BarEnabled) Show(); else Tick();
     }
     private void Tick()
@@ -84,11 +89,11 @@ internal sealed class BarWindow : Window, IDisposable
             sensorsPending = true;
             _ = ReadSensors();
         }
-        foreach (var pref in preferences.Indicators.Where(p => p.Enabled && Preferences.Providers.Contains(p.Id)).ToArray())
+        foreach (var pref in preferences.Indicators.Where(p => p.Enabled && Preferences.IsProvider(p.Id)).ToArray())
         {
             if (pending.Contains(pref.Id) || nextPoll.GetValueOrDefault(pref.Id) > DateTimeOffset.UtcNow) continue;
             pending.Add(pref.Id);
-            nextPoll[pref.Id] = DateTimeOffset.UtcNow.AddMinutes(pref.Id == "claude" ? 5 : 1);
+            nextPoll[pref.Id] = DateTimeOffset.UtcNow.AddMinutes(ClaudeSources.IsClaudeId(pref.Id) ? 5 : 1);
             _ = ReadAI(pref.Id);
         }
         UpdateDisplays();
@@ -110,15 +115,18 @@ internal sealed class BarWindow : Window, IDisposable
         catch (Exception) { readings["cpu"] = new("cpu", "CPU", DateTimeOffset.UtcNow, Unavailable: "Falha ao ler sensores"); }
         finally { sensorsPending = false; if (!disposed) { Render(); detail?.Refresh(); } }
     }
+    private string? FolderFor(string id) => id == ClaudeSources.MainId ? preferences.ClaudeWorkingDirectory :
+        ClaudeSources.IsClaudeId(id) ? (preferences.ClaudeAccounts.FirstOrDefault(a => a.Id == id) is { } account ? (account.Folder ?? preferences.ClaudeWorkingDirectory) + "|" + account.ConfigDir : null) :
+        id == "codex" ? preferences.CodexWorkingDirectory : null;
     private async Task ReadAI(string id)
     {
-        string? folder = id == "claude" ? preferences.ClaudeWorkingDirectory : id == "codex" ? preferences.CodexWorkingDirectory : null;
+        string? folder = FolderFor(id);
         // Process/pipe operations start on a worker; CLI activity never blocks the WPF dispatcher.
         var value = await Task.Run(() => ai.Read(id, lifetime.Token), lifetime.Token).ContinueWith(t =>
             t.Status == TaskStatus.RanToCompletion ? t.Result : AIReader.Unavailable(id, DateTimeOffset.UtcNow, "Consulta cancelada"), TaskScheduler.Default);
         if (disposed) return;
         pending.Remove(id);
-        string? currentFolder = id == "claude" ? preferences.ClaudeWorkingDirectory : id == "codex" ? preferences.CodexWorkingDirectory : null;
+        string? currentFolder = FolderFor(id);
         if (folder != currentFolder) { readings.Remove(id); nextPoll.Remove(id); Tick(); return; }
         readings[id] = value;
         var renewed = resets.Observe(value);
@@ -130,13 +138,14 @@ internal sealed class BarWindow : Window, IDisposable
     {
         if (readings.TryGetValue(id, out var reading))
         {
+            if (reading.DuplicateOf is not null) return reading;
             var now = DateTimeOffset.UtcNow;
-            if (!Preferences.Providers.Contains(id) && now - reading.CapturedAt > TimeSpan.FromSeconds(15))
+            if (!Preferences.IsProvider(id) && now - reading.CapturedAt > TimeSpan.FromSeconds(15))
                 return new(id, reading.Name, now, Source: reading.Source, Unavailable: "A leitura do sensor não responde há mais de 15s", Vendor: reading.Vendor);
-            if (id != "claude" && Preferences.Providers.Contains(id) && now - reading.CapturedAt >= TimeSpan.FromMinutes(2))
+            if (!ClaudeSources.IsClaudeId(id) && Preferences.IsProvider(id) && now - reading.CapturedAt >= TimeSpan.FromMinutes(2))
                 return AIReader.Unavailable(id, now, "A consulta da CLI não entregou uma leitura recente");
-            if (reading.Id == "claude" && now - reading.CapturedAt >= TimeSpan.FromMinutes(6)) return AIReader.Unavailable(id, now, "A consulta Claude não entregou cotas recentes");
-            if (reading.Id == "claude" && reading.Windows is { Count: > 0 } windows)
+            if (reading.DuplicateOf is null && ClaudeSources.IsClaudeId(reading.Id) && now - reading.CapturedAt >= TimeSpan.FromMinutes(6)) return AIReader.Unavailable(id, now, "A consulta Claude não entregou cotas recentes");
+            if (ClaudeSources.IsClaudeId(reading.Id) && reading.Windows is { Count: > 0 } windows)
             {
                 var fresh = windows.Where(w => w.ResetsAt is null || w.ResetsAt > now).ToArray();
                 var headline = fresh.FirstOrDefault(w => w.AccountWindow);
@@ -204,7 +213,7 @@ internal sealed class BarWindow : Window, IDisposable
     private Button IndicatorButton(IndicatorPreference pref, Reading reading)
     {
         var lines = new StackPanel { Orientation = Orientation.Vertical };
-        var strings = Preferences.Providers.Contains(pref.Id) ? Presentation.QuotaLines(reading, preferences, DateTimeOffset.UtcNow) : Presentation.MetricLines(reading, pref, preferences);
+        var strings = Preferences.IsProvider(pref.Id) ? Presentation.QuotaLines(reading, preferences, DateTimeOffset.UtcNow) : Presentation.MetricLines(reading, pref, preferences);
         foreach (string text in strings) lines.Children.Add(new TextBlock { Text = text, FontSize = 11, TextTrimming = TextTrimming.None });
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         if (reading.Id.StartsWith("gpu:", StringComparison.Ordinal)) row.Children.Add(GpuBrandMark.Create(reading, Foreground, compact: true));
@@ -247,6 +256,7 @@ internal sealed class BarWindow : Window, IDisposable
     internal void OpenSettings()
     {
         if (settings is { IsVisible: true }) { settings.Activate(); return; }
+        if (preferences.DetectClaudeAccounts()) { Save(); Tick(); }
         string? claudeFolder = preferences.ClaudeWorkingDirectory;
         string? codexFolder = preferences.CodexWorkingDirectory;
         settings = new SettingsWindow(preferences, () =>
@@ -254,7 +264,7 @@ internal sealed class BarWindow : Window, IDisposable
             Save();
             if (claudeFolder != preferences.ClaudeWorkingDirectory)
             {
-                readings.Remove("claude"); nextPoll.Remove("claude");
+                foreach (string id in readings.Keys.Where(ClaudeSources.IsClaudeId).ToArray()) { readings.Remove(id); nextPoll.Remove(id); }
                 claudeFolder = preferences.ClaudeWorkingDirectory;
             }
             if (codexFolder != preferences.CodexWorkingDirectory)
@@ -264,7 +274,7 @@ internal sealed class BarWindow : Window, IDisposable
             }
             Tick();
             return saveError;
-        }, () => displayBridge.HasClient, id => readings.TryGetValue(id, out var r) && r.HardwareName is { Length: > 0 } hardware ? hardware : id == "memory" ? "Memória" : null);
+        }, () => displayBridges.Values.Any(b => b.HasClient), id => readings.TryGetValue(id, out var r) && r.HardwareName is { Length: > 0 } hardware ? hardware : id == "memory" ? "Memória" : null, SlotLastRead, UpdateDisplays);
         settings.Show();
     }
     private void OpenDetail(string id)
@@ -279,7 +289,7 @@ internal sealed class BarWindow : Window, IDisposable
         try { preferences.Save(preferencesPath); saveError = null; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { saveError = "Não foi possível salvar as preferências nesta pasta."; }
     }
-    private void RefreshClaude() { nextPoll.Remove("claude"); Tick(); }
+    private void RefreshClaude() { foreach (string id in nextPoll.Keys.Where(ClaudeSources.IsClaudeId).ToArray()) nextPoll.Remove(id); Tick(); }
     private void Reread() { nextPoll.Clear(); hardware.Rediscover(); Tick(); }
     private void Recover() { preferences.Displays.BarEnabled = true; Save(); Tick(); }
     private void ToggleDisplay(string mode)
@@ -294,23 +304,26 @@ internal sealed class BarWindow : Window, IDisposable
         var values = preferences.Indicators.Where(p => !Preferences.IsDevice(p.Id) || readings.ContainsKey(p.Id))
             .Select(p => Current(p.Id)).ToArray();
         indicatorTray.Update(preferences, values);
-        Volatile.Write(ref displaySnapshot, Snapshot());
+        Volatile.Write(ref displayFrames, Frames());
     }
-    private DisplaySnapshot Snapshot()
+    // Last time a widget read the slot's channel (null = none yet); feeds the "lido há N s" status of the options.
+    internal DateTimeOffset? SlotLastRead(string slotId)
     {
-        var options = preferences.Displays;
-        var indicators = options.WidgetEnabled ? preferences.Indicators.Where(p => p.Enabled &&
+        DateTimeOffset? own = displayBridges.TryGetValue(slotId, out var bridge) ? bridge.LastClientAt : null;
+        // A companion that predates slots reads the legacy channel, which carries Slot 1's identity: count it for slot "1".
+        DateTimeOffset? legacy = slotId == "1" && displayBridges.TryGetValue("", out var old) ? old.LastClientAt : null;
+        return own is { } a && legacy is { } b ? (a > b ? a : b) : own ?? legacy;
+    }
+    // Built on the UI thread: slots are mutable and edited there. Nothing leaves the app while the WidBar display is off.
+    private SlotFrameSet Frames()
+    {
+        var indicators = preferences.Displays.WidgetEnabled ? preferences.Indicators.Where(p => p.Enabled &&
             (!Preferences.IsDevice(p.Id) || readings.ContainsKey(p.Id))).Select(p =>
         {
             var reading = Current(p.Id);
-            return new DisplayIndicator(p.Id, Presentation.Name(p.Label, reading), reading with { Source = "", Activity = "Atividade não informada pela fonte",
-                Unavailable = reading.Unavailable is null ? null : "Fonte indisponível" }, p.ShowTemperature, p.ShowFreeSpace, p.ShowRates);
+            return SlotSnapshots.Indicator(p, reading, Presentation.Name(p.Label, reading));
         }).ToArray() : [];
-        return new DisplaySnapshot(1, DateTimeOffset.UtcNow, options.WidgetEnabled,
-            new DisplayWidgetOptions(options.WidgetItemsPerPage, options.WidgetLayout, options.WidgetRotationSeconds,
-                options.WidgetRotate, options.WidgetWidth, options.WidgetPauseOnHover,
-                WidgetPaging.NormalizePlacements(options.WidgetPlacements), options.WidgetRowGap, options.WidgetAlignment), Array.AsReadOnly(indicators),
-            preferences.MemoryNominal, preferences.StackedQuotas, preferences.DetailedCountdown, preferences.ShowQuotaReset);
+        return SlotSnapshots.BuildAll(preferences, indicators, DateTimeOffset.UtcNow);
     }
     private void OnClosing(object? sender, CancelEventArgs e)
     {
@@ -332,7 +345,7 @@ internal sealed class BarWindow : Window, IDisposable
     public void Dispose()
     {
         if (disposed) return;
-        disposed = true; refresh.Stop(); lifetime.Cancel(); ai.Dispose(); docking?.Dispose(); displayBridge.Dispose(); indicatorTray.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
+        disposed = true; refresh.Stop(); lifetime.Cancel(); ai.Dispose(); docking?.Dispose(); foreach (var bridge in displayBridges.Values) bridge.Dispose(); indicatorTray.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
         // Sensor update owns the hardware lock; disposal runs off-dispatcher and cannot freeze shutdown.
         _ = Task.Run(hardware.Dispose);
         detail?.Close(); settings?.Close();

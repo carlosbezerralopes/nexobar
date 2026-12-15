@@ -1,4 +1,4 @@
-# Instalador Windows — 0.7.1
+# Instalador Windows — 0.7.2
 
 `NexoBar-Setup-x64.exe` é um aplicativo WPF para Windows 11 x64, autocontido e de arquivo único. Não exige PowerShell, .NET SDK, Visual Studio ou SignTool na máquina de destino. Executa como usuário; somente a importação opcional e consentida do certificado público usa um helper elevado do próprio EXE.
 
@@ -22,12 +22,12 @@ APIs documentadas: [WINTRUST_DATA](https://learn.microsoft.com/windows/win32/api
 
 ## Compilar
 
-Desenvolvimento exige Windows x64, PowerShell 7, SDK .NET 10 e acesso ao NuGet. Gere primeiro o portátil 0.7.1 e o companion MSIX 0.7.1.x assinado com `windows/widbar/sign.ps1` (certificado e carimbo de tempo; veja o [README do companion](../widbar/README.md#assinar)). A identidade exigida é `NexoBar.Widget`, publisher `CN=NexoBar`, arquitetura x64.
+Desenvolvimento exige Windows x64, PowerShell 7, SDK .NET 10 e acesso ao NuGet. Gere primeiro o portátil 0.7.2 e o companion MSIX 0.7.2.x assinado com `windows/widbar/sign.ps1` (certificado e carimbo de tempo; veja o [README do companion](../widbar/README.md#assinar)). A identidade exigida é `NexoBar.Widget`, publisher `CN=NexoBar`, arquitetura x64.
 
 ```powershell
 pwsh -NoProfile -File windows/setup/build.ps1 `
   -PortableDirectory C:/build/portable/publish `
-  -SignedCompanion C:/build/NexoBar-WidBar-x64-0.7.1-signed.msix `
+  -SignedCompanion C:/build/NexoBar-WidBar-x64-0.7.2-signed.msix `
   -PawnIODirectory C:/build/pawnio `
   -ArtifactsDirectory C:/build/setup
 ```
@@ -41,6 +41,6 @@ dotnet run --project windows/setup/tests/NexoBar.Setup.Tests.csproj -c Release `
   --artifacts-path C:/build/setup-tests -- C:/build/setup-fixtures
 ```
 
-A versão 0.7.1 atualiza a 0.7.0 e recusa downgrade. A instalação física é uma verificação separada das fixtures.
+A versão 0.7.2 atualiza a 0.7.1 e a 0.7.0 e recusa downgrade. A instalação física é uma verificação separada das fixtures.
 
 O harness utiliza diretórios exclusivos e serviços injetáveis. Store, MSIX, certificados e atalhos Windows são simulados; a transação e as gravações em arquivos são reais somente dentro do diretório de fixtures. Cobre hash/ZIP, versões, reuso, rollback, cancelamento, pendências, concorrência de preferências e ausência de escrita no Startup. Build e testes não comprovam instalação física, UAC, Store, aparência WPF ou descoberta no WidBar; essas verificações exigem execução nativa separada e autorização explícita.

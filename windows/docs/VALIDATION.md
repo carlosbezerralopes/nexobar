@@ -31,10 +31,13 @@ Logs e recibos locais registram builds, instalações 0.4/0.5 e verificações d
 | Recuperar acesso | Ícone de bandeja, todos ocultos e +N | Bandeja e overflow pendentes |
 | Modos independentes | Faixa/bandeja/WidBar, oito combinações em fixtures, recuperação com todos desligados | Toggles e ciclo visual Windows pendentes |
 | Indicadores na bandeja | Ícones por ID, números ampliados, tooltip, clique individual e descarte HICON; imagens nativas 16/20/24 px revisadas | Clique, disposição/overflow e DPI misto pendentes |
-| Plugin WidBar | 1–8 itens, customRows/preset 2+3, vetores Mac, largura global 120–600 e override por instância; WinUI/XAML/MSIX 0.5 assinado/verificado/instalado | Host 0.5 em execução e opções 2+3 revisadas; taskbar real, rotação/hover/cliques, DPI e ACL entre usuários pendentes |
+| Plugin WidBar | Três slots de até 12 itens (1 ou 2 linhas, sem rotação), vetores Mac, largura do slot 120–600, escolha de slot e override por instância; WinUI/XAML/MSIX 0.5 assinado/verificado/instalado | Host 0.5 em execução e opções 2+3 revisadas; taskbar real, hover/cliques, slots no host, DPI e ACL entre usuários pendentes |
 | Instalador | EXE de arquivo único/autocontido, 81 checks; payload íntegro/confiável e candidato assinado/verificado; autostart opt-in | UI/preservação de opções e bloqueio com app aberto verificados; instalação física, UAC/Store e autostart aplicado pendentes |
 | Atividade passiva de IA | Estado “não informada pela fonte” | Não implementada como observação de tarefas neste ciclo |
-| Antigravity / demais | Indisponível até interface segura validada no Windows | Sem paridade runtime para esses provedores |
+| Antigravity | `agy --print /usage` na 0.7.2 (leitura real nesta máquina: 1 limite semanal) | Parser com fixture |
+| Demais | Indisponível até interface segura validada no Windows | Sem paridade runtime para esses provedores |
+
+**Slots do WidBar (14/12/2026):** passaram 417 checks do núcleo e 160 de ponte, instância e frames, nesta máquina Windows 11 x64. Eles cobrem fábrica, migração de um perfil sintético de 9 itens com rotação ligada, idempotência, `SchemaVersion` 1, normalização, mover entre slots, 1 ou 2 linhas, modelos, indicador novo, resolução de slot e largura, um pipe por slot e frames de 3 × 12 itens. A janela de opções, o arrastar e o host WidBar não foram validados nesta execução. Itens pendentes no host: (1) largura acima de 600 px; (2) nomes novos do catálogo em instâncias já colocadas; (3) duas cópias do mesmo item com slots diferentes; (4) ocultar e religar um slot; (5) 2 linhas com cotas empilhadas na altura da taskbar; (6) **Identificar** chegando em até 3 s e sumindo em 5 s; (7) migração do perfil real de 9 itens, com cópia do `indicators.json`; (8) tema Fluent da janela com Windows claro, DPI 150% e alto contraste; (9) companion antigo com app novo e o inverso.
 
 Os testes executados no core são um programa de fixtures sem pacotes de teste, chamado pelo build. Resultado e contagem finais ficam no log da entrega; nenhum teste executa autenticação, Keychain, Credential Manager ou processos de provedores. Não se declara paridade de 100% com macOS ou Codenotch.
 
@@ -51,3 +54,5 @@ Registro anterior às execuções Windows acima; os estados pendentes abaixo des
 - Harness `native-tests/`: compilação cross-platform e win-x64; execução Windows **pendente**. Usa somente clientes/descendentes sintéticos e watchdog, não toca sessão de usuário.
 - WPF/ConPTY: implementação e cross-build não comprovam funcionamento Windows físico. Consultas autenticadas, chooser, sensores, taskbar, DPI/fullscreen e shutdown físico permanecem pendentes do smoke.
 - Runtime Claude não lê `claude-statusline.json` e o pacote 0.3.1 não instala ponte. Histórico/parser v1 em fonte e suas fixtures são preservados, sem fallback de execução.
+
+**Janela de opções, revisão visual (14/12/2026):** a janela foi renderizada fora da tela (`RenderTargetBitmap`, estação bloqueada) nas sete páginas e no editor (mover, Linhas 1/2, modelo com Desfazer). Isso comprova layout, textos e cores no tema escuro. Não comprova Mica, menus de contexto (janelas próprias), arrastar com o mouse, teclado físico, DPI 150% nem tema claro. Os controles deslizantes ainda usam o destaque do Windows.

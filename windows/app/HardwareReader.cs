@@ -71,12 +71,15 @@ internal sealed class HardwareReader : IDisposable
                 double? load = Value(gpu.Sensors.FirstOrDefault(s => s.SensorType == SensorType.Load && s.Name.Equals("GPU Core", StringComparison.OrdinalIgnoreCase)));
                 load = load is >= 0 and <= 100 ? load : null;
                 // Per-adapter sensor values, never a max across distinct GPUs.
-                double? usedMb = Value(gpu.Sensors.FirstOrDefault(s => s.SensorType == SensorType.SmallData && s.Name.Equals("GPU Memory Used", StringComparison.OrdinalIgnoreCase)));
+                // Dedicated use as Task Manager counts it (D3D), falling back to the driver's figure; shared use only when reported.
+                double? usedMb = Value(gpu.Sensors.FirstOrDefault(s => s.SensorType == SensorType.SmallData && s.Name.Equals("D3D Dedicated Memory Used", StringComparison.OrdinalIgnoreCase)))
+                    ?? Value(gpu.Sensors.FirstOrDefault(s => s.SensorType == SensorType.SmallData && s.Name.Equals("GPU Memory Used", StringComparison.OrdinalIgnoreCase)));
+                double? sharedMb = Value(gpu.Sensors.FirstOrDefault(s => s.SensorType == SensorType.SmallData && s.Name.Equals("D3D Shared Memory Used", StringComparison.OrdinalIgnoreCase)));
                 double? totalMb = Value(gpu.Sensors.FirstOrDefault(s => s.SensorType == SensorType.SmallData && s.Name.Equals("GPU Memory Total", StringComparison.OrdinalIgnoreCase)));
                 results.Add(new("gpu:" + gpu.Identifier, gpu.Name, now, load, ValidTemperature(gpu.Sensors),
                     MbBytes(usedMb), MbBytes(totalMb), Source: "LibreHardwareMonitor 0.9.6 · " + gpu.Identifier,
                     Unavailable: load is null && ValidTemperature(gpu.Sensors) is null && usedMb is null ? "GPU detectada; sensores inacessíveis ao usuário atual" : null,
-                    HardwareName: gpu.Name, Vendor: gpu.HardwareType switch
+                    HardwareName: gpu.Name, SharedUsedBytes: MbBytes(sharedMb), Vendor: gpu.HardwareType switch
                     {
                         HardwareType.GpuNvidia => GpuVendor.Nvidia,
                         HardwareType.GpuAmd => GpuVendor.Amd,

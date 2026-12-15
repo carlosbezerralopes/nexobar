@@ -23,14 +23,14 @@ internal sealed class ClaudeConPty : IDisposable
     private readonly object gate = new();
     private readonly HashSet<SafeFileHandle> jobs = [];
     internal int ActiveJobs { get { lock (gate) return jobs.Count; } }
-    internal Task<Reading> Read(string? directory, CancellationToken cancellation)
+    internal Task<Reading> Read(string? directory, CancellationToken cancellation, string? configDir = null)
     {
         string folder = CLIWorkingDirectories.Require(directory, "Claude");
         string binary = OwnedCommand.Locate("claude") ?? throw new IOException("Executável nativo Claude Code indisponível");
-        return Run(binary, Arguments, folder, cancellation, TimeSpan.FromSeconds(45));
+        return Run(binary, Arguments, folder, cancellation, TimeSpan.FromSeconds(45), configDir);
     }
     // Internal synthetic harness entry only; never exposed through preferences or CLI arguments.
-    internal async Task<Reading> Run(string binary, string[] arguments, string folder, CancellationToken cancellation, TimeSpan timeout)
+    internal async Task<Reading> Run(string binary, string[] arguments, string folder, CancellationToken cancellation, TimeSpan timeout, string? configDir = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("ConPTY exige Windows nativo");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation, shutdown.Token);
@@ -59,7 +59,7 @@ internal sealed class ClaudeConPty : IDisposable
             // STARTF_USESTDHANDLES with null handles suppresses redirected parent streams in the ConPTY client.
             // https://github.com/microsoft/terminal/discussions/15814
             var startup = new Native.StartupInfoEx { Startup = new Native.StartupInfo { Cb = Marshal.SizeOf<Native.StartupInfoEx>(), Flags = 0x100 }, Attributes = attributes };
-            environment = EnvironmentBlock();
+            environment = EnvironmentBlock(configDir);
             if (!Native.CreateProcess(binary, new StringBuilder(string.Join(' ', new[] { binary }.Concat(arguments).Select(Quote))), IntPtr.Zero, IntPtr.Zero, false,
                 0x00080000 | 0x00000004 | 0x00000400, environment, folder, ref startup, out var created)) throw new Win32Exception();
             // ConPTY's communication endpoints must stay open through CreateProcess.
@@ -142,11 +142,13 @@ internal sealed class ClaudeConPty : IDisposable
         foreach (char c in value) { if (c == '\\') { slashes++; continue; } if (c == '"') result.Append('\\', slashes * 2 + 1); else result.Append('\\', slashes); result.Append(c); slashes = 0; }
         return result.Append('\\', slashes * 2).Append('"').ToString();
     }
-    private static IntPtr EnvironmentBlock()
+    private static IntPtr EnvironmentBlock(string? configDir)
     {
         var environment = Environment.GetEnvironmentVariables().Cast<DictionaryEntry>().Where(e => e.Key is string && e.Value is string)
             .ToDictionary(e => (string)e.Key, e => (string)e.Value!, StringComparer.OrdinalIgnoreCase);
         environment.Remove("CI"); environment.Remove("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC");
+        // Each source reads its own config directory; the main account uses the CLI default (~/.claude), whatever this process inherited.
+        if (configDir is null) environment.Remove("CLAUDE_CONFIG_DIR"); else environment["CLAUDE_CONFIG_DIR"] = configDir;
         environment["TERM"] = "xterm-256color"; environment["DISABLE_AUTOUPDATER"] = "1";
         // The session may never launch a browser. cmd /d /c exit is a fixed no-op browser command.
         environment["BROWSER"] = "cmd.exe /d /c exit 1";

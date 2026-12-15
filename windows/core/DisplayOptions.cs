@@ -11,25 +11,40 @@ public sealed class DisplayOptions
     public double BarOpacity { get; set; } = .75;
     public bool TrayEnabled { get; set; }
     public bool WidgetEnabled { get; set; }
-    public int WidgetItemsPerPage { get; set; } = 2;
-    public string WidgetLayout { get; set; } = "horizontal";
+    public int WidgetItemsPerPage { get; set; } = 8;
+    public string WidgetLayout { get; set; } = "customRows";
     public int WidgetRotationSeconds { get; set; } = 5;
-    public bool WidgetRotate { get; set; } = true;
-    public int WidgetWidth { get; set; } = 320;
+    public bool WidgetRotate { get; set; } = false;
+    public int WidgetWidth { get; set; } = 600;
     public int WidgetRowGap { get; set; } = 4;
     public string WidgetAlignment { get; set; } = "left";
     public bool WidgetPauseOnHover { get; set; } = true;
-    public List<WidgetPlacement> WidgetPlacements { get; set; } = [];
+    // Default layout by indicator type, never by device id: row 1 CPU · GPU · RAM · SSD, row 2 Claude · Antigravity · Kiro · Codex.
+    // GPUs and disks are placed when discovered (see EnsurePlacements); until then only the types below exist.
+    public List<WidgetPlacement> WidgetPlacements { get; set; } = DefaultPlacements();
+    // Slots replace the global layout (rotation no longer exists). null = profile not migrated yet; the old fields above stay for older versions.
+    public List<WidgetSlot>? WidgetSlots { get; set; }
+    // Indicator ids the slots already saw: an id missing here is new and may be added by a slot's AutoAdd.
+    public List<string> WidgetKnownIds { get; set; } = [];
+    // Indicators left out of Slot 1 by the migration (more than 12); the overview shows the notice until the person dismisses it.
+    public int WidgetMigrationDropped { get; set; }
+    // When the profile was migrated to slots; the overview shows the notice until the person dismisses it (null = nothing to tell).
+    public DateTimeOffset? WidgetMigratedAt { get; set; }
+    public static List<WidgetPlacement> DefaultPlacements() => [new("cpu", 0, 0), new("memory", 0, 1),
+        new("claude", 1, 0), new("antigravity", 1, 1), new("kiro", 1, 2), new("codex", 1, 3)];
     public void Normalize()
     {
         BarOpacity = double.IsFinite(BarOpacity) ? Math.Clamp(BarOpacity, .1, 1) : .75;
         WidgetItemsPerPage = Math.Clamp(WidgetItemsPerPage, 1, 8);
         WidgetLayout = WidgetPaging.NormalizeLayout(WidgetLayout);
         WidgetRotationSeconds = Math.Clamp(WidgetRotationSeconds, 2, 60);
-        WidgetWidth = Math.Clamp(WidgetWidth, 120, 600);
+        WidgetWidth = Math.Clamp(WidgetWidth, WidgetLimits.MinWidth, WidgetLimits.MaxWidth);
         WidgetRowGap = Math.Clamp(WidgetRowGap, 0, 12);
         WidgetAlignment = WidgetPaging.NormalizeAlignment(WidgetAlignment);
         WidgetPlacements = WidgetPaging.NormalizePlacements(WidgetPlacements).ToList();
+        if (WidgetSlots is not null) WidgetSlots = WidgetSlotOps.Normalize(WidgetSlots);
+        WidgetKnownIds = WidgetSlotOps.NormalizeKnownIds(WidgetKnownIds);
+        WidgetMigrationDropped = Math.Clamp(WidgetMigrationDropped, 0, 128);
     }
 
     public void UseCustomLayout(IReadOnlyList<string> ids)
@@ -47,12 +62,17 @@ public sealed class DisplayOptions
         foreach (string id in ids)
         {
             if (WidgetPlacements.Any(x => x.Id == id)) continue;
-            // New devices join the hardware row before RAM; anything else goes to the end of the first row.
+            // GPUs join the hardware row before RAM, disks and anything else go to the end of the first row goes to the end of the first row.
             var memory = WidgetPlacements.FirstOrDefault(x => x.Id == "memory" && x.Row == 0);
-            if (Preferences.IsDevice(id) && memory is not null)
+            if (id.StartsWith("gpu:", StringComparison.Ordinal) && memory is not null)
             {
                 WidgetPlacements = WidgetPlacements.Select(x => x.Row == 0 && x.Order >= memory.Order ? x with { Order = x.Order + 1 } : x).ToList();
                 WidgetPlacements.Add(new(id, 0, memory.Order));
+            }
+            else if (id.StartsWith("claude:", StringComparison.Ordinal) && WidgetPlacements.Where(x => ClaudeSources.IsClaudeId(x.Id)).MaxBy(x => (x.Row, x.Order)) is { } last)
+            {
+                WidgetPlacements = WidgetPlacements.Select(x => x.Row == last.Row && x.Order > last.Order ? x with { Order = x.Order + 1 } : x).ToList();
+                WidgetPlacements.Add(new(id, last.Row, last.Order + 1));
             }
             else WidgetPlacements.Add(new(id, 0, WidgetPlacements.Where(x => x.Row == 0).Select(x => x.Order + 1).DefaultIfEmpty(0).Max()));
         }
@@ -105,13 +125,13 @@ public static class WidgetPaging
         return Array.AsReadOnly(valid.GroupBy(x => x.Row).SelectMany(row => row.Select((x, order) => x with { Order = order })).ToArray());
     }
     public static int PageCount(int itemCount, int itemsPerPage) =>
-        itemCount <= 0 ? 0 : (itemCount + Math.Clamp(itemsPerPage, 1, 8) - 1) / Math.Clamp(itemsPerPage, 1, 8);
+        itemCount <= 0 ? 0 : (itemCount + Math.Clamp(itemsPerPage, 1, WidgetLimits.MaxItemsPerSlot) - 1) / Math.Clamp(itemsPerPage, 1, WidgetLimits.MaxItemsPerSlot);
     public static IReadOnlyList<T> Page<T>(IReadOnlyList<T> items, int page, int itemsPerPage)
     {
         int count = PageCount(items.Count, itemsPerPage);
         if (count == 0) return [];
         int normalized = ((page % count) + count) % count;
-        return items.Skip(normalized * Math.Clamp(itemsPerPage, 1, 8)).Take(Math.Clamp(itemsPerPage, 1, 8)).ToArray();
+        return items.Skip(normalized * Math.Clamp(itemsPerPage, 1, WidgetLimits.MaxItemsPerSlot)).Take(Math.Clamp(itemsPerPage, 1, WidgetLimits.MaxItemsPerSlot)).ToArray();
     }
     public static (int Row, int Column) Cell(int index, int visibleCount, string layout) => layout == "twoRows" ?
         (index % 2, index / 2) : (0, index);

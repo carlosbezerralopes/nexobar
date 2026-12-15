@@ -6,7 +6,7 @@
 
 Indicadores de hardware e limites de uso em uma barra compacta, com interface em português e consultas pelas sessões dos clientes que você já utiliza.
 
-[macOS 0.4.0 · preview](#plataformas) · [Windows 0.7.1 · preview](#plataformas) · [Compilar](docs/BUILDING.md) · [Licença MIT](LICENSE)
+[macOS 0.4.0 · preview](#plataformas) · [Windows 0.7.2 · preview](#plataformas) · [Compilar](docs/BUILDING.md) · [Licença MIT](LICENSE)
 
 </div>
 
@@ -40,11 +40,11 @@ Na validação anterior, o companion 0.5 foi compilado, assinado com certificado
 |---|---|---|
 | **Faixa** | Barra translúcida junto à taskbar; reserva de área opcional, desligada por padrão. | Aplicativo portátil. |
 | **Bandeja** | Um ícone dinâmico por indicador, com tooltip e clique para o detalhe correspondente. | Aplicativo portátil; o Windows controla ordem e overflow. |
-| **WidBar** | Widget com 1–8 indicadores por página, posições em duas linhas, largura e rotação configuráveis. | Host WidBar e companion compatível instalados separadamente. |
+| **WidBar** | Três widgets de catálogo (Slot 1, 2 e 3). Cada slot mostra até 12 indicadores em 1 ou 2 linhas, sem rotação, com largura e alinhamento próprios. | Host WidBar e companion compatível instalados separadamente. |
 
 Os interruptores podem ser combinados. **Um único coletor alimenta todos os modos**: habilitar outra apresentação não multiplica as consultas de IA. GPUs são enumeradas individualmente no Windows, preservando os identificadores fornecidos pelo backend. Ligar WidBar nas opções não instala o host nem o companion.
 
-Na 0.6 Windows, mostrar o tempo até a renovação é opcional e independente dos nomes. Duas cotas ocupam duas linhas quando há duas janelas reais; Codex somente semanal ocupa uma. Temperatura de CPU/GPU aparece quando habilitada e fornecida pelo hardware. O WidBar permite espaço de 0–12 px entre linhas, com padrão 4, e 1–8 indicadores no total por página: 2+3 é um preset, não um limite por linha.
+Na 0.6 Windows, mostrar o tempo até a renovação é opcional e independente dos nomes. Duas cotas ocupam duas linhas quando há duas janelas reais; Codex somente semanal ocupa uma. Temperatura de CPU/GPU aparece quando habilitada e fornecida pelo hardware. O WidBar tem três slots, editados em **Personalizar → Widgets do WidBar**. Cada slot aceita até 12 indicadores, em 1 ou 2 linhas, e qualquer indicador pode estar em qualquer slot. O espaço entre linhas vai de 0 a 12 px (padrão 4). Não há páginas nem rotação: o slot mostra todos os seus itens. Perfis anteriores migram uma vez para os slots (Principal, Hardware e IA) e mantêm os campos antigos no JSON.
 
 ## Começar
 
@@ -70,14 +70,14 @@ Os indicadores de IA são opcionais. Configure os clientes necessários fora do 
 | Codex | RPC de limites pelo `codex app-server`. | Consulta nativa Windows retornou uma janela; depende da CLI e sessão existentes. |
 | Kiro | No Mac, `_kiro/account/getUsage` pelo ACP do engine v3 (`kiro-cli acp`), com o `/usage` não interativo do v2 como fallback; no Windows, a mesma consulta ACP, com o mesmo fallback. | ACP ainda sem validação nativa no Windows; depende de versão/formato compatíveis. |
 | GitHub Copilot | Consulta pela sessão existente de `gh api`. | Cliente ausente no ambiente Windows validado; consulta pendente. |
-| Antigravity | `/usage` pela CLI no macOS. | Sem interface validada no Windows neste ciclo. |
-| Cursor, Grok, OpenCode Go e GLM | Sem interface de sessão permitida validada neste modo. Sem código de leitura. | Indicadores ficam na lista, desligados e sem fonte. |
+| Antigravity | `agy --print /usage` pela CLI (Mac e Windows, 0.7.2). | Mesma consulta no Windows desde a 0.7.2. |
+| Cursor, Grok, OpenCode Go e GLM | Sem interface de sessão permitida validada neste modo. Sem código de leitura. | Leitores e parsers removidos; indicadores ficam na lista, desligados e sem fonte. Cotas indisponíveis. |
 
 Implementação não garante que uma conta ou versão específica do cliente exponha cotas. Os limites conhecidos estão na [política de sessão existente](docs/SESSION-ONLY.md) e na [matriz de paridade](docs/AI-PARITY.md).
 
 ### Configurar Claude e Codex
 
-Em **Personalizar barra → Pastas das CLIs**, selecione para Claude uma pasta **já confiável no Claude Code**. A pasta do Codex é opcional. Escolher uma pasta no NexoBar não concede confiança ao cliente.
+Em **Personalizar barra → Pastas das CLIs** (no Windows, **Personalizar → Contas de IA → Pastas das CLIs**), selecione para Claude uma pasta **já confiável no Claude Code**. A pasta do Codex é opcional. Escolher uma pasta no NexoBar não concede confiança ao cliente.
 
 No Windows, Claude exige o executável nativo **`claude.exe`** já autenticado, inclusive o instalado pelo pacote npm oficial; o shim npm `.cmd` não é executado. A consulta envia somente `/usage`, espera a leitura e encerra o terminal auxiliar. Ela acontece a cada cinco minutos ou por **Atualizar Claude**. Pedidos de login, trust ou setup interrompem a consulta sem resposta automática. A correção de descoberta da 0.6 tem fixtures sintéticas; seu diagnóstico real com PATH normal e a validação da release são etapas separadas.
 

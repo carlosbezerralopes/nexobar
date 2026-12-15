@@ -12,6 +12,6 @@ public static class CLIWorkingDirectories
     {
         if (!required && string.IsNullOrWhiteSpace(folder)) return null;
         try { _ = Require(folder, client); return null; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return $"{client}: escolha uma pasta absoluta existente. A confiança deve ser concedida pelo próprio cliente."; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return $"{client}: escolha uma pasta existente (caminho completo). A confiança da pasta é concedida no próprio cliente."; }
     }
 }

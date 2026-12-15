@@ -2,12 +2,8 @@ using System.Windows;
 using System.Windows.Controls;
 using NexoBar.Core;
 using Button = System.Windows.Controls.Button;
-using CheckBox = System.Windows.Controls.CheckBox;
-using ComboBox = System.Windows.Controls.ComboBox;
 using MessageBox = System.Windows.MessageBox;
 using Orientation = System.Windows.Controls.Orientation;
-using TextBox = System.Windows.Controls.TextBox;
-using Screen = System.Windows.Forms.Screen;
 
 namespace NexoBar.Windows;
 
@@ -16,286 +12,131 @@ internal sealed class SettingsWindow : Window
     private readonly Preferences preferences;
     private readonly Func<string?> apply;
     private readonly Func<bool> widgetConnected;
-    private readonly Border widgetPreview = new() { Margin = new Thickness(0, 8, 0, 8), BorderThickness = new Thickness(1), Padding = new Thickness(6) };
-    private int previewPage;
-    private TextBlock? widgetStatus;
-    private StackPanel? widgetRows;
-    private ScrollViewer? settingsScroll;
-    private readonly System.Windows.Threading.DispatcherTimer statusRefresh;
+    private readonly Func<string, DateTimeOffset?> slotLastRead;
+    private readonly Action publishFrames;
     private readonly Func<string, string?> officialName;
-    internal SettingsWindow(Preferences preferences, Func<string?> apply, Func<bool>? widgetConnected = null, Func<string, string?>? officialName = null)
+    private readonly Border pageHost = new();
+    private readonly ListBox navigation = new() { BorderThickness = new Thickness(0), Background = System.Windows.Media.Brushes.Transparent, Margin = new Thickness(8, 6, 8, 6) };
+    private readonly Dictionary<string, ISettingsPage> pages = [];
+    private IReadOnlyList<SettingsPageInfo> catalog = [];
+    private bool navigating;
+    private readonly System.Windows.Controls.TextBox search = new() { Margin = new Thickness(0), MaxLength = 64 };
+    // Selected page: a discreet highlight and a bar in the one accent, not the Windows accent block.
+    private const string NavItemXaml = "<Style xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" TargetType=\"ListBoxItem\">" +
+        "<Setter Property=\"Template\"><Setter.Value><ControlTemplate TargetType=\"ListBoxItem\"><Grid Margin=\"0,1,0,1\" Background=\"Transparent\">" +
+        "<Border x:Name=\"Bd\" CornerRadius=\"4\" Background=\"Transparent\"/><Border x:Name=\"Bar\" Width=\"3\" CornerRadius=\"2\" Background=\"#4CC9D6\" HorizontalAlignment=\"Left\" Margin=\"0,9,0,9\" Visibility=\"Collapsed\"/>" +
+        "<ContentPresenter Margin=\"10,4,8,4\" VerticalAlignment=\"Center\"/></Grid><ControlTemplate.Triggers>" +
+        "<Trigger Property=\"IsMouseOver\" Value=\"True\"><Setter TargetName=\"Bd\" Property=\"Background\" Value=\"#14808080\"/></Trigger>" +
+        "<Trigger Property=\"IsSelected\" Value=\"True\"><Setter TargetName=\"Bd\" Property=\"Background\" Value=\"#26808080\"/><Setter TargetName=\"Bar\" Property=\"Visibility\" Value=\"Visible\"/></Trigger>" +
+        "</ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>";
+    internal SettingsWindow(Preferences preferences, Func<string?> apply, Func<bool>? widgetConnected = null, Func<string, string?>? officialName = null, Func<string, DateTimeOffset?>? slotLastRead = null, Action? publishFrames = null)
     {
         this.preferences = preferences; this.apply = apply; this.widgetConnected = widgetConnected ?? (() => false); this.officialName = officialName ?? (_ => null);
-        Title = "NexoBar · Personalizar"; Width = 750; Height = 650; MinWidth = 620; MinHeight = 400;
+        this.slotLastRead = slotLastRead ?? (_ => null);
+        this.publishFrames = publishFrames ?? (() => { });
+        SettingsTheme.Apply(this, preferences.SettingsTheme);
+        var work = SystemParameters.WorkArea;
+        Title = "NexoBar · Personalizar"; Width = Math.Min(1240, work.Width - 40); Height = Math.Min(780, work.Height - 40); MinWidth = Math.Min(980, work.Width - 40); MinHeight = Math.Min(640, work.Height - 40);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        statusRefresh = new System.Windows.Threading.DispatcherTimer(TimeSpan.FromSeconds(3), System.Windows.Threading.DispatcherPriority.Background,
-            (_, _) => RefreshWidgetStatus(), Dispatcher);
-        Loaded += (_, _) => statusRefresh.Start();
-        Closed += (_, _) => statusRefresh.Stop();
-        Render();
+        BuildShell();
+        Show("overview");
     }
-    private void Render()
+    private bool applied;
+    // Closing with the title-bar X applies the same way Fechar does, only when the pages validate (otherwise nothing is saved, as before).
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
-        double offset = settingsScroll?.VerticalOffset ?? 0;
-        DesktopIntegration.Theme(this);
-        var root = new DockPanel { Margin = new Thickness(18) };
-        var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
-        var save = new Button { Content = "Aplicar", Padding = new Thickness(18, 6, 18, 6) };
-        save.Click += (_, _) =>
+        base.OnClosing(e);
+        if (applied || e.Cancel) return;
+        applied = true; Focus();
+        try { if (ValidateAll() is null) apply(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+    private IReadOnlyList<SettingsPageInfo> Pages(SettingsContext context) =>
+    [
+        new("overview", "Visão geral", "\uE80F", "faixa bandeja widgets slots atenção apresentação aviso", c => new OverviewPage(c)),
+        new("widgets", "Widgets do WidBar", "\uE8A1", "slot slots linhas largura alinhamento modelo identificar arrastar paleta prévia nomes espaço", c => new WidgetsPage(c)),
+        new("indicators", "Indicadores", "\uE9D9", "cpu gpu ram ssd disco temperatura nome ordem claude codex kiro copilot antigravity detalhes espaço livre leitura escrita", c => new IndicatorsPage(c)),
+        new("stripTray", "Faixa e bandeja", "\uE90E", "faixa bandeja opacidade monitor reservar área útil transparência taskbar", c => new StripTrayPage(c)),
+        new("format", "Formato dos valores", "\uE8D2", "memória gpu cotas empilhadas renovação tempo percentual tema escuro", c => new FormatPage(c)),
+        new("accounts", "Contas de IA", "\uE77B", "claude codex pasta conta contas login e-mail terminal nova conta", c => new AccountsPage(c)),
+        new("about", "Sobre e diagnóstico", "\uE946", "diagnóstico requisitos inicialização iniciar com o windows canal sobre", c => new AboutPage(c)),
+    ];
+    private void BuildShell()
+    {
+        var context = new SettingsContext(preferences, apply, widgetConnected, officialName, slotLastRead, publishFrames, this, Show);
+        catalog = Pages(context);
+        foreach (var info in catalog)
+        {
+            var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 5, 4, 5) };
+            line.Children.Add(new TextBlock { Text = info.Glyph, FontFamily = new System.Windows.Media.FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), Width = 24, FontSize = 15, VerticalAlignment = VerticalAlignment.Center });
+            line.Children.Add(new TextBlock { Text = info.Title, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) });
+            var item = new ListBoxItem { Content = line, Tag = info.Key };
+            System.Windows.Automation.AutomationProperties.SetName(item, info.Title);
+            navigation.Items.Add(item);
+        }
+        navigation.ItemContainerStyle = (Style)System.Windows.Markup.XamlReader.Parse(NavItemXaml);
+        navigation.SelectionChanged += (_, _) => { if (!navigating && navigation.SelectedItem is ListBoxItem { Tag: string key }) Show(key); };
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var side = new DockPanel { Margin = new Thickness(8, 8, 8, 6) };
+        System.Windows.Automation.AutomationProperties.SetName(search, "Pesquisar opção");
+        search.TextChanged += (_, _) => FilterNavigation();
+        search.KeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Escape) { search.Clear(); e.Handled = true; }
+            else if (e.Key == System.Windows.Input.Key.Enter && navigation.Items.OfType<ListBoxItem>().FirstOrDefault(i => i.Visibility == Visibility.Visible) is { Tag: string first }) { Show(first); e.Handled = true; }
+        };
+        var searchBox = SettingsControls.WithPlaceholder(search, "Pesquisar opção");
+        searchBox.Margin = new Thickness(0, 0, 0, 8);
+        DockPanel.SetDock(searchBox, Dock.Top); side.Children.Add(searchBox); side.Children.Add(navigation);
+        navigation.Margin = new Thickness(0);
+        Grid.SetRow(side, 0); root.Children.Add(side);
+        var main = new Border { Background = new System.Windows.Media.SolidColorBrush(SettingsTheme.IsDark ? System.Windows.Media.Color.FromArgb(0x70, 0x27, 0x27, 0x27) : System.Windows.Media.Color.FromArgb(0xA0, 255, 255, 255)),
+            BorderBrush = SettingsTheme.CardBorder, BorderThickness = new Thickness(1, 1, 0, 0), CornerRadius = new CornerRadius(8, 0, 0, 0), Child = pageHost };
+        Grid.SetColumn(main, 1); root.Children.Add(main);
+        var footer = new DockPanel { Margin = new Thickness(0), LastChildFill = true };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(12, 0, 0, 0) };
+        var save = SettingsControls.Primary(this, "Aplicar", () =>
         {
             Focus();
-            string? error = ValidateFolders() ?? apply();
+            string? error = ValidateAll() ?? apply();
             if (error is not null) MessageBox.Show(error, "NexoBar");
-        };
-        var close = new Button { Content = "Fechar", Margin = new Thickness(10, 0, 0, 0), Padding = new Thickness(18, 6, 18, 6) };
-        close.Click += (_, _) => { Focus(); string? error = ValidateFolders() ?? apply(); if (error is null) Close(); else MessageBox.Show(error, "NexoBar"); };
-        footer.Children.Add(save); footer.Children.Add(close);
-        DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
-        var panel = new StackPanel();
-        panel.Children.Add(Label("Apresentação", 20));
-        panel.Children.Add(Label("Os três modos podem coexistir. O ícone NexoBar de recuperação permanece na bandeja para personalizar ou sair, inclusive com os três modos desligados."));
-        panel.Children.Add(Toggle("Faixa fixa junto à taskbar", preferences.Displays.BarEnabled, v => preferences.Displays.BarEnabled = v));
-        panel.Children.Add(Toggle("Indicadores dinâmicos na bandeja", preferences.Displays.TrayEnabled, v => preferences.Displays.TrayEnabled = v));
-        panel.Children.Add(Toggle("Widget WidBar", preferences.Displays.WidgetEnabled, v => preferences.Displays.WidgetEnabled = v));
-        panel.Children.Add(Toggle("Faixa: reservar área útil (janelas maximizadas param acima dela)", preferences.Displays.BarReserveSpace, v => preferences.Displays.BarReserveSpace = v));
-        panel.Children.Add(Label("Sem reserva, as janelas podem maximizar atrás da faixa. A translucidez afeta somente o fundo; o texto conserva o contraste."));
-        Number(panel, "Opacidade do fundo da faixa (%)", (int)Math.Round(preferences.Displays.BarOpacity * 100), 10, 100,
-            v => preferences.Displays.BarOpacity = v / 100d);
-        AddWidgetOptions(panel);
-        var monitors = new ComboBox { Margin = new Thickness(0, 8, 0, 8), MinWidth = 300, HorizontalAlignment = HorizontalAlignment.Left };
-        monitors.Items.Add(new ComboBoxItem { Content = "Monitor principal (acompanhar o Windows)", Tag = (string?)null });
-        foreach (var screen in Screen.AllScreens)
-            monitors.Items.Add(new ComboBoxItem { Content = $"{screen.DeviceName} · {screen.Bounds.Width}×{screen.Bounds.Height}" + (screen.Primary ? " · principal" : ""), Tag = screen.DeviceName });
-        monitors.SelectedIndex = 0;
-        for (int i = 1; i < monitors.Items.Count; i++) if (((ComboBoxItem)monitors.Items[i]).Tag as string == preferences.MonitorId) monitors.SelectedIndex = i;
-        monitors.SelectionChanged += (_, _) => preferences.MonitorId = ((ComboBoxItem)monitors.SelectedItem).Tag as string;
-        panel.Children.Add(monitors);
-        panel.Children.Add(Toggle("Memória: em uso / total (GB)", preferences.MemoryNominal, v => { preferences.MemoryNominal = v; PreviewWidget(); }));
-        panel.Children.Add(Toggle("Cotas empilhadas dentro de cada indicador (somente janelas reais)", preferences.StackedQuotas, v => { preferences.StackedQuotas = v; PreviewWidget(); }));
-        panel.Children.Add(Toggle("Mostrar tempo até a renovação", preferences.ShowQuotaReset, v => { preferences.ShowQuotaReset = v; PreviewWidget(); }));
-        panel.Children.Add(Toggle("Detalhar tempo restante (2h13m, 3d4h)", preferences.DetailedCountdown, v => { preferences.DetailedCountdown = v; PreviewWidget(); }));
-        panel.Children.Add(Toggle("Avisar renovação confirmada pela fonte", preferences.ResetAlerts, v => preferences.ResetAlerts = v));
-        panel.Children.Add(Label("Tema acompanha o sistema; GPU usa a identidade física informada pelo monitor de hardware."));
-        panel.Children.Add(Label("Pastas das CLIs", 17));
-        panel.Children.Add(Label("Claude exige uma pasta já confiável no cliente. Escolher aqui não concede confiança; login, trust e setup interrompem a consulta. Nenhuma pasta pessoal é escolhida automaticamente."));
-        AddFolder(panel, "Claude (obrigatória quando habilitado)", preferences.ClaudeWorkingDirectory, value => preferences.ClaudeWorkingDirectory = value);
-        AddFolder(panel, "Codex (opcional)", preferences.CodexWorkingDirectory, value => preferences.CodexWorkingDirectory = value);
-        panel.Children.Add(Label("Claude: consulta temporária a cada 5min ou por Atualizar Claude; sem terminal aberto entre consultas."));
-        panel.Children.Add(Label("Indicadores · mostrar, nome, temperatura e ordem", 17));
-        foreach (var pref in preferences.Indicators.ToArray())
-        {
-            var row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
-            foreach (var width in new[] { new GridLength(30), new GridLength(1, GridUnitType.Star), new GridLength(155), new GridLength(36), new GridLength(36) }) row.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
-            var enabled = new CheckBox { IsChecked = pref.Enabled, VerticalAlignment = VerticalAlignment.Center };
-            System.Windows.Automation.AutomationProperties.SetName(enabled, "Mostrar " + pref.Label);
-            enabled.Checked += (_, _) => Replace(pref.Id, p => p with { Enabled = true });
-            enabled.Unchecked += (_, _) => Replace(pref.Id, p => p with { Enabled = false });
-            row.Children.Add(enabled);
-            var name = new TextBox { Text = pref.Label, MaxLength = 64, Margin = new Thickness(0, 0, 12, 0), ToolTip = pref.Id };
-            name.TextChanged += (_, _) => Replace(pref.Id, p => p with { Label = Preferences.SafeLabel(name.Text, pref.Id) });
-            FrameworkElement nameCell = name;
-            // The hardware's own name (e.g. the GPU model) is always one click away from a short custom label.
-            if (officialName(pref.Id) is { } official)
-            {
-                var dock = new DockPanel { Margin = new Thickness(0, 0, 12, 0) };
-                var restore = new Button { Content = "↺", ToolTip = "Usar o nome oficial: " + official, Padding = new Thickness(6, 1, 6, 1), Margin = new Thickness(4, 0, 0, 0) };
-                restore.Click += (_, _) => name.Text = official;
-                System.Windows.Automation.AutomationProperties.SetName(restore, "Usar o nome oficial " + official);
-                DockPanel.SetDock(restore, Dock.Right); dock.Children.Add(restore);
-                name.Margin = new Thickness(0); dock.Children.Add(name); nameCell = dock;
-            }
-            Grid.SetColumn(nameCell, 1); row.Children.Add(nameCell);
-            if (pref.Id == "cpu" || Preferences.IsDevice(pref.Id))
-            {
-                var options = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                options.Children.Add(Toggle("Temperatura", pref.ShowTemperature, v => Replace(pref.Id, p => p with { ShowTemperature = v })));
-                if (pref.Id.StartsWith("disk:", StringComparison.Ordinal))
-                {
-                    options.Children.Add(Toggle("Espaço livre", pref.ShowFreeSpace, v => Replace(pref.Id, p => p with { ShowFreeSpace = v })));
-                    options.Children.Add(Toggle("Leitura/escrita", pref.ShowRates, v => Replace(pref.Id, p => p with { ShowRates = v })));
-                }
-                Grid.SetColumn(options, 2); row.Children.Add(options);
-            }
-            for (int direction = -1; direction <= 1; direction += 2)
-            {
-                int move = direction;
-                var button = new Button { Content = move < 0 ? "↑" : "↓", Margin = new Thickness(2, 0, 2, 0), Padding = new Thickness(6, 3, 6, 3) };
-                button.Click += (_, _) => { preferences.Move(pref.Id, move); Render(); };
-                Grid.SetColumn(button, move < 0 ? 3 : 4); row.Children.Add(button);
-            }
-            panel.Children.Add(row);
-        }
-        panel.Children.Add(Label("GPUs desconectadas mantêm nome e ordem salvos. Elas voltam à barra quando forem detectadas novamente."));
-        panel.Children.Add(Label("Inicialização automática pelo menu da bandeja (Iniciar com o Windows); sem elevação. Sensores inacessíveis e cotas ausentes aparecem como indisponíveis."));
-        panel.Children.Add(Label("Claude exige o executável nativo claude.exe e uma sessão já autenticada; shims .cmd não são executados. Cursor, Grok, OpenCode Go, GLM e Antigravity não têm uma fonte segura validada no Windows."));
-        settingsScroll = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        settingsScroll.Loaded += (_, _) => settingsScroll.ScrollToVerticalOffset(offset);
-        root.Children.Add(settingsScroll);
+        });
+        var close = new Button { Content = "Fechar", Margin = new Thickness(10, 0, 0, 0), Padding = new Thickness(18, 6, 18, 6), MinWidth = 88 };
+        close.Click += (_, _) => { Focus(); string? error = ValidateAll() ?? apply(); if (error is null) { applied = true; Close(); } else MessageBox.Show(error, "NexoBar"); };
+        buttons.Children.Add(save); buttons.Children.Add(close);
+        DockPanel.SetDock(buttons, Dock.Right); footer.Children.Add(buttons);
+        footer.Children.Add(new TextBlock { Text = "Os widgets recebem as mudanças em até 3 s. Fechar pelo X também salva.", Foreground = SettingsTheme.Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
+        var footerBar = new Border { Padding = new Thickness(20, 10, 20, 10), BorderBrush = SettingsTheme.CardBorder, BorderThickness = new Thickness(0, 1, 0, 0),
+            Background = new System.Windows.Media.SolidColorBrush(SettingsTheme.IsDark ? System.Windows.Media.Color.FromArgb(0x90, 0x23, 0x23, 0x23) : System.Windows.Media.Color.FromArgb(0xC0, 0xF3, 0xF3, 0xF3)), Child = footer };
+        Grid.SetRow(footerBar, 1); Grid.SetColumnSpan(footerBar, 2); root.Children.Add(footerBar);
         Content = root;
     }
-    private void AddWidgetOptions(StackPanel panel)
+    // Filters the side list by title and by the words of each page; no match leaves the list empty.
+    private void FilterNavigation()
     {
-        panel.Children.Add(Label("Widget WidBar · opções independentes", 17));
-        widgetStatus = Label("");
-        RefreshWidgetStatus(); panel.Children.Add(widgetStatus);
-        panel.Children.Add(Label("O widget lê as mesmas medições do aplicativo. Não executa sensores ou consultas de IA."));
-        var layout = new ComboBox { HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 220, Margin = new Thickness(0, 4, 0, 6) };
-        layout.Items.Add(new ComboBoxItem { Content = "Horizontal", Tag = "horizontal" });
-        layout.Items.Add(new ComboBoxItem { Content = "Duas linhas de componentes", Tag = "twoRows" });
-        layout.Items.Add(new ComboBoxItem { Content = "Personalizado — duas linhas de componentes", Tag = "customRows" });
-        layout.SelectedIndex = preferences.Displays.WidgetLayout == "customRows" ? 2 : preferences.Displays.WidgetLayout == "twoRows" ? 1 : 0;
-        layout.SelectionChanged += (_, _) => {
-            string chosen = (string)((ComboBoxItem)layout.SelectedItem).Tag;
-            if (chosen == "customRows") preferences.Displays.UseCustomLayout(EnabledWidgetIds());
-            else preferences.Displays.WidgetLayout = chosen;
-            previewPage = 0; Render();
-        };
-        panel.Children.Add(layout);
-        var alignment = new ComboBox { HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 220, Margin = new Thickness(0, 4, 0, 6) };
-        foreach (var (text, tag) in new[] { ("Alinhar à esquerda", "left"), ("Centralizar", "center"), ("Alinhar à direita", "right") })
-            alignment.Items.Add(new ComboBoxItem { Content = text, Tag = tag });
-        alignment.SelectedIndex = preferences.Displays.WidgetAlignment switch { "center" => 1, "right" => 2, _ => 0 };
-        alignment.SelectionChanged += (_, _) => { preferences.Displays.WidgetAlignment = (string)((ComboBoxItem)alignment.SelectedItem).Tag; PreviewWidget(); };
-        panel.Children.Add(alignment);
-        var preset = new Button { Content = "CPU, GPU, SSD e RAM acima; Claude, Codex e Kiro abaixo", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 4, 8, 4) };
-        preset.Click += (_, _) => { preferences.Displays.UseHardwareAgentsPreset(preferences.Indicators.Where(p => p.Enabled && Preferences.IsDevice(p.Id)).Select(p => p.Id).ToArray()); previewPage = 0; Render(); };
-        panel.Children.Add(preset);
-        panel.Children.Add(Label("2+3 é um preset: organize livremente 1+4, 3+2 ou outra distribuição. O limite é de oito indicadores no total por página, não por linha. Cotas empilhadas são linhas internas de cada indicador."));
-        widgetRows = new StackPanel(); panel.Children.Add(widgetRows); RefreshWidgetRows();
-        Number(panel, "Indicadores no total por página", preferences.Displays.WidgetItemsPerPage, 1, 8, v => { preferences.Displays.WidgetItemsPerPage = v; previewPage = 0; PreviewWidget(); });
-        Number(panel, "Largura do widget (px)", preferences.Displays.WidgetWidth, 120, 600, v => { preferences.Displays.WidgetWidth = v; PreviewWidget(); });
-        Number(panel, "Espaço entre linhas de componentes (px)", preferences.Displays.WidgetRowGap, 0, 12, v => { preferences.Displays.WidgetRowGap = v; PreviewWidget(); });
-        panel.Children.Add(Label("A altura e a largura disponíveis dependem do host/taskbar. O espaço só se aplica entre linhas não vazias."));
-        panel.Children.Add(Toggle("Alternar páginas automaticamente", preferences.Displays.WidgetRotate, v => preferences.Displays.WidgetRotate = v));
-        Number(panel, "Intervalo de rotação (segundos)", preferences.Displays.WidgetRotationSeconds, 2, 60, v => preferences.Displays.WidgetRotationSeconds = v);
-        panel.Children.Add(Toggle("Pausar rotação com o ponteiro sobre o widget", preferences.Displays.WidgetPauseOnHover, v => preferences.Displays.WidgetPauseOnHover = v));
-        panel.Children.Add(Label("Prévia com valores demonstrativos · não são medições atuais"));
-        if (widgetPreview.Parent is Panel previous) previous.Children.Remove(widgetPreview);
-        panel.Children.Add(widgetPreview);
-        var next = new Button { Content = "Próxima página da prévia →", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 4, 10, 4) };
-        next.Click += (_, _) => { previewPage++; PreviewWidget(); };
-        panel.Children.Add(next);
-        PreviewWidget();
-    }
-    private void RefreshWidgetStatus()
-    {
-        if (widgetStatus is not null) widgetStatus.Text = widgetConnected() ? "Cliente do widget ativo no canal de dados desta instância." :
-            "Integração aguardando host WidBar. Ativar a opção prepara os dados; o host e o pacote do widget precisam estar instalados e ativos.";
-    }
-    private void PreviewWidget()
-    {
-        var options = preferences.Displays;
-        var demo = preferences.Indicators.Where(p => p.Enabled).ToArray();
-        var page = WidgetPaging.LayoutPage(demo, p => p.Id, previewPage, options.WidgetItemsPerPage, options.WidgetLayout, options.WidgetPlacements);
-        var grid = new Grid();
-        foreach (var row in page.GroupBy(x => x.Row))
+        string query = Fold(search.Text.Trim());
+        foreach (ListBoxItem item in navigation.Items)
         {
-            var line = new Grid { HorizontalAlignment = options.WidgetAlignment switch { "center" => HorizontalAlignment.Center, "right" => HorizontalAlignment.Right, _ => HorizontalAlignment.Left } };
-            foreach (var cell in row)
-            {
-                line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var item = cell.Item;
-                var values = new StackPanel { Orientation = Orientation.Vertical, VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(5, 0, 5, 0), ToolTip = item.Id + " · demonstrativo" };
-                var lines = PresentationDemo.Lines(item, preferences);
-                bool stacked = lines.Count > 1; // name centered beside the stacked session/weekly lines, as in the widget
-                for (int i = 0; i < lines.Count; i++) values.Children.Add(new TextBlock {
-                    Text = (i == 0 && !stacked ? item.Label + Presentation.Separator : "") + lines[i],
-                    TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Foreground, FontSize = 11,
-                    LineHeight = 12, LineStackingStrategy = LineStackingStrategy.BlockLineHeight });
-                FrameworkElement block = values;
-                if (stacked)
-                {
-                    var group = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = values.Margin, ToolTip = values.ToolTip };
-                    values.Margin = new Thickness(4, 0, 0, 0);
-                    group.Children.Add(new TextBlock { Text = item.Label, Foreground = Foreground, FontSize = 11, VerticalAlignment = VerticalAlignment.Center });
-                    group.Children.Add(values); block = group;
-                }
-                Grid.SetColumn(block, cell.Column); line.Children.Add(block);
-            }
-            if (grid.RowDefinitions.Count > 0) grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(options.WidgetRowGap) });
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Grid.SetRow(line, grid.RowDefinitions.Count - 1); grid.Children.Add(line);
-        }
-        if (page.Count == 0) grid.Children.Add(Label("Nenhum indicador habilitado"));
-        widgetPreview.Width = options.WidgetWidth; widgetPreview.HorizontalAlignment = HorizontalAlignment.Left;
-        widgetPreview.BorderBrush = Foreground; widgetPreview.Child = grid;
-        int count = WidgetPaging.PageCount(demo.Length, options.WidgetItemsPerPage);
-        widgetPreview.ToolTip = $"Página {(count == 0 ? 0 : previewPage % count + 1)} de {count} · valores demonstrativos";
-    }
-    private string[] EnabledWidgetIds() => preferences.Indicators.Where(p => p.Enabled).Select(p => p.Id).ToArray();
-    private void RefreshWidgetRows()
-    {
-        widgetRows?.Children.Clear();
-        if (widgetRows is not null && preferences.Displays.WidgetLayout == "customRows") AddWidgetRows(widgetRows);
-    }
-    private void AddWidgetRows(StackPanel panel)
-    {
-        var ids = EnabledWidgetIds();
-        preferences.Displays.EnsurePlacements(ids);
-        for (int row = 0; row < 2; row++)
-        {
-            var items = preferences.Displays.WidgetPlacements.Where(x => x.Row == row && ids.Contains(x.Id)).ToArray();
-            panel.Children.Add(Label($"Linha {row + 1} · {items.Length} indicadores", 14));
-            if (items.Length == 0) panel.Children.Add(Label("Vazia · não ocupa altura no widget"));
-            for (int i = 0; i < items.Length; i++)
-            {
-                var item = items[i];
-                var line = new StackPanel { Orientation = Orientation.Horizontal };
-                line.Children.Add(new TextBlock { Text = preferences.Indicators.First(p => p.Id == item.Id).Label,
-                    Width = 190, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = item.Id });
-                foreach (int direction in new[] { -1, 1 })
-                {
-                    int move = direction;
-                    var button = new Button { Content = move < 0 ? "← Ordem" : "Ordem →", IsEnabled = move < 0 ? i > 0 : i < items.Length - 1,
-                        Margin = new Thickness(3), Padding = new Thickness(8, 2, 8, 2) };
-                    button.Click += (_, _) => { preferences.Displays.MoveWidget(item.Id, move, ids); previewPage = 0; Render(); };
-                    line.Children.Add(button);
-                }
-                var changeRow = new Button { Content = "Mover para linha " + (2 - row), Margin = new Thickness(3), Padding = new Thickness(8, 2, 8, 2) };
-                changeRow.Click += (_, _) => { preferences.Displays.ChangeWidgetRow(item.Id, ids); previewPage = 0; Render(); };
-                line.Children.Add(changeRow); panel.Children.Add(line);
-            }
+            var info = catalog.First(p => p.Key == (string)item.Tag);
+            item.Visibility = query.Length == 0 || Fold(info.Title + " " + info.Keywords).Contains(query) ? Visibility.Visible : Visibility.Collapsed;
         }
     }
-    private void Number(StackPanel panel, string title, int value, int minimum, int maximum, Action<int> changed)
+    private static string Fold(string text) => new string(text.Normalize(System.Text.NormalizationForm.FormD).Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray()).ToLowerInvariant();
+
+    // Pages are built once, on first visit, and kept; switching only swaps what the host shows.
+    private void Show(string key)
     {
-        var caption = Label($"{title}: {value}");
-        panel.Children.Add(caption);
-        var slider = new Slider { Minimum = minimum, Maximum = maximum, Value = value, TickFrequency = 1, IsSnapToTickEnabled = true,
-            HorizontalAlignment = HorizontalAlignment.Left, Width = 280, Margin = new Thickness(0, 0, 0, 6) };
-        System.Windows.Automation.AutomationProperties.SetName(slider, title);
-        slider.ValueChanged += (_, _) => { int current = (int)Math.Round(slider.Value); caption.Text = $"{title}: {current}"; changed(current); };
-        panel.Children.Add(slider);
+        var info = catalog.FirstOrDefault(p => p.Key == key); if (info is null) return;
+        if (!pages.TryGetValue(key, out var page))
+            pages[key] = page = info.Create(new SettingsContext(preferences, apply, widgetConnected, officialName, slotLastRead, publishFrames, this, Show));
+        navigating = true;
+        foreach (ListBoxItem item in navigation.Items) if ((string)item.Tag == key) navigation.SelectedItem = item;
+        navigating = false;
+        pageHost.Child = page.Content;
+        page.OnShown();
     }
-    private string? ValidateFolders() => CLIWorkingDirectories.Validate(preferences.ClaudeWorkingDirectory,
-        preferences.Indicators.Any(p => p.Id == "claude" && p.Enabled), "Claude") ?? CLIWorkingDirectories.Validate(preferences.CodexWorkingDirectory, false, "Codex");
-    private void AddFolder(StackPanel panel, string label, string? value, Action<string?> set)
-    {
-        panel.Children.Add(Label(label));
-        var row = new DockPanel { Margin = new Thickness(0, 2, 0, 6) };
-        var choose = new Button { Content = "Escolher…", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(10, 4, 10, 4) };
-        DockPanel.SetDock(choose, Dock.Right); row.Children.Add(choose);
-        var folder = new TextBox { Text = value ?? "", MinWidth = 250, MaxLength = 4096 };
-        folder.TextChanged += (_, _) => set(string.IsNullOrWhiteSpace(folder.Text) ? null : folder.Text.Trim());
-        choose.Click += (_, _) =>
-        {
-            var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Escolha uma pasta já confiável no cliente", Multiselect = false };
-            if (dialog.ShowDialog(this) == true) { folder.Text = dialog.FolderName; }
-        };
-        row.Children.Add(folder); panel.Children.Add(row);
-    }
-    private void Replace(string id, Func<IndicatorPreference, IndicatorPreference> change)
-    {
-        int index = preferences.Indicators.FindIndex(p => p.Id == id);
-        if (index >= 0) preferences.Indicators[index] = change(preferences.Indicators[index]);
-        RefreshWidgetRows();
-        PreviewWidget();
-    }
-    private CheckBox Toggle(string title, bool value, Action<bool> changed)
-    {
-        var control = new CheckBox { Content = title, IsChecked = value, Margin = new Thickness(0, 5, 0, 5), Foreground = Foreground };
-        control.Checked += (_, _) => changed(true); control.Unchecked += (_, _) => changed(false); return control;
-    }
-    private TextBlock Label(string text, double size = 12) => new() { Text = text, TextWrapping = TextWrapping.Wrap, Foreground = Foreground, FontSize = size, Margin = new Thickness(0, 6, 0, 6) };
+    private string? ValidateAll() => SettingsValidation.Folders(preferences) ?? pages.Values.Select(p => p.Validate()).FirstOrDefault(m => m is not null);
 }

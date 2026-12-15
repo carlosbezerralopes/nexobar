@@ -244,6 +244,7 @@ struct SettingsView: View {
         if panel.runModal() == .OK, let url = panel.url { model.setCLIDirectory(url, for: id) }
     }
     private func indicatorRow(_ item: IndicatorConfiguration, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
         HStack(spacing: 10) {
             Toggle("", isOn: Binding(get: { current(item).enabled }, set: { enabled in var edit = current(item); edit.enabled = enabled; model.update(edit) })).labelsHidden().toggleStyle(.switch).controlSize(.small).accessibilityLabel("Mostrar \(item.id.name)")
             IndicatorGlyph(id: item.id, style: model.appearance.iconStyle).frame(width: 28).foregroundStyle(item.id.isAI ? .purple : .teal)
@@ -272,7 +273,27 @@ struct SettingsView: View {
             Button { model.move(item.id, offset: -1) } label: { Image(systemName: "arrow.up") }.disabled(index == 0).accessibilityLabel("Mover \(item.id.name) antes")
             Button { model.move(item.id, offset: 1) } label: { Image(systemName: "arrow.down") }.disabled(index == topLevelItems.count - 1).accessibilityLabel("Mover \(item.id.name) depois")
         }
+        // The data only appears after the person sets that agent up in the terminal; NexoBar never logs in.
+        if current(item).enabled, let note = item.id.setupNote {
+            Text(note).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.leading, 30)
+        }
+        }
     }
     private func current(_ item: IndicatorConfiguration) -> IndicatorConfiguration { model.items.first(where: { $0.id == item.id }) ?? item }
     private var topLevelItems: [IndicatorConfiguration] { model.items.filter { !$0.id.isNested } }
+}
+
+extension IndicatorID {
+    /// What each AI indicator needs before it shows data, matching what the collectors really run (AISessionPolicy, ClaudePTY).
+    var setupNote: String? {
+        switch self {
+        case .claude: return "Só mostra dados depois de você fazer login no Claude Code pelo terminal uma vez (rode `claude`, escolha o tema e use /login); o login do Claude Desktop não conta. Depois, escolha acima uma pasta já confiável nele. O NexoBar apenas lê o /usage; não faz login nem aceita confiança. Se aparecer a escolha de tema, rode `claude` uma vez no terminal e conclua a configuração inicial."
+        case .codex: return "Só mostra dados depois de você instalar a CLI codex e entrar na conta pelo terminal. A pasta é opcional. O NexoBar apenas lê os limites de uso; não faz login."
+        case .kiro: return "Só mostra dados depois de você instalar a kiro-cli e entrar na conta pelo terminal. O NexoBar apenas lê o uso; não faz login."
+        case .copilot: return "Só mostra dados depois de você instalar o GitHub CLI (gh) e entrar com `gh auth login` numa conta com Copilot. O NexoBar usa a sessão do gh; não lê nem exporta o token."
+        case .antigravity: return "Só mostra dados depois de você instalar a CLI do Antigravity (agy) e entrar na conta pelo terminal. O NexoBar executa apenas `agy --print /usage`; não faz login."
+        case .cursor, .grok, .opencode, .glm: return "Ainda não há leitura para este agente neste modo (sem interface de sessão segura validada): o indicador aparece como indisponível, mesmo com login feito."
+        default: return nil
+        }
+    }
 }

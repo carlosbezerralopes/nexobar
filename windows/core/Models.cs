@@ -18,7 +18,7 @@ public sealed record Reading(string Id, string Name, DateTimeOffset CapturedAt, 
     double? Temperature = null, ulong? UsedBytes = null, ulong? TotalBytes = null,
     IReadOnlyList<QuotaWindow>? Windows = null, string Source = "", string? Unavailable = null,
     string Activity = "Atividade não informada pela fonte", GpuVendor Vendor = GpuVendor.Unknown, string? Plan = null,
-    double? ReadRate = null, double? WriteRate = null, string? HardwareName = null);
+    double? ReadRate = null, double? WriteRate = null, string? HardwareName = null, ulong? SharedUsedBytes = null, string? DuplicateOf = null);
 public sealed record IndicatorPreference(string Id, string Label, bool Enabled = true, bool ShowTemperature = true, bool ShowFreeSpace = true, bool ShowRates = false);
 public sealed class Preferences
 {
@@ -28,15 +28,92 @@ public sealed class Preferences
     public string? CodexWorkingDirectory { get; set; }
     public DisplayOptions Displays { get; set; } = new();
     public bool MemoryNominal { get; set; } = true;
-    public bool StackedQuotas { get; set; }
-    public bool DetailedCountdown { get; set; }
+    public bool StackedQuotas { get; set; } = true;
+    public bool DetailedCountdown { get; set; } = true;
     public bool ShowQuotaReset { get; set; } = true;
-    public bool ResetAlerts { get; set; }
+    public bool ResetAlerts { get; set; } = true;
+    // Theme of the options window only: "dark" (factory) or "system". Strip, tray and detail follow the system as before.
+    public string SettingsTheme { get; set; } = "dark";
+    public static string NormalizeSettingsTheme(string? theme) => theme == "system" ? "system" : "dark";
+    // GPU memory shown on the strip, tray and widget: "dedicated" (factory), "shared" or "both". Absent or unknown = dedicated.
+    // Shared use is read from the D3D counters; its limit and a combined total are not exposed by the sensor backend, so "total" is not offered.
+    public string GpuMemory { get; set; } = "dedicated";
+    public static string NormalizeGpuMemory(string? mode) => mode is "shared" or "both" ? mode : "dedicated";
     public List<IndicatorPreference> Indicators { get; set; } = Defaults();
+    // Extra Claude accounts (CLAUDE_CONFIG_DIR + label). The main account (~/.claude) is the "claude" indicator and is never listed. Factory default: none.
+    public List<ClaudeAccount> ClaudeAccounts { get; set; } = [];
+    // Folders the person told NexoBar to stop offering after automatic detection.
+    public List<string> IgnoredClaudeDirs { get; set; } = [];
+    // Adds logged-in accounts found in the usual places. Runs at app start and when the options open, never per query cycle.
+    public bool DetectClaudeAccounts(string? home = null, IEnumerable<string>? environmentDirs = null)
+    {
+        home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        environmentDirs ??= new[] { EnvironmentVariableTarget.Process, EnvironmentVariableTarget.User, EnvironmentVariableTarget.Machine }
+            .Select(t => Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR", t)).OfType<string>();
+        IgnoredClaudeDirs = (IgnoredClaudeDirs ?? []).Select(ClaudeSources.Normalize).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Take(ClaudeSources.MaximumIgnored).ToList();
+        bool changed = false;
+        foreach (var (dir, _) in ClaudeSources.Discover(home, environmentDirs, ClaudeAccounts, IgnoredClaudeDirs))
+        {
+            if (ClaudeAccounts.Count >= ClaudeSources.MaximumAccounts) break;
+            ClaudeAccounts.Add(new("Claude " + (ClaudeAccounts.Count + 2), dir, null, true)); changed = true;
+        }
+        changed |= SyncClaudeAccounts(home);
+        return MarkDesktopAccount(ClaudeSources.DesktopIdentity(), home) | changed;
+    }
+    // Ids whose default label was already swapped for "Claude Desktop"; a name the person chose later is never touched again.
+    public List<string> DesktopMarkedIds { get; set; } = [];
+    public const string DesktopLabel = "Claude Desktop";
+    // "claude" (main) or the id of the CLI account that reads the same account as the Desktop; null when none or no Desktop.
+    public string? DesktopSourceId(ClaudeIdentity? desktop, string? home = null)
+    {
+        if (desktop is null) return null;
+        home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (ClaudeSources.Identity(null, home)?.Key == desktop.Key) return ClaudeSources.MainId;
+        return ClaudeAccounts.FirstOrDefault(a => ClaudeSources.Identity(a.ConfigDir, home)?.Key == desktop.Key)?.Id;
+    }
+    // Suggests the "Claude Desktop" label once, only over the default names ("Claude", "Claude N").
+    public bool MarkDesktopAccount(ClaudeIdentity? desktop, string? home = null)
+    {
+        DesktopMarkedIds ??= [];
+        if (DesktopSourceId(desktop, home) is not { } id || DesktopMarkedIds.Contains(id)) return false;
+        DesktopMarkedIds.Add(id); if (DesktopMarkedIds.Count > 64) DesktopMarkedIds.RemoveAt(0);
+        int at = Indicators.FindIndex(p => p.Id == id);
+        if (at >= 0 && System.Text.RegularExpressions.Regex.IsMatch(Indicators[at].Label, @"^Claude( \d+)?$"))
+        {
+            Indicators[at] = Indicators[at] with { Label = DesktopLabel };
+            int account = ClaudeAccounts.FindIndex(a => a.Id == id);
+            if (account >= 0) ClaudeAccounts[account] = ClaudeAccounts[account] with { Label = DesktopLabel };
+        }
+        return true;
+    }
+    public bool IgnoreClaudeAccount(string configDir)
+    {
+        if (ClaudeSources.Normalize(configDir) is not { } dir) return false;
+        if (!IgnoredClaudeDirs.Contains(dir, StringComparer.OrdinalIgnoreCase) && IgnoredClaudeDirs.Count < ClaudeSources.MaximumIgnored) IgnoredClaudeDirs.Add(dir);
+        ClaudeAccounts.RemoveAll(a => string.Equals(ClaudeSources.Normalize(a.ConfigDir), dir, StringComparison.OrdinalIgnoreCase));
+        return SyncClaudeAccounts();
+    }
+    public static bool IsProvider(string id) => Providers.Contains(id) || ClaudeSources.IsClaudeId(id);
+    // Keeps one indicator per extra account (after the last Claude one) and drops indicators of removed accounts.
+    public bool SyncClaudeAccounts(string? home = null)
+    {
+        home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var clean = ClaudeSources.Sanitize(ClaudeAccounts, ClaudeSources.MainConfigDir(home));
+        bool changed = !clean.SequenceEqual(ClaudeAccounts ?? []);
+        ClaudeAccounts = clean;
+        var ids = clean.Select(a => a.Id).ToHashSet();
+        changed |= Indicators.RemoveAll(p => p.Id.StartsWith("claude:", StringComparison.Ordinal) && !ids.Contains(p.Id)) > 0;
+        foreach (var account in clean.Where(a => !Indicators.Any(p => p.Id == a.Id)))
+        {
+            Indicators.Insert(Indicators.FindLastIndex(p => ClaudeSources.IsClaudeId(p.Id)) + 1, new(account.Id, account.Label));
+            changed = true;
+        }
+        return SyncWidgetSlots() | changed;
+    }
     public static readonly string[] Providers = ["claude", "codex", "kiro", "copilot", "antigravity", "cursor", "grok", "opencode", "glm"];
     public static List<IndicatorPreference> Defaults() => [new("cpu", "CPU"), new("memory", "RAM"),
-        new("claude", "Claude"), new("codex", "Codex"), new("kiro", "Kiro"), new("copilot", "Copilot"),
-        new("antigravity", "Antigravity", false), new("cursor", "Cursor", false), new("grok", "Grok", false),
+        new("claude", "Claude"), new("codex", "Codex"), new("kiro", "Kiro"), new("copilot", "Copilot", false),
+        new("antigravity", "Antigravity"), new("cursor", "Cursor", false), new("grok", "Grok", false),
         new("opencode", "OpenCode Go", false), new("glm", "GLM", false)];
     // Missing GPUs stay in preferences, so rediscovery never loses label/order/visibility.
     // GPUs and disks are discovered devices: shown only while present in the latest reading.
@@ -57,9 +134,29 @@ public sealed class Preferences
                 Indicators.Insert(index, new(reading.Id, label, enabled));
                 changed = true;
             }
-        return changed;
+        return SyncWidgetSlots() | changed;
     }
     static bool IsIntegrated(string id) => id.Contains("integrated", StringComparison.OrdinalIgnoreCase);
+    // Ids of the enabled indicators in preference order (what the slots can show) and of all indicators.
+    public List<string> EnabledIds() => Indicators.Where(p => p.Enabled).Select(p => p.Id).ToList();
+    // Fresh profile: three factory slots from the enabled indicators; every current indicator is already known.
+    public void EnsureWidgetSlots()
+    {
+        Displays ??= new();
+        if (Displays.WidgetSlots is not null) return;
+        Displays.WidgetSlots = WidgetSlotOps.Factory(EnabledIds());
+        Displays.WidgetKnownIds = WidgetSlotOps.NormalizeKnownIds(Indicators.Select(p => p.Id));
+        Displays.WidgetRotate = false;
+        Displays.Normalize();
+    }
+    // Keeps the slots in step with the indicators: new ones join slots that accept them, removed Claude accounts leave. No-op before migration.
+    public bool SyncWidgetSlots()
+    {
+        if (Displays?.WidgetSlots is null) return false;
+        var all = Indicators.Select(p => p.Id).ToList();
+        bool changed = WidgetSlotOps.Forget(Displays, all);
+        return WidgetSlotOps.AutoAddNew(Displays, EnabledIds(), all) | changed;
+    }
     public static string DefaultLabel(string id) => Defaults().FirstOrDefault(p => p.Id == id)?.Label ?? id;
     public void Move(string id, int direction)
     {
@@ -70,18 +167,28 @@ public sealed class Preferences
     {
         try
         {
-            if (!File.Exists(path) || new FileInfo(path).Length > 128 * 1024) return new();
+            if (!File.Exists(path) || new FileInfo(path).Length > 128 * 1024) return Fresh();
             var result = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(path));
-            if (result is null || result.SchemaVersion != 1 || result.Indicators is null) return new();
+            if (result is null || result.SchemaVersion != 1 || result.Indicators is null) return Fresh();
             result.Indicators = result.Indicators.Where(x => x is not null && !string.IsNullOrWhiteSpace(x.Id))
                 .DistinctBy(x => x.Id).Select(x => x with { Label = SafeLabel(x.Label, x.Id) }).Take(128).ToList();
             foreach (var item in Defaults()) if (!result.Indicators.Any(p => p.Id == item.Id)) result.Indicators.Add(item);
+            result.GpuMemory = NormalizeGpuMemory(result.GpuMemory);
+            result.ClaudeAccounts ??= []; result.IgnoredClaudeDirs ??= []; result.DesktopMarkedIds ??= [];
+            // Displays is cleaned before the sync so the slot sync never meets corrupt data (and never re-normalizes on the sensor tick).
             result.Displays ??= new();
+            result.Displays.Normalize();
+            result.SyncClaudeAccounts();
+            result.SettingsTheme = NormalizeSettingsTheme(result.SettingsTheme);
+            // Once, after the accounts are synced: three slots from the old global layout. SchemaVersion stays 1 so an older version still loads the file.
+            if (result.Displays.WidgetSlots is null) WidgetSlotOps.Migrate(result.Displays, result.EnabledIds(), result.Indicators.Select(p => p.Id).ToList());
+            else result.SyncWidgetSlots();
             result.Displays.Normalize();
             return result;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return new(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return Fresh(); }
     }
+    static Preferences Fresh() { var fresh = new Preferences(); fresh.EnsureWidgetSlots(); return fresh; }
     public void Save(string path)
     {
         Displays ??= new();
@@ -150,8 +257,30 @@ public static class Presentation
         value += pref.ShowTemperature && r.Id != "memory" && r.Temperature is { } temperature ? $"{Separator}{temperature:0}°C" : "";
         if (disk && pref.ShowFreeSpace && r.UsedBytes is { } diskUsed && r.TotalBytes is { } diskTotal && diskTotal >= diskUsed)
             value += $"{Separator}{Size(diskTotal - diskUsed)} livre";
+        // GPUs: dedicated memory used/total in GB, the same shape as the nominal Memória ("1,7/24 GB"); only when the sensor reports both.
+        if (r.Id.StartsWith("gpu:", StringComparison.Ordinal) && GpuMemoryText(r, p.GpuMemory) is { } vram) value += Separator + vram;
         return value;
     }
+    public static string? GpuMemoryText(Reading r, string? mode)
+    {
+        string? dedicated = r.UsedBytes is { } used && r.TotalBytes is { } total && total > 0 && total >= used ? $"{used / 1073741824d:0.#}/{total / 1073741824d:0} GB" : null;
+        string? shared = r.SharedUsedBytes is { } s ? $"{s / 1073741824d:0.#} GB comp." : null;
+        return Preferences.NormalizeGpuMemory(mode) switch
+        {
+            "shared" => shared ?? dedicated,
+            "both" => dedicated is not null && shared is not null ? dedicated + Separator + shared : dedicated ?? shared,
+            _ => dedicated
+        };
+    }
+    // GPU detail: dedicated and shared memory apart, as Task Manager shows them. The strip and the widget keep only the dedicated figure.
+    public static IReadOnlyList<string> GpuMemoryLines(Reading r)
+    {
+        List<string> lines = [];
+        if (r.UsedBytes is not null || r.TotalBytes is not null) lines.Add("Dedicada: " + Bytes1(r.UsedBytes) + " / " + Bytes1(r.TotalBytes) + " GB");
+        if (r.SharedUsedBytes is { } shared) lines.Add("Compartilhada: " + Bytes1(shared) + " GB em uso");
+        return lines;
+    }
+    private static string Bytes1(ulong? value) => value is { } v ? (v / 1073741824d).ToString("0.0", CultureInfo.CurrentCulture) : "—";
     public static IReadOnlyList<string> MetricLines(Reading r, IndicatorPreference pref, Preferences p) => [Metric(r, pref, p)];
     // One shared unit keeps the pair short: "L 1,2 E 0,4 MB/s".
     public static string Rates(double read, double write)

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using NexoBar.Core;
 
 int count = 0;
@@ -21,7 +22,7 @@ Check(dual.Windows is { Count: 2 } && dual.Windows[0].Id == "session", "Claude s
 Check(Presentation.QuotaLines(dual, prefs, now).Count == 2, "two real windows stacked");
 prefs.StackedQuotas = false;
 Check(Presentation.QuotaLines(dual, prefs, now).Count == 1 && Presentation.QuotaLines(dual, prefs, now)[0].Contains('|'), "two windows horizontal default");
-Check(!new Preferences().StackedQuotas && !new Preferences().DetailedCountdown && new Preferences().MemoryNominal && !new Preferences().ResetAlerts, "presentation defaults");
+Check(new Preferences().StackedQuotas && new Preferences().DetailedCountdown && new Preferences().MemoryNominal && new Preferences().ResetAlerts, "presentation defaults");
 Reject(() => QuotaParsers.Claude(Claude("2026-10-23T11:30:00Z", weekly), now), "Claude age exactly 30m refused");
 Reject(() => QuotaParsers.Claude(Claude("2026-10-23T11:29:00Z", weekly), now), "Claude stale refused");
 Reject(() => QuotaParsers.Claude(Claude("2026-10-23T12:00:01Z", weekly), now), "Claude future refused");
@@ -62,6 +63,28 @@ var kiro = QuotaParsers.Kiro("Credits\n████░░ 22% (11 of 50 covered)
 Check(kiro.Percent == 22 && kiro.Windows is { Count: 2 } && kiro.Windows[0].Limit == 50, "Kiro own usage and bonus preserved");
 Check(QuotaParsers.Kiro("░░ 0% resets on 1/2", now).Windows![0].ResetsAt?.Year == 2027, "Kiro next-year reset MM/DD");
 Reject(() => QuotaParsers.Kiro("login required ███ 20%", now), "Kiro auth failure rejected");
+Reject(() => ClaudeNativeUsage.RejectBlocked("Welcome to Claude Code\nLet's get started.\nChoose the text style that looks best with your terminal"), "Claude first-run theme screen refused without answering");
+try { ClaudeNativeUsage.RejectBlocked("Choose the text style"); } catch (FormatException e) { Check(e.Message.Contains("configuração inicial"), "first-run message tells the person to finish setup in the terminal"); }
+var agy = QuotaParsers.Antigravity("Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-19T17:13:10Z\n", now);
+Check(agy.Id == "antigravity" && agy.Windows is [{ Label: "Semana", UsedPercent: 100 }] && agy.Windows[0].ResetsAt == new DateTimeOffset(2026, 12, 19, 17, 13, 10, TimeSpan.Zero) && agy.Percent == 100, "Antigravity agy output: remaining becomes used, weekly window with reset");
+var agyTwo = QuotaParsers.Antigravity("Quota:\n\u001b[0mGemini Models\tFive Hour Limit Remaining\t75.5%\t2026-12-14T20:00:00Z\nGemini Models\tWeekly Limit Remaining\t40%\t2026-12-19T17:00:00Z\n", now);
+Check(agyTwo.Windows!.Count == 2 && agyTwo.Windows[0].Label == "5h" && Math.Abs(agyTwo.Windows[0].UsedPercent!.Value - 24.5) < 1e-9 && agyTwo.Windows[1].UsedPercent == 60, "Antigravity two windows, optional Quota header and ANSI ignored");
+Reject(() => QuotaParsers.Antigravity("nothing useful", now), "Antigravity unrecognised output rejected");
+Reject(() => QuotaParsers.Antigravity("Please log in", now), "Antigravity login prompt rejected");
+Check(ProviderSetup.HasWindowsReader("antigravity") && !ProviderSetup.HasWindowsReader("cursor") && ProviderSetup.Requirement("claude")!.Contains("pasta") && ProviderSetup.Requirement("antigravity")!.Contains("agy") &&
+    ProviderSetup.Requirement("copilot")!.Contains("gh auth login") && ProviderSetup.Requirement("cpu") is null && Preferences.Providers.All(id => ProviderSetup.Requirement(id) is not null), "every AI indicator explains what to set up in the terminal");
+Check(ProviderSetup.UnavailableText("claude") == "indisponível · login na CLI" && ProviderSetup.UnavailableText("cursor") == "sem leitura no Windows" && ProviderSetup.UnavailableText("cpu") == "indisponível", "widget unavailable text points at the CLI login");
+// Factory defaults (the owner's layout, by indicator type, never by device id).
+var factory = new Preferences(); var factoryDisplays = factory.Displays;
+Check(factoryDisplays.WidgetLayout == "customRows" && factoryDisplays.WidgetWidth == 600 && factoryDisplays.WidgetItemsPerPage == 8 && factoryDisplays.WidgetRowGap == 4 && factoryDisplays.WidgetAlignment == "left" &&
+    !factoryDisplays.WidgetRotate && factoryDisplays.WidgetRotationSeconds == 5 && factoryDisplays.WidgetPauseOnHover && factory.StackedQuotas && factory.DetailedCountdown && factory.ShowQuotaReset && factory.ResetAlerts && factory.MemoryNominal, "factory widget defaults");
+Check(factory.Indicators.Where(p => p.Enabled).Select(p => p.Id).SequenceEqual(["cpu", "memory", "claude", "codex", "kiro", "antigravity"]) && factory.Indicators.First(p => p.Id == "memory").Label == "RAM", "factory enabled indicators");
+var factoryIds = new List<string> { "cpu", "memory", "claude", "antigravity", "kiro", "codex" };
+factoryDisplays.EnsurePlacements(["gpu:/gpu-nvidia/0", "disk:0"]);
+var factoryCells = WidgetPaging.LayoutPage(["cpu", "gpu:/gpu-nvidia/0", "memory", "disk:0", "claude", "antigravity", "kiro", "codex"], x => x, 0, factoryDisplays.WidgetItemsPerPage, factoryDisplays.WidgetLayout, factoryDisplays.WidgetPlacements);
+Check(string.Join(",", factoryCells.Where(c => c.Row == 0).OrderBy(c => c.Column).Select(c => c.Item)) == "cpu,gpu:/gpu-nvidia/0,memory,disk:0" &&
+    string.Join(",", factoryCells.Where(c => c.Row == 1).OrderBy(c => c.Column).Select(c => c.Item)) == "claude,antigravity,kiro,codex", "factory layout: CPU GPU RAM SSD above Claude Antigravity Kiro Codex");
+Check(!DisplayOptions.DefaultPlacements().Any(x => Preferences.IsDevice(x.Id)), "factory placements carry no machine-specific device id");
 var sensorNow = DateTimeOffset.UtcNow;
 var sensorJson = SensorProtocol.Serialize(new(1, sensorNow, 71.5, [new(0, "ADATA SM2P41D3", 44), new(1, "\u0007HD", 900)]));
 var sensorSnapshot = SensorProtocol.Parse(sensorJson, sensorNow);
@@ -80,14 +103,34 @@ Check(!Presentation.Metric(ssd, new("disk:0", "SSD", ShowFreeSpace: false), new(
 Check(Presentation.Metric(new("memory", "RAM", now, 70, UsedBytes: (ulong)(22.4 * 1073741824), TotalBytes: (ulong)(31.7 * 1073741824)), new("memory", "RAM"), prefs) == (22.4).ToString("0.#") + "/32 GB", "memory total rounded to whole GB to fit the top row");
 Check(Presentation.Size(512UL * 1048576) == "512 MB" && Presentation.Size(64UL * 1073741824) == "64 GB" && Presentation.Size(1536UL * 1073741824) == (1.5).ToString("0.#") + " TB", "free space uses whole unit names");
 Check(DiskReadings.Build([new(0, 100, 10)], new Dictionary<int, bool?>(), null, sensorNow)[0].Percent is null, "disk activity absent before second sample, never zero");
+// Real layout of the reported machine: C: (200 GiB, 97.3 GB free) and D: (1.62 TiB, almost empty) on one physical disk; free space sums both.
+var cd = DiskReadings.Build([new(0, 214748364800, 97331703808), new(0, 1784390086656, 1784147296256)], new Dictionary<int, bool?> { [0] = true }, null, sensorNow);
+Check(cd.Count == 1 && cd[0].TotalBytes == 1999138451456 && cd[0].UsedBytes == 214748364800 - 97331703808 + 1784390086656 - 1784147296256 &&
+    Presentation.Metric(cd[0], new("disk:0", "SSD"), new()).EndsWith(" TB livre") && !Presentation.Metric(cd[0], new("disk:0", "SSD"), new()).Contains(" GB livre"), "C: and D: on one physical disk are summed into one free-space figure");
+var gpuVram = new Reading("gpu:fixture", "GPU", sensorNow, 42, 65, UsedBytes: 1772093440UL, TotalBytes: 25655508992UL);
+var gpuLines = Presentation.GpuMemoryLines(gpuVram with { SharedUsedBytes = 132UL << 20 }); var decimalSep = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
+Check(gpuLines.Count == 2 && gpuLines[0] == "Dedicada: 1" + decimalSep + "7 / 23" + decimalSep + "9 GB" && gpuLines[1] == "Compartilhada: 0" + decimalSep + "1 GB em uso" && Presentation.GpuMemoryLines(gpuVram).Count == 1 &&
+    Presentation.Metric(gpuVram with { SharedUsedBytes = 132UL << 20 }, new("gpu:fixture", "GPU"), new()) == Presentation.Metric(gpuVram, new("gpu:fixture", "GPU"), new()), "GPU detail separates dedicated and shared memory; the strip text keeps only the dedicated figure");
+var gpuShared = gpuVram with { SharedUsedBytes = 132UL << 20 };
+Check(Presentation.Metric(gpuShared, new("gpu:fixture", "GPU"), new() { GpuMemory = "shared" }).EndsWith("0" + decimalSep + "1 GB comp.") && !Presentation.Metric(gpuShared, new("gpu:fixture", "GPU"), new() { GpuMemory = "shared" }).Contains("/24") &&
+    Presentation.Metric(gpuShared, new("gpu:fixture", "GPU"), new() { GpuMemory = "both" }).EndsWith("1" + decimalSep + "7/24 GB\u2009·\u20090" + decimalSep + "1 GB comp.") &&
+    Presentation.Metric(gpuVram, new("gpu:fixture", "GPU"), new() { GpuMemory = "shared" }).EndsWith("/24 GB") &&
+    Presentation.Metric(gpuShared, new("gpu:fixture", "GPU"), new() { GpuMemory = "bogus" }).EndsWith("/24 GB") && new Preferences().GpuMemory == "dedicated", "GPU memory option: dedicated by default; shared; both; falls back when shared is unreported or the value is unknown");
+var vramSep = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
+Check(Presentation.Metric(gpuVram, new("gpu:fixture", "GPU"), new()) == "42%\u2009·\u200965°C\u2009·\u20091" + vramSep + "7/24 GB", "GPU shows VRAM used/total in GB like Memória");
+Check(Presentation.Metric(gpuVram with { UsedBytes = null }, new("gpu:fixture", "GPU"), new()) == "42%\u2009·\u200965°C" &&
+    Presentation.Metric(gpuVram with { TotalBytes = 0 }, new("gpu:fixture", "GPU"), new()) == "42%\u2009·\u200965°C" &&
+    Presentation.Metric(gpuVram, new("gpu:fixture", "GPU", ShowTemperature: false), new()).EndsWith("1" + vramSep + "7/24 GB"), "GPU VRAM absent when not reported; independent of temperature flag");
 var discovered = new Preferences();
 discovered.Discover([new("gpu:/gpu-intel-integrated/1", "Intel(R) Graphics", sensorNow), new("gpu:/gpu-nvidia/0", "NVIDIA GeForce RTX 3050", sensorNow), new("disk:0", "SSD", sensorNow)]);
 Check(discovered.Indicators.Take(5).Select(p => p.Label).SequenceEqual(["CPU", "GPU integrada", "GPU", "SSD", "RAM"]) && !discovered.Indicators.First(p => p.Label == "GPU integrada").Enabled && discovered.Indicators.First(p => p.Label == "GPU").Enabled, "short default names in CPU · GPU · SSD · RAM order; integrated GPU off beside a discrete one");
 var placementsDefault = new DisplayOptions(); placementsDefault.UseHardwareAgentsPreset(["gpu:/gpu-nvidia/0", "disk:0"]);
 Check(placementsDefault.WidgetPlacements.Where(p => p.Row == 0).OrderBy(p => p.Order).Select(p => p.Id).SequenceEqual(["cpu", "gpu:/gpu-nvidia/0", "disk:0", "memory"]) &&
-    placementsDefault.WidgetPlacements.Where(p => p.Row == 1).OrderBy(p => p.Order).Select(p => p.Id).SequenceEqual(["claude", "codex", "kiro"]), "preset rows CPU · GPU · SSD · RAM and Claude · Codex · Kiro");
+    placementsDefault.WidgetPlacements.Where(p => p.Row == 1).OrderBy(p => p.Order).Select(p => p.Id).Take(3).SequenceEqual(["claude", "codex", "kiro"]), "preset rows CPU · GPU · SSD · RAM and Claude · Codex · Kiro");
 placementsDefault.EnsurePlacements(["disk:1"]);
-Check(placementsDefault.WidgetPlacements.Where(p => p.Row == 0).OrderBy(p => p.Order).Select(p => p.Id).SequenceEqual(["cpu", "gpu:/gpu-nvidia/0", "disk:0", "disk:1", "memory"]), "new device joins before RAM");
+Check(placementsDefault.WidgetPlacements.Where(p => p.Row == 0).OrderBy(p => p.Order).Select(p => p.Id).SequenceEqual(["cpu", "gpu:/gpu-nvidia/0", "disk:0", "memory", "disk:1"]), "new disk joins the end of the hardware row");
+placementsDefault.EnsurePlacements(["gpu:/gpu-nvidia/1"]);
+Check(placementsDefault.WidgetPlacements.Where(p => p.Row == 0).OrderBy(p => p.Order).Select(p => p.Id).SequenceEqual(["cpu", "gpu:/gpu-nvidia/0", "disk:0", "gpu:/gpu-nvidia/1", "memory", "disk:1"]), "new GPU joins before RAM");
 Check(new DisplayOptions().WidgetAlignment == "left" && WidgetPaging.NormalizeAlignment("right") == "right" && WidgetPaging.NormalizeAlignment("diagonal") == "left", "widget alignment defaults to left");
 var twoDisks = DiskReadings.Build([new(0, 100, 10), new(2, 100, 90)], new Dictionary<int, bool?> { [2] = false }, null, sensorNow);
 Check(twoDisks.Select(d => d.Name).SequenceEqual(["Disco 0", "HD 2"]) && twoDisks.All(d => d.Temperature is null), "disks without service have usage and no invented temperature");
@@ -207,6 +250,9 @@ Check(watcher.Observe(oldReading with { Windows = [new("session", "Sessão", 1, 
 Check(watcher.Observe(oldReading with { Unavailable = "CLI error" }).Count == 0, "failed quota no alert");
 string directory = args.Length > 0 ? args[0] : throw new ArgumentException("Pass isolated test directory");
 Directory.CreateDirectory(directory);
+var gpuModePath = Path.Combine(directory, "gpu-mode.json"); File.WriteAllText(gpuModePath, """{"SchemaVersion":1,"GpuMemory":"nonsense","Indicators":[]}""");
+var gpuModeSaved = new Preferences { GpuMemory = "both" }; gpuModeSaved.Save(Path.Combine(directory, "gpu-mode2.json"));
+Check(Preferences.Load(gpuModePath).GpuMemory == "dedicated" && Preferences.Load(Path.Combine(directory, "gpu-mode2.json")).GpuMemory == "both", "GPU memory option persists; unknown or absent value migrates to dedicated");
 string path = Path.Combine(directory, "preferences.json");
 gpuPrefs.Save(path);
 var loaded = Preferences.Load(path);
@@ -219,6 +265,8 @@ Check(Preferences.SafeLabel("\nRTX\t4080", "gpu") == "RTX4080", "labels strip co
 // Native /usage fixtures: no client installation, session, credential, or Windows API needed.
 string nativeWeekly = "Current week (all models)\r\n0% used\r\nResets Oct 24 at 9am (America/Fortaleza)";
 var ultraNow = new DateTimeOffset(2026, 11, 2, 12, 0, 0, TimeSpan.FromHours(-3));
+var day5 = ClaudeNativeUsage.Parse("Current week (all models)\n85% used\nResets Dec 17, 2am (America/Sao_Paulo) · day 5 of 7\nCurrent week (Fable)\n0% used\nResets Dec 17, 2am (America/Sao_Paulo)", DateTimeOffset.Parse("2026-12-14T14:00:00Z"));
+Check(day5.Windows![0].UsedPercent == 85 && day5.Windows[0].ResetsAt == DateTimeOffset.Parse("2026-12-17T05:00:00Z") && day5.Windows[1].ResetsAt == day5.Windows[0].ResetsAt, "Claude 2.1.346 reset line with the day-of-week suffix keeps its renewal");
 var ultra = ClaudeNativeUsage.Parse("Current week (all models)\n34% 34% used\nResets Nov 4, 1pm (America/Sao_Paulo)\nCurrent week (Fable)\n0% 0% used\nResets Nov 4, 1pm (America/Sao_Paulo)", ultraNow);
 Check(ultra.Windows!.All(w => w.ResetsAt == new DateTimeOffset(2026, 11, 4, 13, 0, 0, TimeSpan.FromHours(-3))) && ultra.Percent == 34, "native comma reset without at (2.1.316)");
 var native = ClaudeNativeUsage.Parse(nativeWeekly, now);
@@ -369,13 +417,13 @@ Check(WidgetPaging.NormalizePlacements(Enumerable.Range(0, 150).Select(i => new 
 Check(WidgetPaging.NormalizePlacements([new("b", 0, 0), new("a", 0, 0)]).Select(x => x.Id).SequenceEqual(new[] { "a", "b" }),
     "placement ties use ordinal ID");
 custom.MoveWidget("codex", -1, customIds);
-Check(custom.WidgetPlacements.Where(x => x.Row == 1).Select(x => x.Id).SequenceEqual(new[] { "codex", "claude", "kiro" }),
+Check(custom.WidgetPlacements.Where(x => x.Row == 1).Select(x => x.Id).Take(3).SequenceEqual(new[] { "codex", "claude", "kiro" }),
     "custom arrow moves within row");
 custom.MoveWidget("codex", -1, customIds);
 Check(custom.WidgetPlacements.First(x => x.Row == 1).Id == "codex", "custom row boundary does not wrap");
 custom.ChangeWidgetRow("cpu", customIds);
-Check(custom.WidgetPlacements.Single(x => x.Id == "cpu") is { Row: 1, Order: 3 }, "custom change row appends and keeps ID");
-custom.WidgetPlacements.Add(new("gpu:physical-1", 1, 4)); custom.Normalize();
+Check(custom.WidgetPlacements.Single(x => x.Id == "cpu") is { Row: 1, Order: 4 }, "custom change row appends and keeps ID");
+custom.WidgetPlacements.Add(new("gpu:physical-1", 1, 5)); custom.Normalize();
 var hiddenPositions = custom.WidgetPlacements.ToArray();
 var disconnected = WidgetPaging.LayoutPage(customIds, x => x, 0, 8, "customRows", custom.WidgetPlacements);
 var reconnected = WidgetPaging.LayoutPage(customIds.Append("gpu:physical-1").ToArray(), x => x, 0, 8, "customRows", custom.WidgetPlacements);
@@ -383,7 +431,7 @@ Check(disconnected.Count == 5 && reconnected.Single(x => x.Item == "gpu:physical
     custom.WidgetPlacements.SequenceEqual(hiddenPositions), "GPU disappearance and return preserve placement identity");
 var appended = WidgetPaging.LayoutPage(new[] { "fresh", "kiro", "cpu", "unknown" }, x => x, 0, 8, "customRows", [new("cpu", 0, 0), new("kiro", 1, 0)]);
 Check(appended.Select(x => x.Item).SequenceEqual(new[] { "cpu", "fresh", "unknown", "kiro" }), "missing placements append row zero in snapshot order");
-var migratedLayout = new DisplayOptions { WidgetLayout = "twoRows", WidgetItemsPerPage = 4, WidgetWidth = 402 };
+var migratedLayout = new DisplayOptions { WidgetLayout = "twoRows", WidgetItemsPerPage = 4, WidgetWidth = 402, WidgetPlacements = [] };
 migratedLayout.UseCustomLayout(customIds);
 Check(migratedLayout.WidgetPlacements.Single(x => x.Id == "cpu").Row == 0 && migratedLayout.WidgetPlacements.Single(x => x.Id == "memory").Row == 1 &&
     migratedLayout.WidgetPlacements.Single(x => x.Id == "codex").Row == 1 && migratedLayout.WidgetWidth == 402, "first custom selection converts legacy column-first layout");
@@ -455,4 +503,268 @@ foreach (var (input, expected) in new[] { (-1,0), (0,0), (4,4), (12,12), (13,12)
     Check(gapOptions.WidgetRowGap == expected && new DisplayWidgetOptions(RowGap:input).Normalize().RowGap == expected,
         "row gap clamps equally preferences and bridge " + input);
 }
+// Contas do Claude: identidade, dedupe, migracao e ids estaveis (fixtures sinteticas; nenhum token).
+{
+    string home = Path.Combine(Path.GetTempPath(), "nexobar-claude-accounts-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(home);
+    string second = Path.Combine(home, "conta2"), same = Path.Combine(home, "copia"), anon = Path.Combine(home, "semlogin");
+    foreach (var d in new[] { second, same, anon }) Directory.CreateDirectory(d);
+    // Main config has duplicate-case project keys, as the real CLI writes on Windows.
+    File.WriteAllText(Path.Combine(home, ".claude.json"), "{\"projects\":{\"D:/w\":{},\"d:/w\":{}},\"oauthAccount\":{\"accountUuid\":\"aaaaaaaa-1\",\"organizationUuid\":\"org-1\",\"emailAddress\":\"main@example.test\"}}");
+    File.WriteAllText(Path.Combine(second, ".claude.json"), "{\"oauthAccount\":{\"accountUuid\":\"bbbbbbbb-2\",\"organizationUuid\":\"org-2\",\"emailAddress\":\"other@example.test\"}}");
+    File.WriteAllText(Path.Combine(same, ".claude.json"), "{\"oauthAccount\":{\"accountUuid\":\"aaaaaaaa-1\",\"organizationUuid\":\"org-1\",\"emailAddress\":\"main@example.test\"}}");
+    File.WriteAllText(Path.Combine(anon, ".claude.json"), "{\"hasCompletedOnboarding\":true}");
+    var idMain = ClaudeSources.Identity(null, home); var id2 = ClaudeSources.Identity(second, home);
+    Check(idMain is not null && id2 is not null && idMain.Key != id2.Key && idMain.Masked == "m***@example.test" && !idMain.Masked.Contains("main@") && !id2.Masked.Contains("bbbbbbbb"),
+        "claude accounts: distinct identities and masked label, even with duplicate-case JSON keys");
+    Check(ClaudeSources.Identity(anon, home) is null && ClaudeSources.Identity(Path.Combine(home, "ausente"), home) is null, "claude accounts: no identity without oauthAccount or file");
+    var dup = ClaudeSources.Duplicates([("claude", "Claude", idMain), ("claude:x", "Claude 2", id2), ("claude:y", "Cópia", ClaudeSources.Identity(same, home)), ("claude:z", "Sem login", null), ("claude:w", "Sem login 2", null)]);
+    Check(dup.Count == 1 && dup["claude:y"] == "Claude", "claude accounts: same account/org is flagged once; sources without identity are never merged");
+    Check(ClaudeSources.IdFor(second) == ClaudeSources.IdFor(second.ToUpperInvariant() + "\\") && ClaudeSources.IdFor(second) != ClaudeSources.IdFor(same) && ClaudeSources.IdFor(second).StartsWith("claude:") && ClaudeSources.IdFor(second).Length == 15,
+        "claude accounts: id is stable per folder (case/trailing slash) and carries no path");
+    var clean = ClaudeSources.Sanitize([new("A", second), new("B", second + "\\"), new("C", "relativo"), new("D", Path.Combine(home, ".claude")), new("E", same)], Path.Combine(home, ".claude"));
+    Check(clean.Count == 2 && clean[0].ConfigDir == second && clean[1].ConfigDir == same, "claude accounts: sanitize drops repeated, relative and the main folder");
+    var fresh = new Preferences();
+    Check(fresh.ClaudeAccounts.Count == 0 && fresh.Indicators.Count(p => ClaudeSources.IsClaudeId(p.Id)) == 1, "claude accounts: factory default is one Claude");
+    string prefsPath = Path.Combine(home, "indicators.json");
+    fresh.ClaudeAccounts = [new("Claude Pessoal", second)]; fresh.SyncClaudeAccounts(home); fresh.Save(prefsPath);
+    var reloaded = Preferences.Load(prefsPath);
+    int claudeAt = reloaded.Indicators.FindIndex(p => p.Id == "claude"), extraAt = reloaded.Indicators.FindIndex(p => p.Id == ClaudeSources.IdFor(second));
+    Check(reloaded.ClaudeAccounts.Count == 1 && extraAt == claudeAt + 1 && reloaded.Indicators[extraAt].Label == "Claude Pessoal" && reloaded.Indicators[extraAt].Enabled,
+        "claude accounts: roundtrip keeps the account and its indicator right after Claude");
+    reloaded.ClaudeAccounts.Clear(); reloaded.SyncClaudeAccounts(home);
+    Check(!reloaded.Indicators.Any(p => p.Id.StartsWith("claude:")) && reloaded.Indicators.Any(p => p.Id == "claude"), "claude accounts: removing the account removes only its indicator");
+    var old = Preferences.Load(Path.Combine(home, "nao-existe.json"));
+    Check(old.ClaudeAccounts.Count == 0 && Preferences.IsProvider("claude:abcd1234") && ProviderSetup.UnavailableText("claude:abcd1234") == ProviderSetup.UnavailableText("claude"), "claude accounts: profiles without the field load with none; account ids behave as providers");
+    var options = new DisplayOptions(); options.EnsurePlacements(["cpu", "memory", "claude", "antigravity", "claude:abcd1234"]);
+    var claudePlace = options.WidgetPlacements.First(x => x.Id == "claude"); var extraPlace = options.WidgetPlacements.First(x => x.Id == "claude:abcd1234");
+    Check(extraPlace.Row == claudePlace.Row && extraPlace.Order == claudePlace.Order + 1 && options.WidgetPlacements.First(x => x.Id == "antigravity").Order == extraPlace.Order + 1,
+        "claude accounts: widget places the extra account right after Claude, pushing the next indicator");
+    // Deteccao automatica: so pastas logadas (oauthAccount + .credentials.json existente), sem varrer disco.
+    string D(string n, string uuid, bool creds, string org = "o") { string d = Path.Combine(home, n); Directory.CreateDirectory(d); File.WriteAllText(Path.Combine(d, ".claude.json"), "{\"oauthAccount\":{\"accountUuid\":\"" + uuid + "\",\"organizationUuid\":\"" + org + "\",\"emailAddress\":\"" + uuid + "@example.test\"}}"); if (creds) File.WriteAllText(Path.Combine(d, ".credentials.json"), "{}"); return d; }
+    Directory.CreateDirectory(Path.Combine(home, ".claude")); File.WriteAllText(Path.Combine(home, ".claude", ".credentials.json"), "{}");
+    string work = D(".claude-work", "work1", true), nologin = D(".claude-nologin", "nologin1", false), twin = D("claude-copia", "aaaaaaaa-1", true, "org-1"), envDir = D("fora-env", "env1", true);
+    string reg = Path.Combine(home, "contas", "um"); Directory.CreateDirectory(reg); File.WriteAllText(Path.Combine(reg, ".claude.json"), "{\"oauthAccount\":{\"accountUuid\":\"reg1\",\"organizationUuid\":\"o\"}}");
+    string sibling = Path.Combine(home, "contas", "dois"); Directory.CreateDirectory(sibling); File.WriteAllText(Path.Combine(sibling, ".claude.json"), "{\"oauthAccount\":{\"accountUuid\":\"sib1\",\"organizationUuid\":\"o\"}}"); File.WriteAllText(Path.Combine(sibling, ".credentials.json"), "{}");
+    var found = ClaudeSources.Discover(home, [envDir, Path.Combine(home, "nao-existe"), "relativo"], [new("Reg", reg)], []);
+    var names = found.Select(f => Path.GetFileName(f.Dir)).OrderBy(x => x).ToArray();
+    Check(names.SequenceEqual(new[] { ".claude-work", "dois", "fora-env" }) , "claude detection: finds .claude*, CLAUDE_CONFIG_DIR and sibling folders; skips no-login, main, same-account copy and registered");
+    Check(!ClaudeSources.Discover(home, [], [new("Reg", reg)], [work]).Any(f => f.Dir == work), "claude detection: ignored folders are not offered again");
+    var detect = new Preferences(); bool added = detect.DetectClaudeAccounts(home, [envDir]);
+    Check(added && detect.ClaudeAccounts.Count == 2 && detect.ClaudeAccounts.All(a => a.Detected && a.Label.StartsWith("Claude ")) && detect.Indicators.Count(p => p.Id.StartsWith("claude:")) == 2 && !detect.DetectClaudeAccounts(home, [envDir]),
+        "claude detection: adds detected accounts with initial labels and indicators, and is idempotent");
+    detect.IgnoreClaudeAccount(work); detect.Save(prefsPath); var after = Preferences.Load(prefsPath);
+    Check(after.ClaudeAccounts.Count == 1 && !after.DetectClaudeAccounts(home, [envDir]) && after.IgnoredClaudeDirs.Count == 1 && after.ClaudeAccounts.All(a => a.Detected),
+        "claude detection: ignore persists, removes the indicator and detection does not bring it back");
+    // Claude Desktop: identidade por duas chaves em texto simples; nenhum token e lido.
+    string dataRoot = Path.Combine(home, "Claude-Data"), dsk = Path.Combine(dataRoot, "claude_fixture"); Directory.CreateDirectory(dsk);
+    Check(ClaudeSources.DesktopIdentity(Path.Combine(home, "sem-desktop")) is null && ClaudeSources.DesktopIdentity(dataRoot) is null, "claude desktop: absent folder or file shows nothing and raises nothing");
+    File.WriteAllText(Path.Combine(dsk, "config.json"), "{\"oauth:tokenCache\":\"AAAA-segredo-falso\",\"lastKnownAccountUuid\":\"bbbbbbbb-2\",\"lastActiveOrgUuid\":\"org-2\"}");
+    var desk = ClaudeSources.DesktopIdentity(dataRoot);
+    Check(desk is not null && desk.Key == id2!.Key && !desk.Masked.Contains("segredo") && !desk.Masked.Contains("bbbbbbbb-2"), "claude desktop: identity equals the CLI account of the same uuid/org and exposes no secret");
+    File.WriteAllText(Path.Combine(dsk, "config.json"), "{ nao e json"); Check(ClaudeSources.DesktopIdentity(dataRoot) is null, "claude desktop: malformed config.json is ignored");
+    File.WriteAllText(Path.Combine(dsk, "config.json"), "{\"lastKnownAccountUuid\":\"bbbbbbbb-2\",\"lastActiveOrgUuid\":\"org-2\"}");
+    var dp = new Preferences { ClaudeAccounts = [new("Claude 2", second)] }; dp.SyncClaudeAccounts(home);
+    string accId = ClaudeSources.IdFor(second);
+    Check(dp.DesktopSourceId(desk, home) == accId && dp.DesktopSourceId(null, home) is null && dp.DesktopSourceId(new("zzz|y", "x"), home) is null, "claude desktop: source resolves to the matching CLI account, or none");
+    Check(dp.MarkDesktopAccount(desk, home) && dp.Indicators.First(p => p.Id == accId).Label == "Claude Desktop" && dp.ClaudeAccounts[0].Label == "Claude Desktop" && !dp.MarkDesktopAccount(desk, home), "claude desktop: default label becomes Claude Desktop, once");
+    var named = new Preferences { ClaudeAccounts = [new("Pessoal", second)] }; named.SyncClaudeAccounts(home); named.MarkDesktopAccount(desk, home);
+    Check(named.Indicators.First(p => p.Id == accId).Label == "Pessoal" && named.DesktopMarkedIds.Contains(accId), "claude desktop: a name the person chose is not renamed");
+    dp.Indicators.First(p => p.Id == accId); dp.Indicators[dp.Indicators.FindIndex(p => p.Id == accId)] = dp.Indicators.First(p => p.Id == accId) with { Label = "Trabalho" };
+    dp.MarkDesktopAccount(desk, home); Check(dp.Indicators.First(p => p.Id == accId).Label == "Trabalho", "claude desktop: later renames are never overwritten");
+    // Assistente de contas: pastas .claude-<nome>, terminal e auth status falsos, estado por conta.
+    Check(ClaudeAccountHelper.Slug("Conta Pessoal Ção") == "conta-pessoal-cao" && ClaudeAccountHelper.Slug("  !!  ") == "" && ClaudeAccountHelper.Slug("A__B  C") == "a-b-c" && ClaudeAccountHelper.Slug(null) == "", "claude helper: slug is lowercase, accent-free, hyphenated, [a-z0-9-] only");
+    Check(ClaudeAccountHelper.ParseAuthStatus("{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"subscriptionType\":\"max\",\"x\":1}") is { LoggedIn: true, Subscription: "max" } && ClaudeAccountHelper.ParseAuthStatus("aviso\n{\"loggedIn\":false}") is { LoggedIn: false } && ClaudeAccountHelper.ParseAuthStatus("lixo") is null && ClaudeAccountHelper.ParseAuthStatus("{\"loggedIn\":\"sim\"}") is null, "claude helper: auth status parser accepts the CLI JSON, tolerates noise and rejects malformed output");
+    var hp = new Preferences();
+    var created = ClaudeAccountHelper.CreateAccount(hp, home, "Trabalho Ção");
+    var created2 = ClaudeAccountHelper.CreateAccount(hp, home, "Trabalho Cao");
+    var created3 = ClaudeAccountHelper.CreateAccount(hp, home, "");
+    Check(created is not null && created2 is not null && created3 is not null && Path.GetFileName(created.ConfigDir) == ".claude-trabalho-cao" && Path.GetFileName(created2.ConfigDir) == ".claude-trabalho-cao-2" && Path.GetFileName(created3.ConfigDir) == ".claude-conta4" &&
+        Directory.GetFileSystemEntries(created.ConfigDir).Length == 0 && hp.Indicators.Any(p => p.Id == created.Id && p.Label == "Trabalho Ção"), "claude helper: creates empty .claude-<name> folders with numeric suffix and registers them, copying nothing");
+    Check(!OperatingSystem.IsWindows() || File.GetAttributes(created!.ConfigDir).HasFlag(FileAttributes.Hidden), "claude helper: new folder is marked hidden on Windows");
+    var script = ClaudeAccountHelper.LoginScript(created!.ConfigDir, "C:\\pasta d'obra", "C:\\bin\\claude.exe");
+    Check(script.Contains("$env:CLAUDE_CONFIG_DIR = '" + created.ConfigDir + "'") && script.Contains("'C:\\pasta d''obra'") && script.Contains("1) escolha o tema  2) aceite a confianca da pasta  3) /login  4) /exit") && script.TrimEnd().EndsWith("& 'C:\\bin\\claude.exe'") && !script.Contains("token", StringComparison.OrdinalIgnoreCase) && ClaudeAccountHelper.LoginScript(null, "C:\\w", "C:\\c.exe").Contains("Remove-Item Env:CLAUDE_CONFIG_DIR"),
+        "claude helper: login script sets only the config dir and folder, quotes safely, shows the 4 steps and passes no credential");
+    var fakeTerminal = new FakeTerminal();
+    Check(ClaudeAccountHelper.Login(fakeTerminal, created.ConfigDir, "C:\\w", "C:\\c.exe") && fakeTerminal.Opened.Count == 1 && fakeTerminal.Opened[0].Dir == created.ConfigDir && !ClaudeAccountHelper.Login(fakeTerminal, null, "", "C:\\c.exe") && !ClaudeAccountHelper.Login(fakeTerminal, null, "C:\\w", null) && fakeTerminal.Opened.Count == 1,
+        "claude helper: login opens the terminal for the account only with a working folder and claude.exe");
+    // Confianca por conta, com pasta ancestral e caixa diferente.
+    string work2 = Path.Combine(home, "obra", "sub"); Directory.CreateDirectory(work2);
+    File.WriteAllText(Path.Combine(second, ".claude.json"), "{\"projects\":{\"" + Path.Combine(home, "OBRA").Replace('\\', '/') + "\":{\"hasTrustDialogAccepted\":true},\"x:/y\":{\"hasTrustDialogAccepted\":false}},\"oauthAccount\":{\"accountUuid\":\"bbbbbbbb-2\",\"organizationUuid\":\"org-2\",\"emailAddress\":\"other@example.test\"}}");
+    Check(ClaudeAccountHelper.FolderTrusted(second, work2, home) && !ClaudeAccountHelper.FolderTrusted(same, work2, home) && ClaudeAccountHelper.FolderTrusted(second, null, home) && !ClaudeAccountHelper.FolderTrusted(Path.Combine(home, "nada"), work2, home), "claude helper: trust is read per account, accepts ancestors and ignores case");
+    Check(ClaudeSources.Identity(second, home)!.Email == "other@example.test" && ClaudeSources.Identity(second, home)!.Masked == "o***@example.test", "claude identity: full e-mail is available for the options while the masked form stays the default");
+    // Estado por conta com auth status falso.
+    var vp = new Preferences { ClaudeWorkingDirectory = work2, ClaudeAccounts = [new("Dois", second), new("Copia", same), new("Anon", anon)] }; vp.SyncClaudeAccounts(home);
+    string id2x = ClaudeSources.IdFor(second), idSame = ClaudeSources.IdFor(same), idAnon = ClaudeSources.IdFor(anon);
+    var probe = new FakeProbe { [second] = new(true, "claude.ai", "max"), [same] = new(true, "claude.ai", "max"), [anon] = new(false, "none", null), [""] = new(true, "claude.ai", "pro") };
+    var st2 = await ClaudeAccountHelper.Verify(vp, id2x, probe, home, desk, default);
+    var stSame = await ClaudeAccountHelper.Verify(vp, idSame, probe, home, desk, default);
+    var stAnon = await ClaudeAccountHelper.Verify(vp, idAnon, probe, home, desk, default);
+    var stMain = await ClaudeAccountHelper.Verify(vp, "claude", probe, home, desk, default);
+    var stMissing = await ClaudeAccountHelper.Verify(vp, "claude:00000000", probe, home, desk, default);
+    var stError = await ClaudeAccountHelper.Verify(vp, id2x, new FakeProbe(), home, desk, default);
+    Check(st2.Kind == "ok" && st2.Text == "logado · max · conta do Claude Desktop" && stSame.Kind == "duplicate" && stSame.Text.StartsWith("duplicada · mesma conta de Claude") && stAnon.Kind == "nologin" && stMain.Kind == "trust" && stMissing.Kind == "error" && stError.Kind == "error",
+        "claude helper: state per account (ok, desktop mark, duplicate, no login, missing trust, unknown account, unreadable status)");
+    string removable = Path.Combine(home, ".claude-apagar"); Directory.CreateDirectory(removable); File.WriteAllText(Path.Combine(removable, "x"), "1");
+    Check(!ClaudeAccountHelper.CanDeleteFolder(home, second) && !ClaudeAccountHelper.CanDeleteFolder(home, Path.Combine(home, ".claude")) && !ClaudeAccountHelper.CanDeleteFolder(home, Path.GetTempPath()) && ClaudeAccountHelper.CanDeleteFolder(home, removable) && ClaudeAccountHelper.DeleteFolder(home, removable) && !Directory.Exists(removable) && !ClaudeAccountHelper.DeleteFolder(home, second) && Directory.Exists(second),
+        "claude helper: only helper-style ~/.claude-* folders can be deleted; others are refused and kept");
+    Directory.Delete(home, true);
+}
+// ---- Widget slots (S1): model, operations, migration and bridge contract ----
+{
+    string[] RowOf(WidgetSlot s, int row) => WidgetSlotOps.RowIds(s, row).ToArray();
+    string slotDir = Path.Combine(directory, "slots"); Directory.CreateDirectory(slotDir);
+    Check(WidgetLimits.SlotCount == 3 && WidgetLimits.MaxItemsPerSlot == 12 && WidgetLimits.MaxRows == 2 && WidgetLimits.ColumnWidth == 150 && WidgetLimits.MinWidth == 120 && WidgetLimits.MaxWidth == 600, "slots: limits are 3 slots, 12 items, 2 rows, 150 px columns, 120 to 600 px");
+
+    // Fresh profile: factory slots.
+    string freshPath = Path.Combine(slotDir, "fresh.json");
+    var fresh = Preferences.Load(freshPath);
+    var f1 = fresh.Displays.WidgetSlots![0]; var f2 = fresh.Displays.WidgetSlots[1]; var f3 = fresh.Displays.WidgetSlots[2];
+    Check(fresh.Displays.WidgetSlots.Count == 3 && fresh.Displays.WidgetSlots.Select(s => s.Id).SequenceEqual(["1", "2", "3"]) && f1.Name == "Principal" && f2.Name == "Hardware" && f3.Name == "IA" &&
+        f1.Rows == 2 && f2.Rows == 1 && f3.Rows == 2 && f1.AutoAdd == "all" && f2.AutoAdd == "hardware" && f3.AutoAdd == "ai" && fresh.Displays.WidgetSlots.All(s => s.Enabled && s.Width is null && s.ShowNames && s.Alignment == "left" && s.RowGap == 4), "slots: fresh profile gets the factory slots (Principal, Hardware, IA)");
+    Check(RowOf(f1, 0).SequenceEqual(["cpu", "memory"]) && RowOf(f1, 1).SequenceEqual(["claude", "antigravity", "kiro", "codex"]) && RowOf(f2, 0).SequenceEqual(["cpu", "memory"]) && RowOf(f3, 0).SequenceEqual(["claude"]) && RowOf(f3, 1).SequenceEqual(["antigravity", "kiro", "codex"]), "slots: factory content skips disabled providers and splits Claude from the other agents in the IA slot");
+    Check(fresh.SchemaVersion == 1 && !fresh.Displays.WidgetRotate && fresh.SettingsTheme == "dark" && fresh.Displays.WidgetKnownIds.Contains("copilot") && fresh.Displays.WidgetKnownIds.Contains("cpu") && Preferences.Load(freshPath).Displays.WidgetSlots!.Count == 3, "slots: fresh profile keeps schema 1, rotation off, dark settings theme and knows every current indicator");
+    var factoryHw = WidgetSlotOps.Factory(["claude:ab12cd34", "disk:0", "kiro", "gpu:a", "memory", "claude", "cpu", "antigravity", "codex"]);
+    Check(RowOf(factoryHw[0], 0).SequenceEqual(["cpu", "gpu:a", "memory", "disk:0"]) && RowOf(factoryHw[0], 1).SequenceEqual(["claude:ab12cd34", "claude", "antigravity", "kiro", "codex"]) && RowOf(factoryHw[2], 0).SequenceEqual(["claude:ab12cd34", "claude"]), "slots: factory order is CPU, GPUs, RAM, disks and Claude accounts before the other agents");
+
+    // Migration of the real profile shape: 9 items, rotation on, 8 per page, width 600.
+    string home = Path.Combine(slotDir, "home"); string accountDir = Path.Combine(home, ".claude-desktop"); Directory.CreateDirectory(accountDir);
+    string accountId = ClaudeSources.IdFor(accountDir);
+    var legacy = new Preferences { ClaudeAccounts = [new("Claude Desktop", accountDir)] };
+    legacy.Indicators = [new("cpu", "CPU"), new("gpu:x", "GPU"), new("memory", "RAM"), new("disk:0", "SSD"), new("claude", "Claude"), new(accountId, "Claude Desktop"),
+        new("antigravity", "Antigravity"), new("kiro", "Kiro"), new("codex", "Codex"), new("copilot", "Copilot", false)];
+    legacy.Displays = new DisplayOptions { WidgetRotate = true, WidgetItemsPerPage = 8, WidgetWidth = 600, WidgetLayout = "customRows", WidgetEnabled = true, WidgetRowGap = 6, WidgetAlignment = "center",
+        WidgetPlacements = [new("cpu", 0, 0), new("gpu:x", 0, 1), new("memory", 0, 2), new("disk:0", 0, 3), new("claude", 1, 0), new(accountId, 1, 1), new("antigravity", 1, 2), new("kiro", 1, 3), new("codex", 1, 4)] };
+    string legacyPath = Path.Combine(slotDir, "legacy.json"); legacy.Save(legacyPath);
+    var legacyJson = JsonNode.Parse(File.ReadAllText(legacyPath))!;
+    Check(legacyJson["Displays"]!["WidgetSlots"] is null && legacyJson["Displays"]!["WidgetRotate"]!.GetValue<bool>(), "slots: legacy fixture has no slots and rotation on");
+    var migrated = Preferences.Load(legacyPath);
+    var m1 = migrated.Displays.WidgetSlots![0]; var m2 = migrated.Displays.WidgetSlots[1]; var m3 = migrated.Displays.WidgetSlots[2];
+    Check(RowOf(m1, 0).SequenceEqual(["cpu", "gpu:x", "memory", "disk:0"]) && RowOf(m1, 1).SequenceEqual(["claude", accountId, "antigravity", "kiro", "codex"]) && m1.Rows == 2 && m1.Width == 600 && m1.Name == "Principal" && m1.AutoAdd == "all", "slots: migration keeps all 9 items of the real profile in Slot 1, 2 rows, width 600");
+    Check(RowOf(m2, 0).SequenceEqual(["cpu", "gpu:x", "memory", "disk:0"]) && m2.Rows == 1 && m2.Width is null && m2.AutoAdd == "hardware", "slots: migration Slot 2 is the hardware in one row with automatic width");
+    Check(RowOf(m3, 0).SequenceEqual(["claude", accountId, "antigravity", "kiro", "codex"]) && m3.Rows == 1 && m3.Items.All(x => x.Row == 0) && m3.Width is null && m3.AutoAdd == "ai", "slots: migration Slot 3 compacts the agents into one row of 5");
+    Check(migrated.Displays.WidgetSlots.All(s => s.Alignment == "center" && s.RowGap == 6 && s.Enabled && s.ShowNames) && !migrated.Displays.WidgetRotate && migrated.Displays.WidgetMigrationDropped == 0 && migrated.Displays.WidgetKnownIds.Contains("copilot") && migrated.Displays.WidgetKnownIds.Contains(accountId), "slots: migration keeps alignment and gap, turns rotation off and records every indicator as known");
+    var enabledMigrated = migrated.EnabledIds();
+    Check(WidgetSlotOps.EffectiveWidth(m1, enabledMigrated) == 600 && WidgetSlotOps.EffectiveWidth(m2, enabledMigrated) == 600 && WidgetSlotOps.EffectiveWidth(m3, enabledMigrated) == 600, "slots: effective widths of the migrated profile are 600 px");
+    // Idempotence, schema 1 and old fields intact.
+    string savedPath = Path.Combine(slotDir, "migrated.json"); migrated.Save(savedPath);
+    var savedJson = JsonNode.Parse(File.ReadAllText(savedPath))!;
+    string[] touched = ["WidgetRotate", "WidgetSlots", "WidgetKnownIds", "WidgetMigrationDropped", "WidgetMigratedAt"];
+    bool oldIntact = legacyJson["Displays"]!.AsObject().Where(p => !touched.Contains(p.Key)).All(p => savedJson["Displays"]![p.Key]?.ToJsonString() == p.Value?.ToJsonString());
+    Check(migrated.Displays.WidgetMigratedAt is not null && Preferences.Load(Path.Combine(directory, "nonexistent-profile.json")).Displays.WidgetMigratedAt is null, "slots: migration records its date for the overview notice; a fresh profile has none");
+    Check(oldIntact && savedJson["SchemaVersion"]!.GetValue<int>() == 1 && savedJson["Displays"]!["WidgetSlots"]!.AsArray().Count == 3 && !savedJson["Displays"]!["WidgetRotate"]!.GetValue<bool>() && savedJson["ClaudeAccounts"]![0]!["Id"]!.GetValue<string>() == accountId, "slots: migration leaves schema 1 and every old field in the JSON, only rotation changes");
+    var again = Preferences.Load(savedPath); string again1 = JsonSerializer.Serialize(again.Displays.WidgetSlots);
+    Check(again1 == JsonSerializer.Serialize(migrated.Displays.WidgetSlots) && !WidgetSlotOps.Migrate(again.Displays, again.EnabledIds(), again.Indicators.Select(p => p.Id).ToList()) && JsonSerializer.Serialize(again.Displays.WidgetSlots) == again1, "slots: migration is idempotent and round-trips");
+    Check(!again1.Contains("HighlightUntil"), "slots: Identificar highlight is never persisted");
+    // Horizontal and twoRows layouts, and more than 12 items.
+    var hz = new DisplayOptions { WidgetLayout = "horizontal", WidgetWidth = 402 }; WidgetSlotOps.Migrate(hz, ["cpu", "claude", "kiro"], ["cpu", "claude", "kiro"]);
+    Check(hz.WidgetSlots![0].Rows == 1 && RowOf(hz.WidgetSlots[0], 0).SequenceEqual(["cpu", "claude", "kiro"]) && hz.WidgetSlots[0].Width == 402 && RowOf(hz.WidgetSlots[2], 0).SequenceEqual(["claude", "kiro"]), "slots: horizontal layout migrates to one row");
+    var tr = new DisplayOptions { WidgetLayout = "twoRows" }; WidgetSlotOps.Migrate(tr, ["cpu", "memory", "claude", "kiro"], ["cpu", "memory", "claude", "kiro"]);
+    Check(RowOf(tr.WidgetSlots![0], 0).SequenceEqual(["cpu", "claude"]) && RowOf(tr.WidgetSlots[0], 1).SequenceEqual(["memory", "kiro"]), "slots: twoRows layout alternates rows like the old pages");
+    string[] many = Enumerable.Range(0, 14).Select(n => "disk:" + n).ToArray(); var big = new DisplayOptions(); WidgetSlotOps.Migrate(big, many, many);
+    Check(big.WidgetSlots![0].Items.Count == 12 && big.WidgetSlots[1].Items.Count == 12 && big.WidgetMigrationDropped == 2 && big.WidgetSlots[0].Items.Select(x => x.Id).SequenceEqual(many.Take(12)), "slots: migration caps Slot 1 at 12 items and records how many were left out");
+
+    // Normalization.
+    var junk = new List<WidgetSlot>
+    {
+        new() { Id = "1", Name = "  \u0007Bad\nName that is far too long for a slot label  ", Rows = 5, Width = 9999, Alignment = "nope", RowGap = 99, AutoAdd = "weird",
+            Items = Enumerable.Range(0, 20).Select(n => new WidgetPlacement("id" + n, n % 2 + 3, 20 - n)).Append(new("id0", 0, 0)).Append(new("", 0, 0)).ToList() },
+        new() { Id = "1", Name = "Dup" }, new() { Id = "7", Name = "Seven" },
+        new() { Id = "3", Rows = 0, Width = 5, Items = [new("cpu", 1, 4), new("cpu", 0, 0), new("kiro", 0, 2)] },
+    };
+    var normal = WidgetSlotOps.Normalize(junk);
+    Check(normal.Select(s => s.Id).SequenceEqual(["1", "2", "3"]) && normal[0].Name.Length <= 32 && !normal[0].Name.Any(char.IsControl) && normal[0].Rows == 2 && normal[0].Width == 600 && normal[0].Alignment == "left" && normal[0].RowGap == 12 && normal[0].AutoAdd == "all" &&
+        normal[1].Name == "Hardware" && normal[1].Rows == 1 && normal[1].Items.Count == 0, "slots: normalize forces three slots with valid names, rows, width, alignment, gap and mode");
+    Check(normal[0].Items.Count == 12 && normal[0].Items.Select(x => x.Id).Distinct().Count() == 12 && normal[0].Items.All(x => x.Row is 0 or 1) && normal[0].Items.GroupBy(x => x.Row).All(g => g.Select(x => x.Order).SequenceEqual(Enumerable.Range(0, g.Count()))), "slots: normalize drops duplicates and invalid ids, caps 12 items, clamps rows and compacts order");
+    Check(normal[2].Rows == 1 && normal[2].Width == 120 && normal[2].Items.Select(x => x.Id).SequenceEqual(["kiro", "cpu"]) && normal[2].Items.All(x => x.Row == 0), "slots: normalize keeps the first repeat, folds rows to the slot's row count and enforces the minimum width");
+    Check(WidgetSlotOps.Normalize(null).Count == 3 && WidgetSlotOps.Normalize([]).All(s => s.Items.Count == 0), "slots: normalize completes a missing list with the factory slots");
+
+    // Operations.
+    var ops = WidgetSlotOps.Clone(WidgetSlotOps.Factory(["cpu", "memory", "claude", "kiro"]));
+    Check(WidgetSlotOps.Add(ops[1], "disk:0", 0, 1) && RowOf(ops[1], 0).SequenceEqual(["cpu", "disk:0", "memory"]) && !WidgetSlotOps.Add(ops[1], "cpu", 0, 0) && !WidgetSlotOps.Add(ops[1], "", 0, 0) && WidgetSlotOps.SlotsWith(ops, "cpu") == 2, "slots: Add inserts at an index and refuses repeats and invalid ids");
+    Check(WidgetSlotOps.Move(ops[1], "memory", 0, 0) && RowOf(ops[1], 0).SequenceEqual(["memory", "cpu", "disk:0"]) && WidgetSlotOps.Move(ops[1], "memory", 0, 2) && RowOf(ops[1], 0).SequenceEqual(["cpu", "disk:0", "memory"]) && !WidgetSlotOps.Move(ops[1], "ghost", 0, 0), "slots: Move reorders inside a slot (index counts the row after removal)");
+    Check(WidgetSlotOps.Move(ops, "kiro", "1", "2", 0, 0) && !WidgetSlotOps.Contains(ops[0], "kiro") && RowOf(ops[1], 0)[0] == "kiro" && WidgetSlotOps.Move(ops, "cpu", "2", "1", 1, 0) && !WidgetSlotOps.Contains(ops[1], "cpu") && RowOf(ops[0], 0).SequenceEqual(["cpu", "memory"]), "slots: Move works between slots; a target that already shows the indicator only loses it from the source");
+    var packed = WidgetSlotOps.Clone(WidgetSlotOps.Factory(["cpu"])); for (int n = 0; n < 11; n++) WidgetSlotOps.Add(packed[1], "disk:" + n, 0, 99);
+    WidgetSlotOps.Add(packed[0], "zz", 0, 0); string[] packedBefore = packed[1].Items.Select(x => x.Id).ToArray();
+    Check(packed[1].Items.Count == 12 && !WidgetSlotOps.Add(packed[1], "extra", 0, 0) && !WidgetSlotOps.Move(packed, "zz", "1", "2", 0, 0) && WidgetSlotOps.Contains(packed[0], "zz") && packed[1].Items.Select(x => x.Id).SequenceEqual(packedBefore), "slots: a full slot refuses Add and cross-slot Move, changing nothing");
+    var rows = WidgetSlotOps.Clone(WidgetSlotOps.Factory(["cpu", "memory", "claude", "kiro"]))[0];
+    WidgetSlotOps.SetRows(rows, 1);
+    Check(rows.Rows == 1 && RowOf(rows, 0).SequenceEqual(["cpu", "memory", "claude", "kiro"]) && rows.Items.All(x => x.Row == 0), "slots: SetRows 2 to 1 appends the second row to the first");
+    WidgetSlotOps.SetRows(rows, 2); Check(rows.Rows == 2 && RowOf(rows, 1).Length == 0 && WidgetSlotOps.Move(new[] { rows }, "kiro", "1", "1", 1, 0) && RowOf(rows, 1).SequenceEqual(["kiro"]), "slots: SetRows 1 to 2 adds an empty row to drag into");
+    Check(WidgetSlotOps.Remove(rows, "kiro") && !WidgetSlotOps.Contains(rows, "kiro") && !WidgetSlotOps.Remove(rows, "kiro"), "slots: Remove takes an item out once");
+
+    // Presets with undo.
+    var presetOptions = new DisplayOptions(); string[] ids = ["cpu", "gpu:a", "memory", "claude", "claude:ab12cd34", "antigravity", "kiro", "codex"];
+    presetOptions.WidgetSlots = WidgetSlotOps.Factory(ids); string beforePreset = JsonSerializer.Serialize(presetOptions.WidgetSlots);
+    var undo = WidgetSlotOps.ApplyPreset(presetOptions, "two", ids); var two = presetOptions.WidgetSlots!;
+    Check(!two[0].Enabled && two[1].Enabled && two[2].Enabled && two[1].Rows == 1 && two[2].Rows == 2 && RowOf(two[1], 0).SequenceEqual(["cpu", "gpu:a", "memory"]) && RowOf(two[2], 0).SequenceEqual(["claude", "claude:ab12cd34"]) && RowOf(two[2], 1).SequenceEqual(["antigravity", "kiro", "codex"]), "slots: preset Dois widgets turns Slot 1 off and keeps Hardware in 1 row and IA in 2");
+    presetOptions.WidgetSlots = undo; Check(JsonSerializer.Serialize(presetOptions.WidgetSlots) == beforePreset, "slots: the previous slots returned by a preset restore exactly (Desfazer)");
+    var three = WidgetSlotOps.Preset("three", ids); var one = WidgetSlotOps.Preset("one", ids); var factoryAgain = WidgetSlotOps.Preset("factory", ids);
+    Check(three.Select(s => s.Name).SequenceEqual(["Hardware", "Claude", "Outras IAs"]) && three.All(s => s.Enabled && s.Rows == 1) && RowOf(three[1], 0).SequenceEqual(["claude", "claude:ab12cd34"]) && RowOf(three[2], 0).SequenceEqual(["antigravity", "kiro", "codex"]), "slots: preset Tres widgets splits Hardware, Claude and the other agents");
+    Check(one[0].Enabled && !one[1].Enabled && !one[2].Enabled && one[0].Rows == 2 && one[0].Items.Count == 8 && JsonSerializer.Serialize(factoryAgain) == beforePreset && WidgetSlotOps.PresetNames.Length == 4, "slots: preset Um widget keeps everything in Slot 1 and the factory preset equals the factory slots");
+
+    // New indicators.
+    var auto = new DisplayOptions(); string[] known = ["cpu", "memory", "claude", "kiro"]; auto.WidgetSlots = WidgetSlotOps.Factory(known); auto.WidgetKnownIds = known.ToList();
+    string[] current = ["cpu", "memory", "claude", "kiro", "gpu:new", "claude:11112222", "disk:0"];
+    Check(WidgetSlotOps.AutoAddNew(auto, current, current) && RowOf(auto.WidgetSlots[0], 0).SequenceEqual(["cpu", "gpu:new", "memory", "disk:0"]) && RowOf(auto.WidgetSlots[0], 1).SequenceEqual(["claude", "claude:11112222", "kiro"]) &&
+        RowOf(auto.WidgetSlots[1], 0).SequenceEqual(["cpu", "gpu:new", "memory", "disk:0"]) && RowOf(auto.WidgetSlots[2], 0).SequenceEqual(["claude", "claude:11112222"]) && RowOf(auto.WidgetSlots[2], 1).SequenceEqual(["kiro"]), "slots: a new GPU goes before RAM, a new Claude account after the last Claude, by the slot's accepted category");
+    WidgetSlotOps.Remove(auto.WidgetSlots[1], "gpu:new");
+    Check(!WidgetSlotOps.AutoAddNew(auto, current, current) && !WidgetSlotOps.Contains(auto.WidgetSlots[1], "gpu:new") && auto.WidgetKnownIds.Contains("gpu:new"), "slots: an item the person removed never comes back");
+    string[] later = [.. current, "gpu:late"]; auto.WidgetSlots[0].AutoAdd = "none"; auto.WidgetSlots[2].Enabled = false;
+    Check(WidgetSlotOps.AutoAddNew(auto, later, later) && !WidgetSlotOps.Contains(auto.WidgetSlots[0], "gpu:late") && WidgetSlotOps.Contains(auto.WidgetSlots[1], "gpu:late") && !WidgetSlotOps.Contains(auto.WidgetSlots[2], "gpu:late"), "slots: AutoAdd none and disabled slots ignore new indicators");
+    var roomy = new DisplayOptions { WidgetSlots = WidgetSlotOps.Factory(["cpu"]), WidgetKnownIds = ["cpu"] };
+    for (int n = 0; n < 11; n++) WidgetSlotOps.Add(roomy.WidgetSlots[1], "disk:" + n, 0, 99);
+    WidgetSlotOps.AutoAddNew(roomy, ["cpu", "gpu:z"], ["cpu", "gpu:z"]);
+    Check(roomy.WidgetSlots[1].Items.Count == 12 && !WidgetSlotOps.Contains(roomy.WidgetSlots[1], "gpu:z") && WidgetSlotOps.Contains(roomy.WidgetSlots[0], "gpu:z") && !WidgetSlotOps.AutoAddNew(new DisplayOptions(), ["cpu"], ["cpu"]), "slots: a slot without room is skipped and an unmigrated profile is untouched");
+    var disabledNew = new DisplayOptions { WidgetSlots = WidgetSlotOps.Factory(["cpu"]), WidgetKnownIds = ["cpu"] };
+    WidgetSlotOps.AutoAddNew(disabledNew, ["cpu"], ["cpu", "gpu:igpu"]);
+    Check(!WidgetSlotOps.Contains(disabledNew.WidgetSlots[0], "gpu:igpu") && disabledNew.WidgetKnownIds.Contains("gpu:igpu"), "slots: a new indicator that is off becomes known but is not placed");
+    // Glue in Preferences: Discover and account sync.
+    var glue = Preferences.Load(Path.Combine(slotDir, "glue.json")); glue.Indicators = [new("cpu", "CPU"), new("memory", "RAM"), new("claude", "Claude")]; glue.Displays.WidgetSlots = WidgetSlotOps.Factory(glue.EnabledIds()); glue.Displays.WidgetKnownIds = ["cpu", "memory", "claude"];
+    var gpuReading = new Reading("gpu:0", "NVIDIA", now);
+    bool glueFound = glue.Discover([gpuReading]); bool discoveredAgain = glue.Discover([gpuReading]);
+    Check(glueFound && !discoveredAgain && RowOf(glue.Displays.WidgetSlots![1], 0).SequenceEqual(["cpu", "gpu:0", "memory"]) && glue.Displays.WidgetSlots[0].Items.Count(x => x.Id == "gpu:0") == 1, "slots: Discover places a new GPU once");
+    string extra = Path.Combine(home, ".claude-extra"); Directory.CreateDirectory(extra); string extraId = ClaudeSources.IdFor(extra);
+    glue.ClaudeAccounts = [new("Extra", extra)]; bool synced = glue.SyncClaudeAccounts(home);
+    Check(synced && WidgetSlotOps.Contains(glue.Displays.WidgetSlots[2], extraId) && glue.Displays.WidgetKnownIds.Contains(extraId), "slots: a new Claude account joins the slots that accept IA");
+    glue.ClaudeAccounts = []; glue.SyncClaudeAccounts(home);
+    Check(glue.Displays.WidgetSlots.All(s => !WidgetSlotOps.Contains(s, extraId)) && !glue.Displays.WidgetKnownIds.Contains(extraId), "slots: a removed Claude account leaves the slots and the known list");
+
+    var threeOptions = new DisplayOptions { WidgetSlots = WidgetSlotOps.Preset("three", ids), WidgetKnownIds = ids.ToList() };
+    string[] withNew = [.. ids, "claude:99998888"];
+    WidgetSlotOps.AutoAddNew(threeOptions, withNew, withNew);
+    Check(WidgetSlotOps.Contains(threeOptions.WidgetSlots[1], "claude:99998888") && !WidgetSlotOps.Contains(threeOptions.WidgetSlots[2], "claude:99998888") && !WidgetSlotOps.Contains(threeOptions.WidgetSlots[0], "claude:99998888"), "slots: after the Tres widgets preset a new Claude account joins the Claude slot");
+
+    // Instance resolution and widths.
+    Check(WidgetGroups.DefaultSlot(WidgetGroup.All) == "1" && WidgetGroups.DefaultSlot(WidgetGroup.Hardware) == "2" && WidgetGroups.DefaultSlot(WidgetGroup.Ai) == "3" &&
+        WidgetGroups.ResolveSlot(WidgetGroup.Hardware, "auto") == "2" && WidgetGroups.ResolveSlot(WidgetGroup.Hardware, null) == "2" && WidgetGroups.ResolveSlot(WidgetGroup.Hardware, "3") == "3" && WidgetGroups.ResolveSlot(WidgetGroup.Ai, "9") == "3" && WidgetGroups.ResolveSlot(WidgetGroup.All, "") == "1", "slots: ResolveSlot uses the catalog item for auto and the instance choice otherwise");
+    Check(WidgetGroups.EffectiveWidth(null, 450) == 450 && WidgetGroups.EffectiveWidth(300, 450) == 300 && WidgetGroups.EffectiveWidth(9999, 450) == 600 && WidgetGroups.EffectiveWidth(5, 450) == 120 && WidgetGroups.EffectiveWidth(null, 9999) == 600, "slots: instance width wins over the slot width and both stay in 120 to 600");
+    var autoWidth = WidgetSlotOps.Factory(["cpu", "memory", "claude"])[1]; var widthIds = new[] { "cpu", "memory" };
+    Check(WidgetSlotOps.EffectiveWidth(autoWidth, widthIds) == 300 && WidgetSlotOps.EffectiveWidth(autoWidth, new[] { "cpu" }) == 150 && WidgetSlotOps.EffectiveWidth(new WidgetSlot { Width = 420 }, widthIds) == 420 && WidgetSlotOps.EffectiveWidth(new WidgetSlot { Items = Enumerable.Range(0, 6).Select(n => new WidgetPlacement("a" + n, 0, n)).ToList() }, Enumerable.Range(0, 6).Select(n => "a" + n).ToArray()) == 600, "slots: automatic width is 150 px per column of the widest enabled row, within 150 to 600");
+
+    // Bridge contract.
+    string key = "slot-test";
+    string legacyIdentity = Environment.UserDomainName + "\\" + Environment.UserName + "\n" + key;
+    string independent = "NexoBar.Display.v1." + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(legacyIdentity)))[..24];
+    string independentDefault = "NexoBar.Display.v1." + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Environment.UserDomainName + "\\" + Environment.UserName + "\ndefault")))[..24];
+    Check(DisplayBridge.PipeName(key) == independent && DisplayBridge.PipeName() == independentDefault && DisplayBridge.PipeName(key, null) == independent, "slots: the legacy pipe name is unchanged");
+    var slotPipes = new[] { "1", "2", "3" }.Select(id => DisplayBridge.PipeName(key, id)).ToArray();
+    Check(slotPipes.Append(independent).Distinct().Count() == 4 && slotPipes.All(p => p.StartsWith("NexoBar.Display.v1.") && p.Length == independent.Length) && DisplayBridge.PipeName(key, "2") == slotPipes[1], "slots: each slot has its own stable pipe, distinct from the legacy one");
+    var optionsNew = new DisplayWidgetOptions(ItemsPerPage: 99, Layout: "customRows", Width: 9999, SlotId: "2", SlotName: "  Meu\u0007 Slot  ", ShowNames: false, HighlightUntil: now.AddSeconds(5)).Normalize();
+    Check(optionsNew.ItemsPerPage == 12 && optionsNew.Width == 600 && optionsNew.SlotId == "2" && optionsNew.SlotName == "Meu Slot" && optionsNew.ShowNames == false && optionsNew.HighlightUntil == now.AddSeconds(5) && new DisplayWidgetOptions(SlotId: "9", SlotName: "x").Normalize() is { SlotId: null, SlotName: null } && new DisplayWidgetOptions(ItemsPerPage: -3).Normalize().ItemsPerPage == 1, "slots: frame options allow 12 items and clean the slot id and name");
+    string[] twelve = Enumerable.Range(0, 12).Select(n => "id" + n).ToArray();
+    Check(WidgetPaging.PageCount(12, 12) == 1 && WidgetPaging.Page(twelve, 0, 12).Count == 12 && WidgetPaging.PageCount(14, 8) == 2 && WidgetPaging.LayoutPage(twelve, x => x, 0, 12, "customRows", twelve.Select((id, i) => new WidgetPlacement(id, i / 6, i % 6))).Count == 12, "slots: layout pages hold up to 12 items while the old 8-per-page pages still count the same");
+    var frame = new DisplaySnapshot(1, DateTimeOffset.UtcNow, true, new DisplayWidgetOptions(SlotId: "1", SlotName: "Principal"), [], true, true, true, Slots: [new("1", "Principal", true, 9), new("2", "Hardware", false, 0), new("3", "IA", true, 5)]);
+    var oldReader = JsonSerializer.Deserialize<DisplaySnapshot>(JsonSerializer.SerializeToUtf8Bytes(frame));
+    string oldShapeJson = """{"SchemaVersion":1,"CapturedAt":"2026-01-01T00:00:00Z","WidgetEnabled":true,"WidgetOptions":{"ItemsPerPage":5,"Layout":"customRows","Width":402},"Indicators":[],"MemoryNominal":true,"StackedQuotas":false,"DetailedCountdown":false}""";
+    var oldFrame = JsonSerializer.Deserialize<DisplaySnapshot>(oldShapeJson)!;
+    Check(DisplayBridge.IsFresh(frame, DateTimeOffset.UtcNow) && oldReader!.Slots!.Count == 3 && oldReader.WidgetOptions.SlotName == "Principal" && oldFrame.Slots is null && oldFrame.WidgetOptions.SlotId is null && oldFrame.WidgetOptions.ShowNames is null && !DisplayBridge.IsFresh(frame with { Slots = Enumerable.Range(0, 4).Select(n => new DisplaySlotSummary("1", "x", true, 0)).ToArray() }, DateTimeOffset.UtcNow), "slots: the frame carries a slot summary additively; a frame without the new fields still parses and a long summary is refused");
+
+    // Settings theme and corrupt values.
+    Check(Preferences.NormalizeSettingsTheme("system") == "system" && Preferences.NormalizeSettingsTheme("light") == "dark" && Preferences.NormalizeSettingsTheme(null) == "dark", "slots: the settings theme is dark or system");
+    string corruptPath = Path.Combine(slotDir, "corrupt.json"); File.WriteAllText(corruptPath, """{"SchemaVersion":1,"SettingsTheme":"neon","Indicators":[{"Id":"cpu","Label":"CPU"}],"Displays":{"WidgetSlots":[{"Id":"2","Name":"X","Rows":9,"Items":[{"Id":"cpu","Row":4,"Order":-1}]}],"WidgetKnownIds":["a","a","",null]}}""");
+    var corrupt = Preferences.Load(corruptPath);
+    Check(corrupt.SettingsTheme == "dark" && corrupt.Displays.WidgetSlots!.Count == 3 && corrupt.Displays.WidgetSlots[1].Rows == 2 && corrupt.Displays.WidgetSlots[1].Items[0] is { Row: 1, Order: 0 } && corrupt.Displays.WidgetKnownIds.Contains("a") && corrupt.Displays.WidgetKnownIds.Count(x => x == "a") == 1, "slots: corrupt slot data loads normalized instead of failing");
+}
 Console.WriteLine($"SUCCESS {count} checks; no authenticated CLI or native Windows calls executed.");
+sealed class FakeTerminal : IClaudeTerminal { public List<(string? Dir, string Work, string Script)> Opened = []; public bool Open(string? configDir, string workingDirectory, string script) { Opened.Add((configDir, workingDirectory, script)); return true; } }
+sealed class FakeProbe : Dictionary<string, ClaudeAuthStatus>, IClaudeAuthProbe { public Task<ClaudeAuthStatus?> Probe(string? configDir, CancellationToken c) => Task.FromResult(TryGetValue(configDir ?? "", out var v) ? v : null); }
