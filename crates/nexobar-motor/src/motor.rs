@@ -38,6 +38,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Erros recentes que o `estado.json` guarda.
@@ -293,6 +294,18 @@ pub struct Motor {
     /// Os arquivos da pasta que deixou de valer ainda estão lá: apagar quando os da nova
     /// estiverem gravados (partida e mudança de `publicar`).
     migracao: bool,
+    /// Fios de consulta ainda não recolhidos. O `Drop` espera por eles antes de soltar a trava.
+    consultas: Vec<JoinHandle<()>>,
+}
+
+impl Drop for Motor {
+    /// Espera as consultas em andamento (cada provedor impõe o próprio tempo limite) e só então
+    /// deixa o campo `_trava` cair: nenhum fio sobrevive ao motor nem toca a pasta sem a trava.
+    fn drop(&mut self) {
+        for fio in self.consultas.drain(..) {
+            let _ = fio.join();
+        }
+    }
 }
 
 impl fmt::Debug for Motor {
@@ -407,6 +420,8 @@ impl Motor {
             preparar_privada(&pastas.vivo)
                 .map_err(|e| ErroAbrir::Io(format!("pasta privada inacessível ({})", e.kind())))?;
         }
+        // Com a trava na mão, ninguém mais grava nas pastas do serviço.
+        let restricao = pastas.restringir();
         let mut motor = Self {
             pastas,
             ident,
@@ -438,6 +453,7 @@ impl Motor {
             adiados: HashMap::new(),
             vivo_pronta: !publicar,
             migracao: true,
+            consultas: Vec::new(),
         };
         motor.limpar_temporarios_orfaos();
         motor.log(
@@ -449,6 +465,12 @@ impl Motor {
             motor.registrar_erro(
                 inicio,
                 format!("configuração inválida, usando os padrões: {motivo}"),
+            );
+        }
+        if let Err(e) = restricao {
+            motor.registrar_erro(
+                inicio,
+                format!("permissões das pastas não ajustadas ({})", e.kind()),
             );
         }
         motor.registrar_ajustes(inicio);
@@ -809,18 +831,22 @@ impl Motor {
                 let aberta = std::thread::Builder::new()
                     .name(format!("consulta-{cliente}"))
                     .spawn(tarefa);
-                if aberta.is_err() {
-                    let _ = tx_falha.send(Retorno {
-                        id: id_falha,
-                        tentado: agora,
-                        corpo: Corpo::Falhou(Falha::indisponivel("sem thread para a consulta")),
-                    });
+                match aberta {
+                    Ok(fio) => self.consultas.push(fio),
+                    Err(_) => {
+                        let _ = tx_falha.send(Retorno {
+                            id: id_falha,
+                            tentado: agora,
+                            corpo: Corpo::Falhou(Falha::indisponivel("sem thread para a consulta")),
+                        });
+                    }
                 }
             }
         }
     }
 
     fn aplicar_retornos(&mut self, agora: i64) {
+        self.consultas.retain(|fio| !fio.is_finished());
         while let Ok(retorno) = self.rx.try_recv() {
             self.aplicar_retorno(retorno, agora);
         }

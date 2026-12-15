@@ -2,7 +2,8 @@
 //!
 //! POSIX: `File::try_lock`, que a biblioteca padrão implementa com `flock(LOCK_EX|LOCK_NB)`.
 //! Windows: abertura com `dwShareMode` 0, como o contrato pede. O sistema solta a trava quando
-//! o processo morre. O arquivo de trava não guarda PID e nunca é apagado.
+//! o processo morre. O arquivo de trava não guarda PID e nunca é apagado: apagar um arquivo
+//! travado deixa dois processos com "a trava" em inodes diferentes.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -30,9 +31,23 @@ impl std::fmt::Display for ErroTrava {
 impl std::error::Error for ErroTrava {}
 
 /// Trava mantida. Solta ao cair (`Drop`) ou quando o processo morre.
+///
+/// No POSIX, o `flock` pertence à descrição do arquivo aberto, não ao fd. Um filho entre o
+/// `fork` e o `exec` (outro fio do processo lançando um processo) herda a descrição, e o
+/// `close` do pai não solta a trava até o filho dar `exec`. Por isso o `Drop` chama `unlock`
+/// antes do `close`: a trava sai no ato, com ou sem filho segurando o fd.
 #[derive(Debug)]
 pub struct Trava {
-    _arquivo: File,
+    #[cfg_attr(windows, allow(dead_code))]
+    arquivo: File,
+}
+
+impl Drop for Trava {
+    fn drop(&mut self) {
+        // No Windows, a trava é o `dwShareMode` 0 do handle: fechar o handle a solta.
+        #[cfg(not(windows))]
+        let _ = self.arquivo.unlock();
+    }
 }
 
 #[cfg(windows)]
@@ -76,7 +91,7 @@ fn abrir(caminho: &Path) -> Result<File, ErroTrava> {
 impl Trava {
     /// Tenta pegar a trava sem esperar.
     pub fn tentar(caminho: &Path) -> Result<Self, ErroTrava> {
-        abrir(caminho).map(|_arquivo| Self { _arquivo })
+        abrir(caminho).map(|arquivo| Self { arquivo })
     }
 
     /// Espera a trava até `prazo`, com espera crescente entre 10 ms e 250 ms. Passado o prazo,
