@@ -164,7 +164,9 @@ name = "nexobar-ia"
 version = "0.0.0"
 dependencies = [
  "jiff",
+ "nexobar-armazem",
  "nexobar-contrato",
+ "nexobar-motor",
  "serde",
  "serde_json",
 ]

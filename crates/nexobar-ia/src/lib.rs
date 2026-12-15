@@ -1,15 +1,18 @@
-//! Parsers puros das cotas de IA e identidade das contas do Claude (unidade R2a).
+//! Cotas de IA do serviço: parsers puros e identidade das contas do Claude (unidade R2a) e
+//! os clientes sem terminal (unidade R2b).
 //!
-//! Sem processo e sem rede: cada parser recebe o texto que a CLI já produziu e devolve uma
-//! [`Leitura`] ou um [`Erro`]. O Claude só entra por terminal (`/usage` numa tela
-//! emulada); os outros clientes entram por JSON-RPC, texto ou `gh api`, e quem os executa é o
-//! `nexobar-ia` do R2b.
+//! Cada parser recebe o texto que a CLI já produziu e devolve uma [`Leitura`] ou um [`Erro`],
+//! sem processo e sem rede. O Claude só entra por terminal (`/usage` numa tela emulada, R2c);
+//! Codex, Kiro, Antigravity e Copilot entram por JSON-RPC, texto ou `gh api`, executados por
+//! [`clientes`] como provedores do motor.
 //!
 //! - [`tela`]: emulador da tela do terminal, só o quadro atual.
 //! - [`claude_uso`]: `/usage` do Claude, plano, telas bloqueadas e protocolo da consulta.
 //! - [`codex`], [`kiro`], [`antigravity`], [`copilot`]: respostas dos outros clientes.
 //! - [`janelas`]: [`Leitura`] em janelas do `ia.json`, com os ids canônicos do contrato.
 //! - [`contas`]: identidade e descoberta de contas do Claude, só pelo `.claude.json`.
+//! - [`clientes`]: os quatro provedores sem terminal, com queda do Kiro ACP para o v2.
+//! - [`localizar`]: onde estão as CLIs (função pura sobre home e PATH, injetável).
 //!
 //! Onde o Swift (Mac) e o C# (Windows) divergem, a escolha vem de `fixtures/ia/casos.json`.
 
@@ -18,13 +21,16 @@
 mod ansi;
 pub mod antigravity;
 pub mod claude_uso;
+pub mod clientes;
 pub mod codex;
 pub mod contas;
 pub mod copilot;
 pub mod erro;
 pub mod janelas;
 pub mod kiro;
+pub mod localizar;
 pub mod modelo;
+mod processo;
 pub mod tela;
 mod tempo;
 mod texto;
