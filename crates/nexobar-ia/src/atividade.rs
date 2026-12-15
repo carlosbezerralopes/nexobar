@@ -220,7 +220,7 @@ pub fn ler_claude(pasta_conta: &Path, procs: &[Proc], agora: i64) -> Option<Resu
         };
         if o.get("pidDomain")
             .and_then(Value::as_str)
-            .is_some_and(|d| d != dominio)
+            .is_some_and(|d| d.split(':').next() != Some(dominio))
         {
             continue;
         }
@@ -234,7 +234,7 @@ pub fn ler_claude(pasta_conta: &Path, procs: &[Proc], agora: i64) -> Option<Resu
                 }
             }
             None => {
-                if !matches!(proc_.nome().as_str(), "claude" | "node") {
+                if !matches!(proc_.nome_exato().as_str(), "claude" | "node") {
                     continue;
                 }
             }

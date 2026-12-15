@@ -20,7 +20,8 @@ use nexobar_ia::outros::{
 };
 use nexobar_ia::sessoes::{
     Proc, Processos, ProcessosDoSistema, ProcessosEmCache, ProcessosFixos, SensoresComSessoes,
-    contar_claude, e_sessao_claude, interpretar_ps, interpretar_tasklist, segundos_de_etime,
+    contar_claude, e_sessao_claude, interpretar_cim, interpretar_ps, interpretar_tasklist,
+    segundos_de_etime,
 };
 use nexobar_motor::relogio::Falso;
 use nexobar_motor::sintetico::{ProvedorSintetico, SensoresSinteticos};
@@ -309,6 +310,7 @@ fn antigravity_le_a_trajetoria_so_com_processo_vivo_e_mexida_depois_do_inicio() 
             inicio,
             linha: linha.into(),
             coleta: false,
+            imagem: None,
         }]
     };
     let agy_ = Some(Path::new("/opt/agy"));
@@ -363,6 +365,16 @@ fn binario_nativo_so_vale_com_o_caminho_do_cliente() {
 
 // ---- Claude ----
 
+/// Parte do `pidDomain` que o Claude Code grava: `plataforma:host` (`win32:maquina`).
+fn dominio_real() -> String {
+    let so = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        outro => outro,
+    };
+    format!("{so}:maquina-fixture")
+}
+
 fn sessao_claude(p: &Pasta, nome: &str, pid: u32, status: &str, inicio_s: i64, extra: &str) {
     let json = format!(
         r#"{{"pid":{pid},"cwd":"/home/private-user/private-project","status":"{status}","startedAt":{},"statusUpdatedAt":{},"prompt":"private-prompt-fixture"{extra}}}"#,
@@ -378,6 +390,7 @@ fn claude_vivo(pid: u32, inicio_s: i64) -> Proc {
         inicio: Some(inicio_s),
         linha: "/usr/bin/claude --resume".into(),
         coleta: false,
+        imagem: None,
     }
 }
 
@@ -418,6 +431,29 @@ fn claude_pid_vivo_vira_ativo_ou_aguardando_e_pid_morto_nao_conta() {
 }
 
 #[test]
+fn claude_pid_domain_no_formato_real_plataforma_dois_pontos_host_conta() {
+    let p = Pasta::nova();
+    let conta = p.0.join("conta");
+    let vivos = [claude_vivo(100, AGORA - 500)];
+    let extra = format!(r#","pidDomain":"{}""#, dominio_real());
+    sessao_claude(&p, "a", 100, "busy", AGORA - 500, &extra);
+    assert_eq!(
+        ler_claude(&conta, &vivos, AGORA).map(|r| r.situacao),
+        Some(Situacao::Ativo)
+    );
+    // outra plataforma, mesmo com host parecido, não conta
+    sessao_claude(
+        &p,
+        "a",
+        100,
+        "busy",
+        AGORA - 500,
+        r#","pidDomain":"outro-so:maquina-fixture""#,
+    );
+    assert!(ler_claude(&conta, &vivos, AGORA).is_none());
+}
+
+#[test]
 fn claude_pid_reaproveitado_pela_hora_de_inicio_nao_conta() {
     let p = Pasta::nova();
     sessao_claude(&p, "a", 100, "busy", AGORA - 500, "");
@@ -430,10 +466,12 @@ fn claude_pid_reaproveitado_pela_hora_de_inicio_nao_conta() {
         inicio: None,
         linha: linha.into(),
         coleta: false,
+        imagem: None,
     };
     assert!(ler_claude(&conta, &[sem_hora("claude.exe")], AGORA).is_some());
     assert!(ler_claude(&conta, &[sem_hora("node.exe")], AGORA).is_some());
     assert!(ler_claude(&conta, &[sem_hora("chrome.exe")], AGORA).is_none());
+    assert!(ler_claude(&conta, &[sem_hora("Claude.exe")], AGORA).is_none());
 }
 
 #[test]
@@ -646,7 +684,36 @@ fn claude_sessoes_conta_como_o_telemetria_sh() {
     assert!(!e_sessao_claude(&arvore[3]));
     assert_eq!(contar_claude(&[]), 0);
     assert!(e_sessao_claude(&p(12, r"C:\Users\x\claude.exe")));
-    assert!(e_sessao_claude(&p(13, "Claude.EXE")));
+    // o aplicativo Claude Desktop e o helper não são sessão (o telemetria.sh compara com `claude`)
+    assert!(!e_sessao_claude(&p(13, "Claude.EXE")));
+    assert!(!e_sessao_claude(&p(
+        14,
+        "/Applications/Claude.app/Contents/MacOS/Claude"
+    )));
+    assert!(!e_sessao_claude(&p(
+        15,
+        "/Applications/Claude.app/Contents/Frameworks/Claude Helper"
+    )));
+}
+
+#[test]
+fn claude_sessoes_no_windows_exclui_o_claude_desktop_pelo_caminho() {
+    let saida = "6148\tClaude.exe\t1797289565205\tC:\\Program Files\\WindowsApps\\Claude_1.0_x64__abc\\app\\Claude.exe\r\n\
+15840\tClaude.exe\t1797289565594\tC:\\Program Files\\WindowsApps\\Claude_1.0_x64__abc\\app\\Claude.exe\r\n\
+22212\tclaude.exe\t1797289575040\tC:\\Users\\x\\AppData\\Local\\Claude-Data\\c\\claude-code\\2.1.0\\h\\claude.exe\r\n\
+12584\tclaude.exe\t1797289913985\tC:\\Users\\x\\AppData\\Local\\Claude-Data\\c\\claude-code\\2.1.0\\h\\claude.exe\r\n\
+31\tsystem\t\t\r\n\
+lixo\r\n";
+    let procs = interpretar_cim(saida);
+    assert_eq!(procs.len(), 5);
+    assert_eq!(procs[2].inicio, Some(1_797_289_575));
+    assert_eq!(procs[4].inicio, None);
+    assert_eq!(contar_claude(&procs), 2);
+    // mesmo com o nome em minúsculas, a imagem em WindowsApps é o Desktop
+    let mut desktop = p(40, "claude.exe");
+    desktop.imagem =
+        Some(r"C:\Program Files\WindowsApps\Claude_1.0_x64__abc\app\claude.exe".into());
+    assert!(!e_sessao_claude(&desktop));
 }
 
 #[test]

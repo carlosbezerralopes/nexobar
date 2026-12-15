@@ -19,6 +19,9 @@ pub struct Proc {
     pub linha: String,
     /// O ambiente leva `IA_CONTAS_COLETA=1`: é a coleta de contas do próprio serviço.
     pub coleta: bool,
+    /// Caminho completo da imagem, quando o sistema o informa (Windows, por CIM). A `linha`
+    /// não serve: um caminho com espaço quebraria a primeira palavra.
+    pub imagem: Option<String>,
 }
 
 impl Proc {
@@ -29,6 +32,7 @@ impl Proc {
             inicio: None,
             linha: linha.to_string(),
             coleta: false,
+            imagem: None,
         }
     }
 
@@ -36,18 +40,37 @@ impl Proc {
     pub fn nome(&self) -> String {
         nome_base(self.linha.split_whitespace().next().unwrap_or(""))
     }
+
+    /// Executável sem pasta e sem `.exe`, respeitando as maiúsculas: `claude` não é `Claude`
+    /// (o aplicativo Claude Desktop e o `Claude Helper`), como no `telemetria.sh`.
+    pub fn nome_exato(&self) -> String {
+        nome_base_exato(self.linha.split_whitespace().next().unwrap_or(""))
+    }
 }
 
 fn normalizar(caminho: &str) -> String {
     caminho.replace('\\', "/")
 }
 
-fn nome_base(executavel: &str) -> String {
+fn nome_base_exato(executavel: &str) -> String {
     let n = normalizar(executavel);
-    let base = n.rsplit('/').next().unwrap_or("").to_lowercase();
-    base.strip_suffix(".exe")
-        .map(str::to_string)
-        .unwrap_or(base)
+    let base = n.rsplit('/').next().unwrap_or("");
+    let sem_exe = match base.len().checked_sub(4).and_then(|i| base.get(i..)) {
+        Some(fim) if fim.eq_ignore_ascii_case(".exe") => &base[..base.len() - 4],
+        _ => base,
+    };
+    sem_exe.to_string()
+}
+
+fn nome_base(executavel: &str) -> String {
+    nome_base_exato(executavel).to_lowercase()
+}
+
+/// A imagem é do aplicativo Claude Desktop (MSIX em `WindowsApps` ou o instalador antigo em
+/// `AnthropicClaude`), não do Claude Code.
+fn imagem_do_claude_desktop(imagem: &str) -> bool {
+    let n = normalizar(imagem).to_lowercase();
+    n.contains("/windowsapps/claude_") || n.contains("/anthropicclaude/")
 }
 
 /// Fonte da lista de processos.
@@ -103,16 +126,19 @@ impl Processos for ProcessosEmCache {
 }
 
 /// A linha é de um processo `claude` que conta como sessão: o executável é `claude` (ou está em
-/// `.../claude/versions/...`), sem `remote-control` e sem ser a coleta das contas.
+/// `.../claude/versions/...`), com esse nome em minúsculas (o `telemetria.sh` compara assim, e
+/// `Claude`/`Claude Helper` são o aplicativo), sem `remote-control`, sem ser a coleta das contas
+/// e, onde a imagem é conhecida, sem ser do Claude Desktop.
 pub fn e_sessao_claude(p: &Proc) -> bool {
     let mut palavras = p.linha.split_whitespace();
     let Some(primeiro) = palavras.next() else {
         return false;
     };
     let eh_claude =
-        nome_base(primeiro) == "claude" || normalizar(primeiro).contains("/claude/versions/");
+        nome_base_exato(primeiro) == "claude" || normalizar(primeiro).contains("/claude/versions/");
     let remoto = palavras.any(|w| w == "remote-control");
-    eh_claude && !remoto && !p.coleta && nome_base(primeiro) != "ia-contas-claude"
+    let desktop = p.imagem.as_deref().is_some_and(imagem_do_claude_desktop);
+    eh_claude && !remoto && !desktop && !p.coleta && nome_base(primeiro) != "ia-contas-claude"
 }
 
 /// `claude_sessoes`: quantos processos contam como sessão.
@@ -190,6 +216,7 @@ pub fn interpretar_ps(saida: &str, agora: i64) -> Vec<Proc> {
                 inicio: Some(agora - etime),
                 linha: resto.to_string(),
                 coleta: false,
+                imagem: None,
             })
         })
         .collect()
@@ -206,6 +233,62 @@ pub fn interpretar_tasklist(saida: &str) -> Vec<Proc> {
             (!nome.is_empty()).then(|| Proc::simples(pid, nome))
         })
         .collect()
+}
+
+/// Saída do script de [`SCRIPT_CIM`]: `pid<TAB>nome<TAB>início em ms<TAB>caminho` por linha.
+/// A `linha` leva o nome da imagem (sem o caminho, que pode ter espaço); o caminho vai em
+/// `imagem`. O nome é o do arquivo em disco (`claude.exe` do Claude Code, `Claude.exe` do Desktop).
+pub fn interpretar_cim(saida: &str) -> Vec<Proc> {
+    saida
+        .lines()
+        .filter_map(|linha| {
+            let mut c = linha.trim_end_matches('\r').split('\t');
+            let pid = c.next()?.trim().parse::<u32>().ok()?;
+            let nome = c.next()?.trim();
+            let inicio = c.next()?.trim().parse::<i64>().ok().map(|ms| ms / 1000);
+            let imagem = c.next().map(str::trim).filter(|s| !s.is_empty());
+            (!nome.is_empty()).then(|| Proc {
+                pid,
+                inicio,
+                linha: nome.to_string(),
+                coleta: false,
+                imagem: imagem.map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+/// Lista os processos do Windows com início e caminho (o `tasklist` não os traz).
+const SCRIPT_CIM: &str = "Get-CimInstance Win32_Process -Property ProcessId,Name,CreationDate,ExecutablePath | ForEach-Object { @($_.ProcessId, $_.Name, $(if ($_.CreationDate) { [DateTimeOffset]::new($_.CreationDate).ToUnixTimeMilliseconds() }), $_.ExecutablePath) -join [char]9 }";
+
+#[cfg(windows)]
+fn processos_windows() -> Vec<Proc> {
+    use std::os::windows::process::CommandExt;
+    let rodar = |programa: &str, args: &[&str]| {
+        let mut c = std::process::Command::new(programa);
+        c.args(args).creation_flags(0x0800_0000);
+        c.output().ok().filter(|o| o.status.success())
+    };
+    for shell in ["pwsh", "powershell"] {
+        if let Some(o) = rodar(
+            shell,
+            &["-NoProfile", "-NonInteractive", "-Command", SCRIPT_CIM],
+        ) {
+            let lista = interpretar_cim(&String::from_utf8_lossy(&o.stdout));
+            if !lista.is_empty() {
+                return lista;
+            }
+        }
+    }
+    match rodar("tasklist", &["/FO", "CSV", "/NH"]) {
+        Some(o) => interpretar_tasklist(&String::from_utf8_lossy(&o.stdout)),
+        None => Vec::new(),
+    }
+}
+
+#[cfg(not(windows))]
+fn processos_windows() -> Vec<Proc> {
+    Vec::new()
 }
 
 /// `IA_CONTAS_COLETA=1` no ambiente do processo (só onde o sistema deixa ler: Linux).
@@ -229,19 +312,7 @@ impl Processos for ProcessosDoSistema {
     fn listar(&self) -> Vec<Proc> {
         let agora = agora_epoch();
         if cfg!(windows) {
-            let mut c = std::process::Command::new("tasklist");
-            c.args(["/FO", "CSV", "/NH"]);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                c.creation_flags(0x0800_0000);
-            }
-            return match c.output() {
-                Ok(o) if o.status.success() => {
-                    interpretar_tasklist(&String::from_utf8_lossy(&o.stdout))
-                }
-                _ => Vec::new(),
-            };
+            return processos_windows();
         }
         let saida = std::process::Command::new("ps")
             .args(["-eo", "pid=,etime=,args="])

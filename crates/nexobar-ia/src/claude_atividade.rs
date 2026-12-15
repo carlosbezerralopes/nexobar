@@ -8,7 +8,13 @@ use crate::sessoes::Processos;
 use nexobar_contrato::Servico;
 use nexobar_motor::{Atividade, ContaAlvo, Falha, LeituraIa, Provedor};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// A descoberta de contas extras relê vários arquivos; o mapa `id` -> pasta dura 60 s.
+const VALIDADE_MAPA: Duration = Duration::from_secs(60);
+
+type Mapa = Vec<(String, PathBuf)>;
 
 /// Pasta de configuração da conta: `claude` é a principal (`<home>/.claude`); `claude:<hash8>` é
 /// a conta extra que a descoberta acha com esse `id`.
@@ -45,6 +51,7 @@ pub struct ClaudeComAtividade {
     dirs_ambiente: Vec<PathBuf>,
     registradas: Vec<PathBuf>,
     processos: Arc<dyn Processos>,
+    mapa: Mutex<Option<(Instant, Mapa)>>,
 }
 
 impl ClaudeComAtividade {
@@ -62,7 +69,27 @@ impl ClaudeComAtividade {
             dirs_ambiente,
             registradas,
             processos,
+            mapa: Mutex::new(None),
         }
+    }
+
+    fn pasta(&self, id: &str) -> Option<PathBuf> {
+        if id == "claude" {
+            return Some(pasta_principal(&self.home));
+        }
+        let mut g = self.mapa.lock().ok()?;
+        if g.as_ref().is_none_or(|(t, _)| t.elapsed() >= VALIDADE_MAPA) {
+            let novo = descobrir(&self.home, &self.dirs_ambiente, &self.registradas, &[])
+                .into_iter()
+                .map(|c| (c.id, c.pasta))
+                .collect();
+            *g = Some((Instant::now(), novo));
+        }
+        g.as_ref()?
+            .1
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, p)| p.clone())
     }
 }
 
@@ -80,12 +107,7 @@ impl Provedor for ClaudeComAtividade {
     }
 
     fn atividade(&self, conta: &ContaAlvo, agora: i64) -> Option<Atividade> {
-        let pasta = pasta_da_conta(
-            &conta.id,
-            &self.home,
-            &self.dirs_ambiente,
-            &self.registradas,
-        )?;
+        let pasta = self.pasta(&conta.id)?;
         atividade_da_conta(&pasta, self.processos.as_ref(), agora)
     }
 }

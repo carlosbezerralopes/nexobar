@@ -56,9 +56,9 @@ const ADIADOS_ATE_ERRO: u32 = 3;
 const IDADE_TMP_CONFIG: Duration = Duration::from_secs(60);
 /// O motor pergunta aos provedores quais contas existem a cada minuto.
 const INTERVALO_DESCOBERTA_S: i64 = 60;
-/// Intervalo do laço de [`Motor::executar`]: varre pedidos e `servico.json` a cada segundo.
 /// Intervalo da leitura de atividade das sessões locais.
 const INTERVALO_ATIVIDADE_S: i64 = 10;
+/// Intervalo do laço de [`Motor::executar`]: varre pedidos e `servico.json` a cada segundo.
 const PASSO: Duration = Duration::from_secs(1);
 
 /// Quem o serviço diz que é.
