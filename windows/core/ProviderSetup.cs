@@ -21,7 +21,8 @@ public static class ProviderSetup
     // Short text for the widget cell, replacing the bare "indisponível".
     public static string UnavailableText(string id) => (ClaudeSources.IsClaudeId(id) ? "claude" : id) switch
     {
-        "claude" or "codex" or "kiro" or "antigravity" => "indisponível · login na CLI",
+        "claude" => "indisponível · login na CLI",
+        "codex" or "kiro" or "antigravity" => "cota indisponível",
         "copilot" => "indisponível · login no gh",
         _ when IsProvider(id) => "sem leitura no Windows",
         _ => "indisponível"
