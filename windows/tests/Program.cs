@@ -885,6 +885,7 @@ foreach (var (input, expected) in new[] { (-1,0), (0,0), (4,4), (12,12), (13,12)
         !AppProtocol.IsOwned(Cmd(root + @"\versions\0.8.0\x\NexoBar.exe"), root) && !AppProtocol.IsOwned(Cmd(root + @"\versions\NexoBar.exe"), root) && !AppProtocol.IsOwned(Cmd(root + @"2\versions\0.8.0\NexoBar.exe"), root), "protocol: IsOwned refuses other roots, other names, .., relative paths and invalid versions");
     Check(AppProtocol.NeedsRepair(Cmd(oldExe), exe, root) && !AppProtocol.NeedsRepair(Cmd(exe), exe, root) && !AppProtocol.NeedsRepair(Cmd(exe), exe.ToUpperInvariant(), root) && !AppProtocol.NeedsRepair(Cmd(spaced), exe, root) && !AppProtocol.NeedsRepair(Cmd(oldExe), spaced, root) && !AppProtocol.NeedsRepair(null, exe, root) && !AppProtocol.NeedsRepair(Cmd(oldExe), @"C:\Other\versions\0.8.0\NexoBar.exe", root), "protocol: NeedsRepair only for our older command while a versioned copy runs");
 }
+ServiceTests.Run(directory, Check);
 Console.WriteLine($"SUCCESS {count} checks; no authenticated CLI or native Windows calls executed.");
 sealed class FakeTerminal : IClaudeTerminal { public List<(string? Dir, string Work, string Script)> Opened = []; public bool Open(string? configDir, string workingDirectory, string script) { Opened.Add((configDir, workingDirectory, script)); return true; } }
 sealed class FakeProbe : Dictionary<string, ClaudeAuthStatus>, IClaudeAuthProbe { public Task<ClaudeAuthStatus?> Probe(string? configDir, CancellationToken c) => Task.FromResult(TryGetValue(configDir ?? "", out var v) ? v : null); }

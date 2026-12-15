@@ -51,6 +51,8 @@ internal sealed class DetailWindow : Window
                 foreach (string line in Presentation.GpuMemoryLines(reading)) panel.Children.Add(Text(line, 14));
             else if (reading.UsedBytes is not null || reading.TotalBytes is not null)
                 panel.Children.Add(Text(Presentation.Bytes(reading.UsedBytes) + " em uso / " + Presentation.Bytes(reading.TotalBytes) + " total", 14));
+            // The service reports a disk's free space without its capacity.
+            else if (reading.FreeBytes is { } free) panel.Children.Add(Text(Presentation.Size(free) + " livres", 14));
             if (reading.Id != "memory") panel.Children.Add(Text(reading.Temperature is { } t ? $"Temperatura: {t:0.#} °C" : "Temperatura indisponível"));
             var samples = getHistory();
             panel.Children.Add(new HistoryChart(samples, Foreground) { Height = 140, Margin = new Thickness(0, 12, 0, 0) });
