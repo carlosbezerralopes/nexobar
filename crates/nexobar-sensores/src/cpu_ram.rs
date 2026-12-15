@@ -1,4 +1,4 @@
-//! Cálculo puro de CPU, RAM e uptime. Os números vêm de `GetSystemTimes` e `GlobalMemoryStatusEx`.
+//! Cálculo puro de CPU, RAM e uptime. Os números vêm de `GetSystemTimes` e `GlobalMemoryStatusEx` (Windows) ou do `/proc` (Linux).
 
 use nexobar_contrato::medida::Medida;
 use nexobar_contrato::nulavel::Nulavel;
@@ -6,6 +6,10 @@ use nexobar_contrato::nulavel::Nulavel;
 const GIB: f64 = 1_073_741_824.0;
 /// Texto do `motivo` do `cpu` quando a temperatura não chegou (ela vem do helper elevado).
 pub const MOTIVO_SEM_TEMPERATURA_CPU: &str = "temperatura exige o servico NexoBar Sensores";
+
+/// Texto do `motivo` do `cpu` no Linux quando nenhum hwmon de CPU (`k10temp`, `coretemp`,
+/// `zenpower`) tem leitura.
+pub const MOTIVO_SEM_TEMPERATURA_CPU_LINUX: &str = "sensor de temperatura indisponivel";
 
 /// Amostra de `GetSystemTimes`, em unidades de 100 ns. `nucleo` inclui o tempo ocioso.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
