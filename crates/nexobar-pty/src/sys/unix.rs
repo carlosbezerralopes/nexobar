@@ -13,8 +13,10 @@
 //!    segure o slave não prende o encerramento. `EIO` (slave fechado) vale como fim do fluxo.
 //! 5. Encerramento: mata o grupo, colhe a raiz (até 2 s), fecha a entrada, para e junta a
 //!    drenagem, sai do registro.
-//! 6. O pgid fica num `Mutex<Option<i32>>`, zerado sob o mesmo lock antes de a raiz ser
-//!    colhida pela última vez: `Pty::encerrar` (outra thread) nunca sinaliza um pgid reciclado.
+//! 6. O pgid fica num `Mutex<Option<i32>>`, zerado sob o lock quando a sessão fecha. Corrida
+//!    residual (a mesma do `nexobar-ia`): se a raiz já foi colhida pelo `try_wait` e o grupo
+//!    está vazio, um `Pty::encerrar` concorrente sinalizaria um pid que poderia ter outro dono;
+//!    com o grupo ainda vivo, o pid fica reservado e o sinal é seguro.
 
 use crate::{
     Acao, Cancelamento, Consulta, ErroPty, Observador, PEDIDO_USAGE, PRAZO_MAXIMO, Pty,
@@ -299,8 +301,9 @@ impl Sessao<'_> {
                 .as_mut()
                 .is_some_and(|f| matches!(f.try_wait(), Ok(Some(_))))
             {
-                // Entrega a saída que ainda estava no pty antes de concluir que o cliente saiu.
-                return Err(ErroPty::ClienteEncerrou);
+                // `encerrar` e o cancelamento matam o grupo: a causa é a deles, não a saída
+                // espontânea do cliente.
+                return Err(interromper(self.pty).unwrap_or(ErroPty::ClienteEncerrou));
             }
             std::thread::sleep(PASSO);
         }

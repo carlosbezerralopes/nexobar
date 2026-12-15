@@ -269,10 +269,9 @@ pub struct Hwmon {
     pub temp1_mc: Option<i64>,
     /// `fan*_input`, em RPM, na ordem numérica.
     pub ventoinhas: Vec<u32>,
-    /// Nome do controlador: o último componente do caminho real de `device` (`nvme0`).
-    pub controlador: Option<String>,
-    /// Discos que `device/block` lista (`drivetemp`).
-    pub discos: Vec<String>,
+    /// Caminho real de `device` (ancestral do dispositivo de bloco que o sensor mede). Pode ser
+    /// o controlador (`.../nvme/nvme0`) ou a função PCI, conforme o kernel.
+    pub dispositivo: Option<String>,
 }
 
 /// Faixa que o contrato aceita para temperatura (a mesma do Windows).
@@ -303,19 +302,18 @@ pub fn ventoinhas(hwmons: &[Hwmon]) -> Option<Vec<u32>> {
     None
 }
 
-/// Temperatura do disco `disco` (`nvme0n1`, `sda`): o hwmon `nvme` do controlador do próprio
-/// disco, ou o `drivetemp` que lista o disco. Nunca o hwmon de outro disco.
-pub fn temperatura_disco(hwmons: &[Hwmon], disco: &str) -> Option<f64> {
+/// Temperatura do disco cujo caminho real em `/sys/class/block` é `disco_real`: o hwmon `nvme`
+/// ou `drivetemp` cujo `device` é ancestral desse caminho (comparação por componente: `nvme1`
+/// não vale para `nvme10n1`). Nunca o hwmon de outro disco.
+pub fn temperatura_disco(hwmons: &[Hwmon], disco_real: &str) -> Option<f64> {
+    let disco = std::path::Path::new(disco_real);
     hwmons
         .iter()
-        .filter(|h| match h.nome.as_str() {
-            "nvme" => h.controlador.as_deref().is_some_and(|c| {
-                disco.strip_prefix(c).is_some_and(|r| {
-                    r.starts_with('n') && r[1..].bytes().all(|b| b.is_ascii_digit()) && r.len() > 1
-                })
-            }),
-            "drivetemp" => h.discos.iter().any(|d| d == disco),
-            _ => false,
+        .filter(|h| matches!(h.nome.as_str(), "nvme" | "drivetemp"))
+        .filter(|h| {
+            h.dispositivo
+                .as_deref()
+                .is_some_and(|d| disco.starts_with(d))
         })
         .find_map(|h| h.temp1_mc.and_then(temperatura_valida))
 }
@@ -688,29 +686,62 @@ mod testes {
     }
 
     #[test]
-    fn temperatura_do_disco_so_do_proprio_controlador() {
-        let nvme = |c: &str, t: i64| Hwmon {
-            nome: "nvme".into(),
+    fn temperatura_do_disco_por_ancestralidade() {
+        let hw = |nome: &str, dev: &str, t: i64| Hwmon {
+            nome: nome.into(),
             temp1_mc: Some(t),
-            controlador: Some(c.into()),
+            dispositivo: Some(dev.into()),
             ..Hwmon::default()
         };
+        let pci = "/sys/devices/pci0000:00/0000:00:1d.0/0000:3d:00.0";
         let h = [
-            nvme("nvme1", 41_000),
-            nvme("nvme0", 36_850),
-            Hwmon {
-                nome: "drivetemp".into(),
-                temp1_mc: Some(33_000),
-                discos: vec!["sda".into()],
-                ..Hwmon::default()
-            },
+            // `device` aponta para o controlador (forma comum)...
+            hw("nvme", &format!("{pci}/nvme/nvme1"), 41_000),
+            hw("nvme", &format!("{pci}/nvme/nvme0"), 36_850),
+            // ...ou para a função PCI (outra forma, vista em kernels diferentes).
+            hw(
+                "nvme",
+                "/sys/devices/pci0000:00/0000:00:1c.0/0000:05:00.0",
+                44_000,
+            ),
+            hw(
+                "drivetemp",
+                "/sys/devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0",
+                33_000,
+            ),
         ];
-        assert_eq!(temperatura_disco(&h, "nvme0n1"), Some(36.85));
-        assert_eq!(temperatura_disco(&h, "nvme1n1"), Some(41.0));
-        assert_eq!(temperatura_disco(&h, "nvme2n1"), None);
-        assert_eq!(temperatura_disco(&h, "sda"), Some(33.0));
-        // `nvme1` não vale para `nvme10n1`.
-        assert_eq!(temperatura_disco(&h, "nvme10n1"), None);
+        let d = |c: &str| format!("{pci}/nvme/{c}");
+        assert_eq!(
+            temperatura_disco(&h, &format!("{}/nvme0n1", d("nvme0"))),
+            Some(36.85)
+        );
+        assert_eq!(
+            temperatura_disco(&h, &format!("{}/nvme1n1", d("nvme1"))),
+            Some(41.0)
+        );
+        assert_eq!(
+            temperatura_disco(
+                &h,
+                "/sys/devices/pci0000:00/0000:00:1c.0/0000:05:00.0/nvme/nvme2/nvme2n1"
+            ),
+            Some(44.0)
+        );
+        assert_eq!(
+            temperatura_disco(
+                &h,
+                "/sys/devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/block/sda"
+            ),
+            Some(33.0)
+        );
+        // `nvme1` não é ancestral de `nvme10n1`; disco sem hwmon fica sem leitura.
+        assert_eq!(
+            temperatura_disco(&h, &format!("{pci}/nvme/nvme10/nvme10n1")),
+            None
+        );
+        assert_eq!(
+            temperatura_disco(&h, "/sys/devices/virtual/block/dm-0"),
+            None
+        );
     }
 
     #[test]

@@ -48,6 +48,8 @@ mod unix {
         }
         let raiz = pasta_isolada("ciclo");
         caso(&raiz, "success", "aquecimento");
+        caso(&raiz, "startup-failure", "aquecimento-falha");
+        let inicial = descritores();
         for modo in [
             "success",
             "trust",
@@ -62,7 +64,21 @@ mod unix {
         ] {
             caso(&raiz, modo, modo);
         }
+        let depois_do_ciclo = descritores();
+        println!(
+            "Descritores depois do aquecimento: {inicial}; depois do ciclo: {depois_do_ciclo}"
+        );
+        conferir(
+            depois_do_ciclo <= inicial + 5,
+            "contagem de descritores limitada depois do ciclo",
+        );
         sem_orfaos(&raiz, 50);
+        let final_ = descritores();
+        println!("Descritores depois de 50 consultas: {final_}");
+        conferir(
+            final_ <= inicial + 5,
+            "contagem de descritores limitada depois de 50 consultas",
+        );
         let _ = fs::remove_dir_all(&raiz);
         println!(
             "SUCCESS {} verificações; só processos sintéticos; nenhum cliente autenticado.",
@@ -79,6 +95,17 @@ mod unix {
         let p = std::env::temp_dir().join(format!("nexobar-pty-{nome}-{}-{n}", std::process::id()));
         fs::create_dir_all(&p).expect("pasta temporária");
         p
+    }
+
+    /// Descritores abertos deste processo (`/proc/self/fd` no Linux, `/dev/fd` no macOS). A
+    /// leitura do diretório abre um descritor próprio, igual nas duas contagens.
+    fn descritores() -> usize {
+        let pasta = if cfg!(target_os = "linux") {
+            "/proc/self/fd"
+        } else {
+            "/dev/fd"
+        };
+        fs::read_dir(pasta).map_or(0, Iterator::count)
     }
 
     // ---------------------------------------------------------------- cliente sintético

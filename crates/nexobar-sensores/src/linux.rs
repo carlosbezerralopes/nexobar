@@ -102,11 +102,9 @@ fn hwmons() -> Vec<Hwmon> {
                     .unwrap_or_default(),
                 temp1_mc: ler_num(d.join("temp1_input")),
                 ventoinhas: fans.into_iter().map(|(_, v)| v).collect(),
-                controlador: fs::canonicalize(&device).ok().map(|p| nome_de(&p)),
-                discos: listar(device.join("block"))
-                    .iter()
-                    .map(|p| nome_de(p))
-                    .collect(),
+                dispositivo: fs::canonicalize(&device)
+                    .ok()
+                    .map(|p| p.to_string_lossy().into_owned()),
             }
         })
         .collect()
@@ -397,7 +395,9 @@ impl SensoresLinux {
                 ),
                 livre_bytes,
                 atividade,
-                temp: procfs::temperatura_disco(hw, d),
+                temp: fs::canonicalize(format!("/sys/class/block/{d}"))
+                    .ok()
+                    .and_then(|r| procfs::temperatura_disco(hw, &r.to_string_lossy())),
             });
         }
         self.blocos.retain(|d, _| vistos.contains(d));

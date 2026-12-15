@@ -104,6 +104,13 @@ fn unidade(
         "ExecStart={} servico\n",
         citar(caminho_texto(executavel)?, true)?
     ));
+    // O PATH do `systemd --user` é mínimo. Este é o mesmo dos serviços do worker (`bootstrap.sh`),
+    // sem o CUDA: as CLIs de IA instaladas em `~/.local/bin` e `~/.cargo/bin` continuam achadas.
+    // `%h` é a home da unidade. CLI instalada por nvm ou npm-global fora desses caminhos não é
+    // achada: o sintoma é o provedor `indisponível` só sob o systemd.
+    u.push_str(
+        "Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n",
+    );
     for (chave, pasta) in [
         ("TELEMETRIA_DIR", telemetria_dir),
         ("NEXOBAR_CONFIG", config_dir),
@@ -256,7 +263,7 @@ mod testes {
         let u = unidade(Path::new("/home/u/.local/bin/nexobar"), None, None).unwrap();
         assert_eq!(
             u,
-            "[Unit]\nDescription=NexoBar: serviço de telemetria\n\n[Service]\nType=simple\nExecStart=\"/home/u/.local/bin/nexobar\" servico\nRestart=always\nRestartSec=5\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=default.target\n"
+            "[Unit]\nDescription=NexoBar: serviço de telemetria\n\n[Service]\nType=simple\nExecStart=\"/home/u/.local/bin/nexobar\" servico\nEnvironment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nRestart=always\nRestartSec=5\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=default.target\n"
         );
     }
 
