@@ -79,7 +79,6 @@ mod windows {
             "startup-failure",
         ] {
             caso(&raiz, modo, modo);
-            println!("handles depois de {modo}: {}", handles());
         }
         let final_ = handles();
         println!("Handles depois do aquecimento: {inicial}; depois do ciclo: {final_}");

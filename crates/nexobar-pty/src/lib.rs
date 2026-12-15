@@ -50,7 +50,8 @@ pub const ARGUMENTOS_CLAUDE: &[&str] = &[
     r#"{"disableRemoteControl":true,"remoteControlAtStartup":false}"#,
 ];
 
-/// O que abrir no terminal.
+/// O que abrir no terminal. Fora dos testes, monte só por [`Consulta::claude`]: os campos são
+/// abertos para o cliente sintético, não para preferências nem argumentos de usuário.
 #[derive(Debug, Clone)]
 pub struct Consulta {
     /// Executável nativo. Nenhuma shell é usada.
@@ -173,6 +174,7 @@ impl Cancelamento {
 pub struct Pty {
     registro: Mutex<Registro>,
     encerrado: AtomicBool,
+    #[cfg_attr(not(windows), allow(dead_code))]
     proximo: AtomicU64,
 }
 
@@ -224,6 +226,7 @@ impl Pty {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn foi_encerrado(&self) -> bool {
         self.encerrado.load(Ordering::SeqCst)
     }
