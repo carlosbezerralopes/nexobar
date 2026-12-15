@@ -292,6 +292,7 @@ pub fn interpretar_cim_do_servico(saida: &str, servico: Option<u32>) -> Vec<Proc
 }
 
 /// Lista os processos do Windows com início, caminho e pai (o `tasklist` não os traz).
+#[cfg(windows)]
 const SCRIPT_CIM: &str = "Get-CimInstance Win32_Process -Property ProcessId,Name,CreationDate,ExecutablePath,ParentProcessId | ForEach-Object { @($_.ProcessId, $_.Name, $(if ($_.CreationDate) { [DateTimeOffset]::new($_.CreationDate).ToUnixTimeMilliseconds() }), $_.ExecutablePath, $_.ParentProcessId) -join [char]9 }";
 
 /// Prazo do `pwsh`: WMI travado não pode prender o laço do motor.
