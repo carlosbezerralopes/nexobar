@@ -8,6 +8,9 @@
   armazém do usuário (Cert:\CurrentUser\My) durante a assinatura, sem permitir exportação, e sai no fim.
   Nada de material privado fica no repositório nem no pacote.
 
+  Com -CertificateThumbprint, o script assina com um certificado que já está em Cert:\CurrentUser\My
+  (importado antes, uma vez, sem chave exportável): não lê o cofre, não importa e não remove o certificado.
+
   Uso:
     pwsh -NoProfile -File windows/widbar/sign.ps1 -Package <unsigned.msix> -Output <signed.msix>
     pwsh -NoProfile -File windows/widbar/sign.ps1 -ArtifactsDirectory <pasta> -ResolveToolOnly
@@ -27,6 +30,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Resolve')][switch]$ResolveToolOnly,
     [string]$PfxPath,
     [securestring]$PfxPassword,
+    [string]$CertificateThumbprint,
     [string]$TimestampUrl = 'http://timestamp.digicert.com',
     [string]$SignToolPath,
     [string]$ArtifactsDirectory,
@@ -93,7 +97,8 @@ if ($ResolveToolOnly) {
 }
 
 $cleanup = @()
-if (!$PfxPath) {
+if ($CertificateThumbprint -and $PfxPath) { throw 'Use -CertificateThumbprint ou -PfxPath, não os dois.' }
+if (!$PfxPath -and !$CertificateThumbprint) {
     $cofre = Join-Path $HOME '.agents/scripts/_comum/cofre.ps1'
     if (!(Test-Path $cofre)) { throw 'Sem -PfxPath e sem o cofre do ~/.agents nesta máquina.' }
     . $cofre
@@ -105,8 +110,16 @@ if (!$PfxPath) {
     $PfxPassword = ConvertTo-SecureString $plain -AsPlainText -Force; $plain = $null
 }
 $imported = $null
+$importedHere = $false
 try {
-    $imported = Import-PfxCertificate -FilePath $PfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $PfxPassword
+    if ($CertificateThumbprint) {
+        $imported = Get-Item -LiteralPath "Cert:\CurrentUser\My\$($CertificateThumbprint -replace '\s','')" -ErrorAction SilentlyContinue
+        if (!$imported -or !$imported.HasPrivateKey) { throw "Certificado $CertificateThumbprint ausente de Cert:\CurrentUser\My ou sem chave privada." }
+    }
+    else {
+        $imported = Import-PfxCertificate -FilePath $PfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $PfxPassword
+        $importedHere = $true
+    }
     if ($imported.Subject -ne $Subject) { throw "Subject do certificado ($($imported.Subject)) diferente do publisher ($Subject)." }
     if ($imported.NotAfter -lt [DateTime]::Now.AddYears(1)) { throw "Certificado vence em $($imported.NotAfter.ToString('d')); gere outro." }
     New-Item -ItemType Directory -Force (Split-Path ([IO.Path]::GetFullPath($Output)) -Parent) | Out-Null
@@ -120,6 +133,6 @@ try {
         timestamper = $signature.TimeStamperCertificate.Subject; status = [string]$signature.Status } | ConvertTo-Json
 }
 finally {
-    if ($imported) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($imported.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue }
+    if ($imported -and $importedHere) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($imported.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue }
     foreach ($path in $cleanup) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
 }
