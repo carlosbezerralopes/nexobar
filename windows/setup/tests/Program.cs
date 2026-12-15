@@ -212,10 +212,12 @@ Check(!InstallTransaction.RemoveProtocolIfOwned(pNewEnv), "protocol: remove with
 // ---- W5: serviço (seção 5.4), argumentos, escolhas do /silent, config e /check ----
 string NucleoExe(InstallEnvironment e, string v) => Path.Combine(e.Root, "versions", v, "nucleo", "nexobar-servico.exe");
 TaskDefinition DefOf(InstallEnvironment e, string v) => ServiceLayout.Definition(Path.Combine(e.Root, "versions", v));
-void SeedOld(InstallEnvironment e, string version, int ageDays)
+// installedDaysAgo: when the folder was installed; replacedDaysAgo: the marker written when a newer version replaced it (null = no marker yet).
+void SeedOld(InstallEnvironment e, string version, int installedDaysAgo, int? replacedDaysAgo = null)
 {
     string folder = Path.Combine(e.Root, "versions", version); Directory.CreateDirectory(Path.Combine(folder, "nucleo"));
-    File.WriteAllText(Path.Combine(folder, "nucleo", "nexobar-servico.exe"), "old " + version); Directory.SetCreationTimeUtc(folder, DateTime.UtcNow.AddDays(-ageDays));
+    File.WriteAllText(Path.Combine(folder, "nucleo", "nexobar-servico.exe"), "old " + version); Directory.SetCreationTimeUtc(folder, DateTime.UtcNow.AddDays(-installedDaysAgo));
+    if (replacedDaysAgo is { } days) File.WriteAllText(Path.Combine(folder, InstallTransaction.ReplacedMarker), DateTime.UtcNow.AddDays(-days).ToString("o"));
 }
 void SeedReceipt(InstallEnvironment e, string version) => File.WriteAllText(e.StatePath, JsonSerializer.Serialize(new InstallState("NexoBar", version, Path.Combine(e.Root, "versions", version, "NexoBar.exe"), "unused")));
 
@@ -234,13 +236,22 @@ sNewCtl.Info = sNewCtl.Info with { Running = false }; await Run(sNew, new(Servic
 Check(sNewCtl.Events.Skip(before).SequenceEqual(new[] { "start" }), "service: reuse with a stopped task only starts it");
 
 var (sUp, sUpEnv, sUpFake) = Scenario("svc-upgrade"); var sUpCtl = sUpFake.Controller = new();
-SeedOld(sUpEnv, "0.6.0", 1); SeedOld(sUpEnv, "0.5.0", 20); SeedReceipt(sUpEnv, "0.6.0"); sUpCtl.Info = new(true, true, true, DefOf(sUpEnv, "0.6.0"));
+SeedOld(sUpEnv, "0.6.0", 90); SeedOld(sUpEnv, "0.5.0", 200, 70); SeedReceipt(sUpEnv, "0.6.0"); sUpCtl.Info = new(true, true, true, DefOf(sUpEnv, "0.6.0"));
 await Run(sUp, new(Service: true));
 Check(sUpCtl.Events.SequenceEqual(new[] { "stop", "register:" + NucleoExe(sUpEnv, "0.7.3"), "start" }) && sUpCtl.Info.Definition == DefOf(sUpEnv, "0.7.3"), "service: upgrade with the service running stops it and points the task at the new folder");
-Check(Directory.Exists(Path.Combine(sUpEnv.Root, "versions", "0.6.0")) && !Directory.Exists(Path.Combine(sUpEnv.Root, "versions", "0.5.0")), "retention: the newest previous version stays 14 days; older ones are removed");
-var (sAged, sAgedEnv, sAgedFake) = Scenario("svc-aged"); sAgedFake.Controller = new(); SeedOld(sAgedEnv, "0.6.0", 20); SeedReceipt(sAgedEnv, "0.6.0");
+Check(Directory.Exists(Path.Combine(sUpEnv.Root, "versions", "0.6.0")) && !Directory.Exists(Path.Combine(sUpEnv.Root, "versions", "0.5.0")), "retention: a release installed 90 days ago that was just replaced stays; the one before it is removed");
+Check(File.Exists(Path.Combine(sUpEnv.Root, "versions", "0.6.0", InstallTransaction.ReplacedMarker)), "retention: the replaced version gets a marker with the replacement time");
+var (sAged, sAgedEnv, sAgedFake) = Scenario("svc-aged"); sAgedFake.Controller = new(); SeedOld(sAgedEnv, "0.6.0", 90, 20); SeedReceipt(sAgedEnv, "0.6.0");
 await Run(sAged, new(Service: true));
-Check(!Directory.Exists(Path.Combine(sAgedEnv.Root, "versions", "0.6.0")), "retention: a previous version older than 14 days is removed");
+Check(!Directory.Exists(Path.Combine(sAgedEnv.Root, "versions", "0.6.0")), "retention: a version replaced more than 14 days ago is removed");
+var (sRecent, sRecentEnv, sRecentFake) = Scenario("svc-recent"); sRecentFake.Controller = new(); SeedOld(sRecentEnv, "0.6.0", 90, 3); SeedReceipt(sRecentEnv, "0.6.0");
+await Run(sRecent, new(Service: true));
+Check(Directory.Exists(Path.Combine(sRecentEnv.Root, "versions", "0.6.0")), "retention: a version replaced 3 days ago stays");
+await Run(sRecent, new(Service: true), File.ReadAllBytes(sRecentEnv.Preferences));
+Check(Directory.Exists(Path.Combine(sRecentEnv.Root, "versions", "0.6.0")), "retention: a rerun inside the window keeps it");
+File.WriteAllText(Path.Combine(sRecentEnv.Root, "versions", "0.6.0", InstallTransaction.ReplacedMarker), DateTime.UtcNow.AddDays(-15).ToString("o"));
+await Run(sRecent, new(Service: true), File.ReadAllBytes(sRecentEnv.Preferences));
+Check(!Directory.Exists(Path.Combine(sRecentEnv.Root, "versions", "0.6.0")), "retention: a rerun after the 14 days removes it");
 
 var (sRb, sRbEnv, sRbFake) = Scenario("svc-rollback"); var sRbCtl = sRbFake.Controller = new();
 SeedOld(sRbEnv, "0.6.0", 1); SeedReceipt(sRbEnv, "0.6.0"); sRbCtl.Info = new(true, true, true, DefOf(sRbEnv, "0.6.0"));
@@ -257,7 +268,7 @@ await Reject(() => Run(sStop, new(Service: true)), "service: a service that does
 Check(!Directory.Exists(Path.Combine(sStopEnv.Root, "versions", "0.7.3")) && sStopCtl.Info.Definition == DefOf(sStopEnv, "0.6.0"), "service: nothing moved and the task is untouched");
 
 var (sFail, sFailEnv, sFailFake) = Scenario("svc-register-fails"); var sFailCtl = sFailFake.Controller = new() { ThrowRegister = true };
-SeedOld(sFailEnv, "0.6.0", 20); SeedReceipt(sFailEnv, "0.6.0"); sFailCtl.Info = new(true, true, true, DefOf(sFailEnv, "0.6.0"));
+SeedOld(sFailEnv, "0.6.0", 90, 20); SeedReceipt(sFailEnv, "0.6.0"); sFailCtl.Info = new(true, true, true, DefOf(sFailEnv, "0.6.0"));
 var sFailResult = await Run(sFail, new(Service: true));
 Check(sFailResult.AppInstalled && !sFailResult.Complete && sFailResult.Messages.Any(m => m.StartsWith("Serviço de telemetria pendente")), "service: a task that cannot be retargeted leaves the app installed and the run incomplete");
 Check(Directory.Exists(Path.Combine(sFailEnv.Root, "versions", "0.6.0")) && sFailCtl.Info.Definition == DefOf(sFailEnv, "0.6.0") && sFailCtl.Info.Running, "service: the previous version stays (even past 14 days) and the old task is restored and restarted");
@@ -265,6 +276,16 @@ Check(Directory.Exists(Path.Combine(sFailEnv.Root, "versions", "0.6.0")) && sFai
 var (sStart, sStartEnv, sStartFake) = Scenario("svc-start-fails"); var sStartCtl = sStartFake.Controller = new() { ThrowStart = true };
 var sStartResult = await Run(sStart, new(Service: true));
 Check(sStartResult.AppInstalled && !sStartResult.Complete && sStartResult.Messages.Any(m => m.Contains("start recusado")) && File.Exists(sStartEnv.StatePath), "service: a task that cannot start keeps the app installed and reports the run incomplete");
+var (sDis, sDisEnv, sDisFake) = Scenario("svc-disabled"); var sDisCtl = sDisFake.Controller = new(); SeedOld(sDisEnv, "0.6.0", 1); SeedReceipt(sDisEnv, "0.6.0");
+sDisCtl.Info = new(true, false, false, DefOf(sDisEnv, "0.6.0")); await Run(sDis, new(Service: false));
+Check(sDisCtl.Info.Definition == DefOf(sDisEnv, "0.7.3") && !sDisCtl.Info.Enabled && !sDisCtl.Events.Contains("start"), "service: /sem-servico retargets a disabled task, keeps it disabled and does not start it");
+var (sDis2, sDis2Env, sDis2Fake) = Scenario("svc-disabled-rollback"); var sDis2Ctl = sDis2Fake.Controller = new(); SeedOld(sDis2Env, "0.6.0", 1); SeedReceipt(sDis2Env, "0.6.0");
+sDis2Ctl.Info = new(true, false, false, DefOf(sDis2Env, "0.6.0")); sDis2Fake.OnShortcut = () => { File.Delete(sDis2Env.StatePath); Directory.CreateDirectory(sDis2Env.StatePath); };
+await Reject(() => Run(sDis2, new(Service: false)), "service: a failing upgrade with a disabled task aborts");
+Check(sDis2Ctl.Info.Definition == DefOf(sDis2Env, "0.6.0") && !sDis2Ctl.Info.Enabled && !sDis2Ctl.Events.Contains("start"), "service: rollback restores a disabled task as disabled and does not start it");
+var (sDis3, sDis3Env, sDis3Fake) = Scenario("svc-disabled-enable"); var sDis3Ctl = sDis3Fake.Controller = new(); SeedOld(sDis3Env, "0.6.0", 1); SeedReceipt(sDis3Env, "0.6.0");
+sDis3Ctl.Info = new(true, false, false, DefOf(sDis3Env, "0.6.0")); await Run(sDis3, new(Service: true));
+Check(sDis3Ctl.Info.Enabled && sDis3Ctl.Info.Running, "service: an explicit service request enables and starts the task");
 var (sNull, _, sNullFake) = Scenario("svc-null"); var sNullCtl = sNullFake.Controller = new(); await Run(sNull);
 Check(sNullCtl.Events.Count == 0, "service: no option, no task calls");
 var (sOff, _, sOffFake) = Scenario("svc-off"); var sOffCtl = sOffFake.Controller = new(); await Run(sOff, new(Service: false));
@@ -281,7 +302,7 @@ string X(string name) => xd.Descendants(tns + name).Single().Value;
 Check(X("ExecutionTimeLimit") == "PT0S" && X("DisallowStartIfOnBatteries") == "false" && X("StopIfGoingOnBatteries") == "false" && X("MultipleInstancesPolicy") == "IgnoreNew", "task xml: no time limit, no battery stop, one instance");
 Check(X("Interval") == "PT1M" && X("Count") == "999" && xd.Descendants(tns + "RestartOnFailure").Count() == 1, "task xml: restart on failure every minute");
 Check(xd.Descendants(tns + "LogonTrigger").Single().Element(tns + "UserId")!.Value == xmlUser && X("LogonType") == "InteractiveToken" && X("RunLevel") == "LeastPrivilege" && X("Hidden") == "true" && xd.Descendants(tns + "Settings").Single().Element(tns + "Enabled")!.Value == "true", "task xml: logon trigger of this user, interactive token, least privilege, hidden");
-Check(X("Command") == xmlDef.Command && X("Arguments") == "servico" && X("WorkingDirectory") == xmlRoot, "task xml: action with an ampersand in the path is escaped and survives");
+Check(ServiceTaskXml.Build(xmlDef, xmlUser, false).Contains("<Enabled>false</Enabled>") && X("Command") == xmlDef.Command && X("Arguments") == "servico" && X("WorkingDirectory") == xmlRoot, "task xml: action with an ampersand in the path is escaped and survives");
 Check(ServiceTaskXml.ReadDefinition(ServiceTaskXml.Build(xmlDef, xmlUser)) == xmlDef && ServiceTaskXml.ReadDefinition("<oops") is null, "task xml: the definition is read back; garbage is null");
 string imgRoot = @"C:\r";
 Check(ServiceLayout.IsNucleoImage(@"C:\r\versions\0.7.3\nucleo\nexobar-servico.exe", imgRoot) && ServiceLayout.IsNucleoImage(@"c:\R\versions\0.7.3\NUCLEO\NexoBar.exe", imgRoot), "service image: nucleo executables of this root, any case");
@@ -400,10 +421,10 @@ sealed class FakeController : IServiceController
     public TaskInfo Info = TaskInfo.Missing; public List<string> Events = []; public Action<string>? OnEvent; public bool ThrowRegister, ThrowStop, ThrowStart; public int RegisterCalls;
     public TaskInfo ReadTask() => Info;
     public void StopService(string installRoot) { Record("stop"); if (ThrowStop) throw new IOException("stop recusado"); Info = Info with { Running = false }; }
-    public void RegisterTask(TaskDefinition definition)
+    public void RegisterTask(TaskDefinition definition, bool enabled = true)
     {
         Record("register:" + definition.Command); if (ThrowRegister && !definition.Command.Contains("0.6.0")) throw new IOException("registro recusado");
-        RegisterCalls++; Info = new(true, true, Info.Running, definition);
+        RegisterCalls++; Info = new(true, enabled, Info.Running, definition);
     }
     public void StartTask() { Record("start"); if (ThrowStart) throw new IOException("start recusado"); Info = Info with { Running = true }; }
     public void DeleteTask() { Record("delete"); Info = TaskInfo.Missing; }

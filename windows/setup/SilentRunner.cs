@@ -72,6 +72,11 @@ public static class SilentRunner
 
     static async Task<int> Install(SilentArguments args, Log log)
     {
+        if (WindowsInstallServices.IsSandbox)
+        {
+            args = args with { NoWidget = true, NoSensors = true, NoService = true };
+            log.Line("NEXOBAR_SETUP_DIR ativo: companion, serviço de sensores e tarefa do serviço ficam desligados.");
+        }
         using var payload = new SetupPayload();
         using var cert = payload.PublicCertificate();
         var deployment = new PackageDeployment(); var services = new WindowsInstallServices(deployment);

@@ -18,8 +18,8 @@ public interface IServiceController
     TaskInfo ReadTask();
     // Ends the task and any service process of this install root (versions\*\nucleo\), and waits until the files are free.
     void StopService(string installRoot);
-    // Creates or updates the per-user task (no elevation).
-    void RegisterTask(TaskDefinition definition);
+    // Creates or updates the per-user task (no elevation). enabled=false keeps (or registers) it disabled.
+    void RegisterTask(TaskDefinition definition, bool enabled = true);
     void StartTask();
     void DeleteTask();
 }
@@ -48,7 +48,7 @@ public static class ServiceLayout
 public static class ServiceTaskXml
 {
     static readonly XNamespace Ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
-    public static string Build(TaskDefinition definition, string userId)
+    public static string Build(TaskDefinition definition, string userId, bool enabled = true)
     {
         XElement E(string name, object? content = null) => new(Ns + name, content);
         var doc = new XDocument(new XDeclaration("1.0", "UTF-16", null),
@@ -61,7 +61,7 @@ public static class ServiceTaskXml
                     E("MultipleInstancesPolicy", "IgnoreNew"), E("DisallowStartIfOnBatteries", "false"), E("StopIfGoingOnBatteries", "false"),
                     E("AllowHardTerminate", "true"), E("StartWhenAvailable", "true"), E("RunOnlyIfNetworkAvailable", "false"),
                     E("IdleSettings", new object[] { E("StopOnIdleEnd", "false"), E("RestartOnIdle", "false") }),
-                    E("AllowStartOnDemand", "true"), E("Enabled", "true"), E("Hidden", "true"), E("RunOnlyIfIdle", "false"), E("WakeToRun", "false"),
+                    E("AllowStartOnDemand", "true"), E("Enabled", enabled ? "true" : "false"), E("Hidden", "true"), E("RunOnlyIfIdle", "false"), E("WakeToRun", "false"),
                     E("ExecutionTimeLimit", "PT0S"), E("Priority", "7"),
                     E("RestartOnFailure", new object[] { E("Interval", "PT1M"), E("Count", "999") }) }),
                 new XElement(Ns + "Actions", new XAttribute("Context", "Author"),
@@ -113,9 +113,9 @@ public sealed class WindowsServiceController(string taskName = ServiceLayout.Tas
         try { dynamic t = task; return new TaskInfo(true, (bool)t.Enabled, (int)t.State == StateRunning, ServiceTaskXml.ReadDefinition((string)t.Xml)); }
         finally { Marshal.FinalReleaseComObject(task); }
     });
-    public void RegisterTask(TaskDefinition definition) => WithFolder(folder =>
+    public void RegisterTask(TaskDefinition definition, bool enabled = true) => WithFolder(folder =>
     {
-        object? registered = folder.RegisterTask(taskName, ServiceTaskXml.Build(definition, UserId), CreateOrUpdate, null, null, InteractiveToken, null);
+        object? registered = folder.RegisterTask(taskName, ServiceTaskXml.Build(definition, UserId, enabled), CreateOrUpdate, null, null, InteractiveToken, null);
         if (registered is not null) Marshal.FinalReleaseComObject(registered);
         return true;
     });

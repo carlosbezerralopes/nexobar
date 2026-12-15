@@ -8,7 +8,9 @@ public sealed class WindowsInstallServices(PackageDeployment deployment) : IInst
 {
     public bool CompanionTrusted { get; set; }
     // NEXOBAR_SETUP_DIR moves every install location into a test folder: app root, preferences, Start menu and Startup shortcuts,
-    // and the nexobar: key (a file instead of HKCU). It also turns the scheduled task off, so a test never starts the real service.
+    // and the nexobar: key (a file instead of HKCU). The setup also forces the companion, the sensor service and the scheduled task off,
+    // so a test never touches the Store, the certificate store, Program Files, the PawnIO driver or the real service.
+    public static bool IsSandbox => Sandbox is not null;
     static readonly string? Sandbox = Environment.GetEnvironmentVariable("NEXOBAR_SETUP_DIR") is { Length: > 0 } dir ? Path.GetFullPath(dir) : null;
     public static InstallEnvironment EnvironmentForUser(WindowsInstallServices services)
     {

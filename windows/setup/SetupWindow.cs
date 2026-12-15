@@ -113,7 +113,9 @@ public sealed class SetupWindow : Window
     }
     async Task Install()
     {
-        if (running) return; running = true; cancellation = new(); next.IsEnabled = false;
+        if (running) return;
+        if (WindowsInstallServices.IsSandbox) { widget.IsChecked = false; sensors.IsChecked = false; service.IsChecked = false; }
+        running = true; cancellation = new(); next.IsEnabled = false;
         foreach (var c in new[] { bar, tray, widget, autostart, service, sensors }) c.IsEnabled = false;
         try
         {

@@ -21,8 +21,8 @@ public sealed record InstallPlan(InstallKind Kind, string Target, string Message
             return current is not null && current.Version == manifest.Version && current.ManifestHash == manifestHash &&
                 string.Equals(Path.GetFullPath(current.Executable), Path.Combine(target, "NexoBar.exe"), StringComparison.OrdinalIgnoreCase) && manifest.VerifyInstalled(target) ?
                 new(InstallKind.Reuse, target, "Versão íntegra: reutilizar arquivos existentes.") :
-                new(InstallKind.Replace, target, "Substituir a pasta existente da versão " + manifest.Version + "; versões anteriores serão removidas.");
-        return new(current is null ? InstallKind.New : InstallKind.Upgrade, target, "Instalar aplicativo por usuário; versões anteriores serão removidas.");
+                new(InstallKind.Replace, target, "Substituir a pasta existente da versão " + manifest.Version + "; a versão anterior mais recente fica por 14 dias e as demais são removidas.");
+        return new(current is null ? InstallKind.New : InstallKind.Upgrade, target, "Instalar aplicativo por usuário; a versão anterior mais recente fica por 14 dias e as demais são removidas.");
     }
 }
 
