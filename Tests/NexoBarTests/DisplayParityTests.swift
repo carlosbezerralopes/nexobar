@@ -48,6 +48,29 @@ final class DisplayParityTests: XCTestCase {
         }
     }
 
+    func testUpdateKeepsNewIndicatorsOffButFreshInstallUsesDefaults() async throws {
+        let folder = directory(); defer { try? FileManager.default.removeItem(at: folder) }
+        try legacyFile([
+            ["id": "cpu", "enabled": true, "label": "CPU"],
+            ["id": "memory", "enabled": true, "label": "Memória"],
+            ["id": "gpu", "enabled": true, "label": "GPU"],
+        ], in: folder)
+        await MainActor.run {
+            let updated = Dashboard(directory: folder)
+            XCTAssertEqual(updated.items.filter { !$0.id.isNested }.prefix(4).map(\.id), [.cpu, .gpu, .ssd, .memory])
+            XCTAssertEqual(updated.items.first { $0.id == .memory }?.label, "RAM")
+            XCTAssertFalse(updated.items.first { $0.id == .ssd }!.enabled)
+            XCTAssertFalse(updated.items.first { $0.id == .ssdTemperature }!.enabled)
+            XCTAssertTrue(updated.items.first { $0.id == .cpu }!.enabled)
+        }
+        let fresh = directory(); defer { try? FileManager.default.removeItem(at: fresh) }
+        await MainActor.run {
+            let installed = Dashboard(directory: fresh)
+            XCTAssertTrue(installed.items.first { $0.id == .ssd }!.enabled)
+            XCTAssertTrue(installed.items.first { $0.id == .ssdTemperature }!.enabled)
+        }
+    }
+
     func testCustomizedLegacyOrderAndNamesAreKept() {
         let saved = [IndicatorConfiguration(id: .gpu, enabled: true, label: "GPU"),
                      IndicatorConfiguration(id: .cpu, enabled: true, label: "CPU"),

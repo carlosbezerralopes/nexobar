@@ -121,10 +121,19 @@ struct IndicatorConfiguration: Codable, Identifiable, Equatable {
         }
         return result
     }
-    /// Preferences saved before the SSD existed (0.3.x): untouched default names and the old default
+    /// Preferences saved before the SSD existed: untouched default names and the old default
     /// order CPU · Memória · GPU move to CPU · GPU · SSD · RAM. Customized names and orders are kept.
     /// Runs once: the saved file then contains the SSD and is never migrated again.
+    /// Indicators the saved file does not know enter off: an update never adds a visible indicator unasked.
     static func migrated(_ saved: [Self]) -> [Self] {
+        let known = Set(saved.map(\.id))
+        return upgraded(saved).map { item in
+            var item = item
+            if !known.contains(item.id) { item.enabled = false }
+            return item
+        }
+    }
+    private static func upgraded(_ saved: [Self]) -> [Self] {
         guard !saved.contains(where: { $0.id == .ssd }) else { return normalized(saved) }
         var items = saved
         if let index = items.firstIndex(where: { $0.id == .memory }), items[index].label == "Memória" { items[index].label = IndicatorID.memory.name }
