@@ -77,7 +77,7 @@ Implementação não garante que uma conta ou versão específica do cliente exp
 
 ### Configurar Claude e Codex
 
-Em **Personalizar barra → Pastas das CLIs** (no Windows, **Personalizar → Contas de IA → Pastas das CLIs**), selecione para Claude uma pasta **já confiável no Claude Code**. A pasta do Codex é opcional. Escolher uma pasta no NexoBar não concede confiança ao cliente.
+Em **Personalizar… → Contas de IA → Pastas das CLIs** (no Windows, **Personalizar → Contas de IA → Pastas das CLIs**), selecione para Claude uma pasta **já confiável no Claude Code**. A pasta do Codex é opcional. Escolher uma pasta no NexoBar não concede confiança ao cliente.
 
 No Windows, Claude exige o executável nativo **`claude.exe`** já autenticado, inclusive o instalado pelo pacote npm oficial; o shim npm `.cmd` não é executado. A consulta envia somente `/usage`, espera a leitura e encerra o terminal auxiliar. Ela acontece a cada cinco minutos ou por **Atualizar Claude**. Pedidos de login, trust ou setup interrompem a consulta sem resposta automática. A correção de descoberta da 0.6 tem fixtures sintéticas; seu diagnóstico real com PATH normal e a validação da release são etapas separadas.
 

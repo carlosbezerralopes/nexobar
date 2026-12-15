@@ -119,7 +119,7 @@ final class StatusStripTests: XCTestCase {
                 XCTAssertFalse(value.contains("Sessão"))
                 XCTAssertTrue(value.contains("96%"))
                 XCTAssertTrue(value.contains("leitura antiga"))
-                if layout != .primary { XCTAssertTrue(value.contains("Semanal: 96%")) }
+                XCTAssertTrue(value.contains("Semanal: 96%"))
             }
             XCTAssertEqual(widths[.inline]!, widths[.stacked]!)
             let memory = IndicatorConfiguration(id: .memory, enabled: true, label: "Memória", memoryDisplay: .usedTotal)
@@ -175,10 +175,10 @@ final class StatusStripTests: XCTestCase {
             _ = NSApplication.shared
             let strip = StatusStrip(frame: NSRect(x: 0, y: 0, width: 0, height: 24))
             let items = IndicatorID.allCases.filter { !$0.isNested }.prefix(5).map { IndicatorConfiguration(id: $0, enabled: true, label: $0.name) }
-            strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .primary)
+            strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .inline)
             let initial = strip.subviews.sorted { $0.frame.minX < $1.frame.minX }
             let budget = initial.prefix(2).reduce(CGFloat.zero) { $0 + $1.frame.width } + 45
-            let width = strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .primary, maxWidth: budget)
+            let width = strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .inline, maxWidth: budget)
             XCTAssertLessThanOrEqual(width, budget)
             XCTAssertEqual(strip.hiddenIDs, Array(items.dropFirst(2).map(\.id)))
             let visible = strip.subviews.sorted { $0.frame.minX < $1.frame.minX }
@@ -188,11 +188,11 @@ final class StatusStripTests: XCTestCase {
             strip.onOverflow = { clicked = $0 }
             overflow.performClick(nil)
             XCTAssertTrue(clicked === overflow)
-            strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .primary)
+            strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .inline)
             XCTAssertTrue(strip.hiddenIDs.isEmpty)
             XCTAssertNil(overflow.superview)
             let reordered = Array(items.reversed())
-            strip.update(items: reordered, readings: [:], appearance: BarAppearance(), layout: .primary, maxWidth: budget)
+            strip.update(items: reordered, readings: [:], appearance: BarAppearance(), layout: .inline, maxWidth: budget)
             XCTAssertEqual(strip.hiddenIDs, Array(reordered.dropFirst(2).map(\.id)))
             XCTAssertTrue(overflow.superview === strip)
             XCTAssertTrue(initial[0] === strip.subviews.first { $0.identifier?.rawValue == items[0].id.rawValue } || initial[0].superview == nil)

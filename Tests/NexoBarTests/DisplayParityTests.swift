@@ -48,6 +48,29 @@ final class DisplayParityTests: XCTestCase {
         }
     }
 
+    func testUpdateKeepsNewIndicatorsOffButFreshInstallUsesDefaults() async throws {
+        let folder = directory(); defer { try? FileManager.default.removeItem(at: folder) }
+        try legacyFile([
+            ["id": "cpu", "enabled": true, "label": "CPU"],
+            ["id": "memory", "enabled": true, "label": "Memória"],
+            ["id": "gpu", "enabled": true, "label": "GPU"],
+        ], in: folder)
+        await MainActor.run {
+            let updated = Dashboard(directory: folder)
+            XCTAssertEqual(updated.items.filter { !$0.id.isNested }.prefix(4).map(\.id), [.cpu, .gpu, .ssd, .memory])
+            XCTAssertEqual(updated.items.first { $0.id == .memory }?.label, "RAM")
+            XCTAssertFalse(updated.items.first { $0.id == .ssd }!.enabled)
+            XCTAssertFalse(updated.items.first { $0.id == .ssdTemperature }!.enabled)
+            XCTAssertTrue(updated.items.first { $0.id == .cpu }!.enabled)
+        }
+        let fresh = directory(); defer { try? FileManager.default.removeItem(at: fresh) }
+        await MainActor.run {
+            let installed = Dashboard(directory: fresh)
+            XCTAssertTrue(installed.items.first { $0.id == .ssd }!.enabled)
+            XCTAssertTrue(installed.items.first { $0.id == .ssdTemperature }!.enabled)
+        }
+    }
+
     func testCustomizedLegacyOrderAndNamesAreKept() {
         let saved = [IndicatorConfiguration(id: .gpu, enabled: true, label: "GPU"),
                      IndicatorConfiguration(id: .cpu, enabled: true, label: "CPU"),
@@ -55,6 +78,40 @@ final class DisplayParityTests: XCTestCase {
         let migrated = IndicatorConfiguration.migrated(saved)
         XCTAssertEqual(migrated.filter { !$0.id.isNested }.prefix(4).map(\.id), [.gpu, .cpu, .ssd, .memory])
         XCTAssertEqual(migrated.first { $0.id == .memory }?.label, "Mem")
+    }
+
+    private static func enabledByID(_ items: [IndicatorConfiguration]) -> [IndicatorID: Bool] {
+        Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.enabled) })
+    }
+
+    func testEmptySavedListKeepsDefaults() async throws {
+        XCTAssertEqual(Self.enabledByID(IndicatorConfiguration.migrated([])), Self.enabledByID(IndicatorConfiguration.defaults))
+        let folder = directory(); defer { try? FileManager.default.removeItem(at: folder) }
+        try legacyFile([], in: folder)
+        await MainActor.run {
+            XCTAssertEqual(Self.enabledByID(Dashboard(directory: folder).items), Self.enabledByID(IndicatorConfiguration.defaults))
+        }
+    }
+
+    func testMissingFileKeepsDefaults() async throws {
+        let folder = directory(); defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        await MainActor.run {
+            XCTAssertEqual(Self.enabledByID(Dashboard(directory: folder).items), Self.enabledByID(IndicatorConfiguration.defaults))
+        }
+    }
+
+    func testPartialSavedListWithoutSSDLeavesUnknownIndicatorsOff() {
+        let saved = [IndicatorConfiguration(id: .cpu, enabled: true, label: "CPU"),
+                     IndicatorConfiguration(id: .gpu, enabled: true, label: "GPU"),
+                     IndicatorConfiguration(id: .memory, enabled: true, label: "RAM")]
+        let enabled = Self.enabledByID(IndicatorConfiguration.migrated(saved))
+        XCTAssertEqual(enabled[.cpu], true)
+        XCTAssertEqual(enabled[.gpu], true)
+        XCTAssertEqual(enabled[.memory], true)
+        XCTAssertEqual(enabled[.ssd], false)
+        XCTAssertEqual(enabled[.ssdTemperature], false)
+        XCTAssertEqual(enabled[.claude], false)
     }
 
     func testFormatsMatchWindows() {
@@ -128,11 +185,14 @@ final class DisplayParityTests: XCTestCase {
             let reading = IndicatorReading(id: .claude, value: "42%", detail: "", sampledAt: now,
                                            windows: [QuotaWindow(name: "Sessão", usedPercent: 42, resetsAt: now.addingTimeInterval(7980), id: "five_hour")])
             var appearance = BarAppearance()
-            strip.update(items: [item], readings: [.claude: reading], appearance: appearance, layout: .primary, now: now)
-            XCTAssertEqual(strip.subviews[0].accessibilityValue() as? String, "Claude 42%\(thin)2h")
+            let withReset = strip.update(items: [item], readings: [.claude: reading], appearance: appearance, layout: .inline, now: now)
+            let describedWithReset = strip.subviews[0].accessibilityValue() as? String
             appearance.showQuotaReset = false
-            strip.update(items: [item], readings: [.claude: reading], appearance: appearance, layout: .primary, now: now)
-            XCTAssertEqual(strip.subviews[0].accessibilityValue() as? String, "Claude 42%")
+            let withoutReset = strip.update(items: [item], readings: [.claude: reading], appearance: appearance, layout: .inline, now: now)
+            // A descrição acessível sempre informa a renovação; só o texto desenhado (largura) segue a opção.
+            XCTAssertGreaterThan(withReset, withoutReset)
+            XCTAssertTrue(describedWithReset?.contains("Sessão: 42%") == true)
+            XCTAssertEqual(strip.subviews[0].accessibilityValue() as? String, describedWithReset)
         }
     }
 
@@ -180,6 +240,13 @@ final class DisplayParityTests: XCTestCase {
         XCTAssertEqual(ClaudeUsageParser.plan("Claude Code v3\nOpus 5.5 · Claude Max\n❯"), "Max")
         XCTAssertEqual(ClaudeUsageParser.plan("Sonnet 5.5 · Claude Team   \n"), "Team")
         XCTAssertNil(ClaudeUsageParser.plan("Current session\n42% used"))
+        XCTAssertEqual(ClaudeUsageParser.plan("Opus 5.5 · Claude Pro\n"), "Pro")
+    }
+
+    func testClaudeCodeProductNameIsNeverThePlan() {
+        XCTAssertNil(ClaudeUsageParser.plan("Opus 5.5 · Claude Code\n❯"))
+        XCTAssertNil(ClaudeUsageParser.plan("Opus 5.5 · Claude Code   "))
+        XCTAssertEqual(ClaudeUsageParser.plan("Opus 5.5 · Claude Code\nSonnet 5.5 · Claude Max\n"), "Max")
         XCTAssertEqual(BarText.temperature("67 °C"), "67°")
     }
 
