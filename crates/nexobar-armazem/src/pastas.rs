@@ -144,7 +144,68 @@ impl Pastas {
         }
         Ok(())
     }
+
+    /// Força `0700` nas pastas que o serviço possui (a de telemetria, com tudo que há abaixo, e
+    /// a da configuração) e `0600` nos arquivos que ele grava, mesmo se já existiam com outro
+    /// modo. No Windows não faz nada (ACL do perfil). Segue até o fim e devolve o primeiro erro.
+    ///
+    /// Ficam de fora `complementos/` e `pedidos/` (os arquivos são de outros programas; a pasta
+    /// em si recebe `0700`), links simbólicos e o que não é arquivo nem pasta.
+    pub fn restringir(&self) -> std::io::Result<()> {
+        let mut erro = None;
+        restringir_arvore(&self.telemetria, &mut erro);
+        restringir_arvore(&self.config, &mut erro);
+        erro.map_or(Ok(()), Err)
+    }
 }
+
+#[cfg(unix)]
+fn ajustar_modo(caminho: &Path, modo: u32, erro: &mut Option<std::io::Error>) {
+    use std::os::unix::fs::PermissionsExt;
+    let atual = std::fs::symlink_metadata(caminho).map(|m| m.permissions().mode() & 0o7777);
+    let r = match atual {
+        Ok(a) if a == modo => Ok(()),
+        Ok(_) => std::fs::set_permissions(caminho, std::fs::Permissions::from_mode(modo)),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = r {
+        erro.get_or_insert(e);
+    }
+}
+
+#[cfg(unix)]
+fn restringir_arvore(pasta: &Path, erro: &mut Option<std::io::Error>) {
+    // Só o último componente: ancestrais (`/var` é link no macOS) não são do serviço.
+    match std::fs::symlink_metadata(pasta) {
+        Ok(m) if m.is_dir() => ajustar_modo(pasta, 0o700, erro),
+        _ => return,
+    }
+    let Ok(lista) = std::fs::read_dir(pasta) else {
+        return;
+    };
+    for entrada in lista.flatten() {
+        let caminho = entrada.path();
+        let Ok(tipo) = entrada.file_type() else {
+            continue;
+        };
+        if tipo.is_dir() {
+            let de_terceiros = matches!(
+                entrada.file_name().to_str(),
+                Some("complementos" | "pedidos")
+            );
+            if de_terceiros {
+                ajustar_modo(&caminho, 0o700, erro);
+            } else {
+                restringir_arvore(&caminho, erro);
+            }
+        } else if tipo.is_file() {
+            ajustar_modo(&caminho, 0o600, erro);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn restringir_arvore(_: &Path, _: &mut Option<std::io::Error>) {}
 
 /// Cria a pasta e as ausentes acima dela. `0700` no POSIX; ACL do perfil no Windows.
 pub fn criar_pasta(pasta: &Path) -> std::io::Result<()> {
@@ -218,6 +279,64 @@ mod testes {
         let vazia = [("TELEMETRIA_DIR", ""), ("HOME", "/h")];
         let p = Pastas::resolver(So::Linux, amb(&vazia)).unwrap();
         assert_eq!(p.telemetria, Path::new("/h/.local/state/telemetria"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restringir_corrige_modos_dos_donos_e_respeita_terceiros() {
+        use std::os::unix::fs::PermissionsExt;
+        let raiz = std::env::temp_dir().join(format!("nexobar-pastas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        let p = Pastas {
+            telemetria: raiz.join("tel"),
+            config: raiz.join("cfg"),
+        };
+        for d in [p.complementos(), p.pedidos(), p.logs(), p.config.clone()] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let modo = |c: &Path| std::fs::metadata(c).unwrap().permissions().mode() & 0o7777;
+        let por = |c: &Path, m: u32| {
+            std::fs::set_permissions(c, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let atual = p.atual();
+        let log = p.logs().join("servico-2026-12-14.log");
+        let comp = p.complementos().join("x.json");
+        let cfg = p.servico_json();
+        for f in [&atual, &log, &comp, &cfg] {
+            std::fs::write(f, b"{}").unwrap();
+            por(f, 0o644);
+        }
+        for d in [
+            &p.telemetria,
+            &p.logs(),
+            &p.complementos(),
+            &p.pedidos(),
+            &p.config,
+        ] {
+            por(d, 0o755);
+        }
+        p.restringir().unwrap();
+        for d in [
+            &p.telemetria,
+            &p.logs(),
+            &p.complementos(),
+            &p.pedidos(),
+            &p.config,
+        ] {
+            assert_eq!(modo(d), 0o700, "{d:?}");
+        }
+        for f in [&atual, &log, &cfg] {
+            assert_eq!(modo(f), 0o600, "{f:?}");
+        }
+        assert_eq!(modo(&comp), 0o644, "arquivo de terceiros fica como está");
+        // Sem pasta, não cria nem falha.
+        let vazio = Pastas {
+            telemetria: raiz.join("nada"),
+            config: raiz.join("nada2"),
+        };
+        vazio.restringir().unwrap();
+        assert!(!raiz.join("nada").exists());
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 
     #[test]

@@ -50,6 +50,7 @@ As fixtures de `fixtures/telemetria/` são o exemplo normativo de cada arquivo. 
 - O widget do macOS roda em sandbox e lê só as pastas da exceção `home-relative-path.read-only`. A pasta canônica entra nessa lista.
 - Preferências de exibição ficam nos visualizadores (`indicators.json` e `appearance.json` no macOS e no Windows; `~/.config/nexobar/barra.json` no Linux). Elas não têm frequência.
 - Permissões: `0600` nos arquivos e `0700` nas pastas no POSIX (`umask 077`); ACL padrão do perfil no Windows.
+- Na partida, com o `servico.lock` na mão, o serviço força no POSIX `0700` nas pastas que possui (a de telemetria, com `complementos/`, `pedidos/`, `logs/` e `remotos/`, e a da configuração), mesmo que já existam com outro modo (por exemplo `755`), e `0600` nos arquivos que grava (`atual.json`, `ia.json`, `estado.json`, `servico.json`, `*.lock`, `*.jsonl`, `logs/*.log`). Os arquivos de `complementos/` e `pedidos/` são de outros programas e ficam como estão. Links simbólicos não são seguidos. Se não conseguir ajustar, o serviço registra o erro no `estado.json` e segue.
 
 ## 4. Configuração do serviço (`servico.json`, `v: 1`)
 
