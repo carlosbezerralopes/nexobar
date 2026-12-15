@@ -14,6 +14,7 @@ public sealed class SetupWindow : Window
     readonly StackPanel body = new() { Margin = new Thickness(28) };
     readonly CheckBox bar = Choice("Faixa junto à barra de tarefas"), tray = Choice("Ícones por indicador na bandeja"), widget = Choice("Widget no WidBar");
     readonly CheckBox autostart = Choice("Iniciar NexoBar ao entrar no Windows");
+    readonly CheckBox service = Choice("Serviço de telemetria (tarefa \"NexoBar Serviço\" do usuário, sem janela e sem administrador): mede o hardware e consulta as cotas uma vez para todas as telas");
     readonly CheckBox sensors = Choice("Temperaturas de CPU e SSD (instala o serviço NexoBar Sensores e o driver PawnIO; pede administrador uma única vez)");
     readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 16, 0, 10) };
     readonly Button next = new() { Content = "Revisar instalação", Padding = new Thickness(16, 8, 16, 8), HorizontalAlignment = HorizontalAlignment.Left };
@@ -28,14 +29,14 @@ public sealed class SetupWindow : Window
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         body.Children.Add(new TextBlock { Text = "NexoBar", FontSize = 30, FontWeight = FontWeights.SemiBold });
         body.Children.Add(new TextBlock { Text = "Hardware e cotas à vista · Windows 11 x64", Margin = new Thickness(0, 4, 0, 18) });
-        foreach (var control in new[] { bar, tray, widget, autostart, sensors }) body.Children.Add(control);
-        sensors.IsChecked = true;
+        foreach (var control in new[] { bar, tray, widget, autostart, service, sensors }) body.Children.Add(control);
+        sensors.IsChecked = true; service.IsChecked = true;
         var store = new Button { Content = "WidBar na Microsoft Store — informações e licença", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 8) };
         store.Click += (_, _) => OpenUrl(PackageDeployment.StoreUrl); body.Children.Add(store);
         body.Children.Add(new TextBlock { Text = "WidBar é um produto separado. Ao selecionar Widget e instalar, você solicita a instalação do host oficial pela Store/winget, conforme os termos exibidos na Store. O companion NexoBar será instalado para seu usuário. Nenhuma consulta de IA será feita pelo instalador.", TextWrapping = TextWrapping.Wrap });
         body.Children.Add(status); var buttons = new StackPanel { Orientation = Orientation.Horizontal }; buttons.Children.Add(next); buttons.Children.Add(cancel); body.Children.Add(buttons);
         autostart.Click += (_, _) => autoChanged = true;
-        foreach (var choice in new[] { bar, tray, widget, autostart, sensors }) choice.Click += (_, _) => {
+        foreach (var choice in new[] { bar, tray, widget, autostart, service, sensors }) choice.Click += (_, _) => {
             if (reviewing) { reviewing = false; next.Content = "Revisar instalação"; status.Text = "Escolhas alteradas. Revise novamente antes de instalar."; }
         };
         next.Click += async (_, _) => { if (finished) { Close(); return; } if (!reviewing) Review(); else await Install(); };
@@ -84,7 +85,7 @@ public sealed class SetupWindow : Window
             using var cert = payload!.PublicCertificate();
             var signature = SignatureVerifier.Verify(payload.Companion, payload.Manifest.CompanionName, payload.Manifest.CompanionPublisher, payload.Manifest.CompanionVersion, cert);
             if (!signature.Integrity) throw new IOException("Falha na integridade do companion: " + signature.Detail);
-            status.Text = $"Destino: {plan.Target}\n{plan.Message}\nFaixa: {Yes(bar)} · Bandeja: {Yes(tray)} · Widget: {Yes(widget)}\nInicialização automática: {(autoChanged ? Yes(autostart) : "preservar opção atual")}\nTemperaturas de CPU e SSD: {Yes(sensors)}{(sensors.IsChecked == true ? " — o Windows pedirá administrador uma vez para instalar o serviço em Arquivos de Programas e o driver PawnIO (GPL-2.0, assinado por namazso.eu)" : "")}\n{signature.Detail}{(services.IsAppRunning() ? "\nO NexoBar em execução será fechado e reaberto ao final." : "")}\nSe o WidBar estiver usando o widget, ele será fechado e reaberto.\nClique Instalar para confirmar as escolhas.";
+            status.Text = $"Destino: {plan.Target}\n{plan.Message}\nFaixa: {Yes(bar)} · Bandeja: {Yes(tray)} · Widget: {Yes(widget)}\nInicialização automática: {(autoChanged ? Yes(autostart) : "preservar opção atual")}\nServiço de telemetria: {Yes(service)}{(service.IsChecked == true ? " (a tarefa passa a apontar para a versão nova; o serviço em execução é reiniciado)" : " (uma tarefa existente é atualizada, nunca removida)")}\nTemperaturas de CPU e SSD: {Yes(sensors)}{(sensors.IsChecked == true ? " — o Windows pedirá administrador uma vez para instalar o serviço em Arquivos de Programas e o driver PawnIO (GPL-2.0, assinado por namazso.eu)" : "")}\n{signature.Detail}{(services.IsAppRunning() ? "\nO NexoBar em execução será fechado e reaberto ao final." : "")}\nSe o WidBar estiver usando o widget, ele será fechado e reaberto.\nClique Instalar para confirmar as escolhas.";
             if (widget.IsChecked == true)
                 status.Text += (signature.Trusted ? "" : cert is null ? "\nCertificado público não incluído no pacote: o companion ficará pendente." : $"\nO Windows pedirá administrador uma vez para confiar neste certificado público (somente ele, sem chave privada) em TrustedPeople: {cert.Subject}, validade {cert.NotBefore:d} a {cert.NotAfter:d}, SHA256 {Convert.ToHexStringLower(SHA256.HashData(cert.RawData))}. Instalar confirma essa autorização.") +
                     (WidgetChoice.CompanionPending(deployment.CompanionVersion()) ? "\nCompanion WidBar ausente ou desatualizado: será instalado nesta execução." : "");
@@ -112,16 +113,18 @@ public sealed class SetupWindow : Window
     }
     async Task Install()
     {
-        if (running) return; running = true; cancellation = new(); next.IsEnabled = false;
-        foreach (var c in new[] { bar, tray, widget, autostart, sensors }) c.IsEnabled = false;
+        if (running) return;
+        if (WindowsInstallServices.IsSandbox) { widget.IsChecked = false; sensors.IsChecked = false; service.IsChecked = false; }
+        running = true; cancellation = new(); next.IsEnabled = false;
+        foreach (var c in new[] { bar, tray, widget, autostart, service, sensors }) c.IsEnabled = false;
         try
         {
             if (widget.IsChecked == true) services.CompanionTrusted = await EnsureTrust();
-            var options = new InstallOptions(bar.IsChecked == true, tray.IsChecked == true, widget.IsChecked == true, autoChanged ? autostart.IsChecked == true : null);
+            var options = new InstallOptions(bar.IsChecked == true, tray.IsChecked == true, widget.IsChecked == true, autoChanged ? autostart.IsChecked == true : null, service.IsChecked == true);
             var progress = new Progress<string>(message => status.Text = message);
             status.Text = "Fechando o NexoBar em execução…";
             bool reopen = await Task.Run(services.CloseApp);
-            var result = await RunSta(() => transaction.ExecuteAsync(SetupPayload.OpenArchive, options, observed, cancellation.Token, progress));
+            var result = await StaRunner.Run(() => transaction.ExecuteAsync(SetupPayload.OpenArchive, options, observed, cancellation.Token, progress));
             installedExe = result.Executable;
             status.Text = (result.Complete ? "Instalação concluída." : "Aplicativo instalado; há etapas pendentes.") + "\n" + string.Join("\n", result.Messages);
             if (widget.IsChecked == true) status.Text += "\nNo WidBar, abra o catálogo de widgets e adicione/arraste NexoBar para a barra desejada.";
@@ -133,7 +136,7 @@ public sealed class SetupWindow : Window
         }
         catch (OperationCanceledException) { status.Text = "Instalação cancelada antes de confirmar o aplicativo. Você pode verificar e retomar."; reviewing = false; next.Content = "Verificar novamente"; }
         catch (Exception e) { status.Text = e.Message; reviewing = false; next.Content = "Verificar novamente"; }
-        finally { running = false; next.IsEnabled = true; foreach (var c in new[] { bar, tray, widget, autostart, sensors }) c.IsEnabled = !finished; cancellation.Dispose(); cancellation = null; }
+        finally { running = false; next.IsEnabled = true; foreach (var c in new[] { bar, tray, widget, autostart, service, sensors }) c.IsEnabled = !finished; cancellation.Dispose(); cancellation = null; }
     }
     async Task<string> InstallSensors()
     {
@@ -148,12 +151,6 @@ public sealed class SetupWindow : Window
         catch (Win32Exception e) when (e.NativeErrorCode == 1223) { return "Administrador recusado: temperaturas de CPU e SSD ficam indisponíveis. Execute o instalador novamente para ativá-las."; }
     }
     bool launchAdded;
-    static Task<T> RunSta<T>(Func<Task<T>> action)
-    {
-        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var thread = new Thread(async () => { try { completion.SetResult(await action()); } catch (Exception e) { completion.SetException(e); } }) { IsBackground = true };
-        thread.SetApartmentState(ApartmentState.STA); thread.Start(); return completion.Task;
-    }
     void AddLaunchButtons()
     {
         if (launchAdded) return; launchAdded = true;

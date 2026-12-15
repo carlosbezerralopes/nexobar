@@ -22,11 +22,16 @@ public static class PreferencesPatch
         { return new(before, null, "Preferências desconhecidas/corrompidas preservadas. Configure os modos no aplicativo."); }
         var displays = root["Displays"] as JsonObject;
         if (displays is null) { displays = new JsonObject(); root["Displays"] = displays; }
+        // Same values already stored: leave the file as the user (or another tool) wrote it.
+        if (before is not null && Same(displays, "BarEnabled", options.BarEnabled) && Same(displays, "TrayEnabled", options.TrayEnabled) && Same(displays, "WidgetEnabled", options.WidgetEnabled))
+            return new(before, null, null);
         if (options.BarEnabled is { } bar) displays["BarEnabled"] = bar;
         if (options.TrayEnabled is { } tray) displays["TrayEnabled"] = tray;
         if (options.WidgetEnabled is { } widget) displays["WidgetEnabled"] = widget;
         return new(before, JsonSerializer.SerializeToUtf8Bytes(root, new JsonSerializerOptions { WriteIndented = true }), null);
     }
+    static bool Same(JsonObject displays, string key, bool? wanted) =>
+        wanted is null || (displays[key] is JsonValue value && value.TryGetValue<bool>(out bool stored) && stored == wanted);
     static JsonObject Fresh()
     {
         var indicators = new JsonArray();

@@ -48,6 +48,21 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
             byte[] shortcut = environment.Services.CreateShortcut(exe);
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report(plan.Message);
+            // 5.4: the service stops after the payload is verified and before any folder moves; the task is retargeted after the commit.
+            var service = environment.Services.Service; var taskBefore = service?.ReadTask() ?? TaskInfo.Missing;
+            bool manageService = service is not null && (options.Service is true || (options.Service is false && taskBefore.Exists));
+            // Only an explicit request turns a task on: a task the user disabled stays disabled, and is started only if it was running.
+            bool enableTask = options.Service is true || !taskBefore.Exists || taskBefore.Enabled;
+            bool serviceCurrent = manageService && plan.Kind == InstallKind.Reuse && taskBefore.Exists && taskBefore.Enabled == enableTask &&
+                taskBefore.Definition == ServiceLayout.Definition(plan.Target);
+            bool startTask = options.Service is true ? !serviceCurrent || !taskBefore.Running : taskBefore.Running;
+            if (manageService && !serviceCurrent)
+            {
+                progress?.Report("Parando o serviço de telemetria…");
+                try { service!.StopService(environment.Root); }
+                catch { RestoreTask(service!, taskBefore); throw; }
+                rollback.Push(() => RestoreTask(service!, taskBefore));
+            }
             if (plan.Kind == InstallKind.Replace)
             {
                 // Moved aside, not deleted, until the new version commits; rollback moves it back.
@@ -74,7 +89,24 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
             if (PreferencesPatch.Write(environment.Preferences, prefs)) rollback.Push(() => RestoreIfUnchanged(environment.Preferences, prefs.After!, prefs.Before));
             appCommitted = true; rollback.Clear();
             progress?.Report("Aplicativo instalado.");
-            if (RemovePrevious(plan.Target, replaced) is { } leftover) messages.Add(leftover);
+            bool serviceFailed = false;
+            if (manageService)
+            {
+                try
+                {
+                    if (!serviceCurrent) { progress?.Report("Apontando a tarefa do serviço para a versão nova…"); service!.RegisterTask(ServiceLayout.Definition(plan.Target), enableTask); }
+                    if (startTask) service!.StartTask();
+                    messages.Add("Serviço de telemetria ativo pela tarefa \"" + service!.TaskName + "\".");
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    serviceFailed = true; messages.Add("Serviço de telemetria pendente: " + e.Message);
+                    try { RestoreTask(service!, taskBefore); } catch (Exception) { /* the message above already tells the service is pending */ }
+                }
+            }
+            // A task that could not be moved still points at the previous version: that folder stays.
+            if (RemovePrevious(plan.Target, replaced, keepPrevious: serviceFailed) is { } leftover) messages.Add(leftover);
+            if (serviceFailed) return new(true, false, exe, messages);
             if (options.WidgetEnabled is true)
             {
                 try
@@ -101,12 +133,19 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
         }
         finally { DeleteOwnedTree(staging); }
     }
-    // After commit, older version folders and the replaced copy are deleted; a locked leftover is reported, not fatal.
-    string? RemovePrevious(string target, string? replaced)
+    // After commit the replaced copy goes away. The newest older version stays for RetentionDays (rollback and a task that
+    // still points at it); everything else is deleted. A locked leftover is reported, not fatal.
+    public const int RetentionDays = 14;
+    string? RemovePrevious(string target, string? replaced, bool keepPrevious = false)
     {
         var failed = new List<string>();
-        var folders = Directory.EnumerateDirectories(Path.Combine(environment.Root, "versions"))
+        var others = Directory.EnumerateDirectories(Path.Combine(environment.Root, "versions"))
             .Where(d => !string.Equals(Path.GetFullPath(d), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase)).ToList();
+        string? keep = others.Where(d => Version.TryParse(Path.GetFileName(d), out _)).OrderByDescending(d => Version.Parse(Path.GetFileName(d))).FirstOrDefault();
+        // The 14 days count from when the version was replaced, not from when it was installed: the first run that finds it
+        // as the previous version writes the marker; only a later run past the deadline removes it.
+        if (keep is not null && !keepPrevious && ReplacedLongAgo(keep)) keep = null;
+        var folders = others.Where(d => keepPrevious ? false : !string.Equals(d, keep, StringComparison.OrdinalIgnoreCase)).ToList();
         if (replaced is not null) folders.Add(replaced);
         foreach (string folder in folders)
         {
@@ -114,6 +153,26 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { failed.Add(Path.GetFileName(folder)); }
         }
         return failed.Count == 0 ? null : "Versões anteriores não removidas (em uso): " + string.Join(", ", failed);
+    }
+    public const string ReplacedMarker = ".substituida-em";
+    static bool ReplacedLongAgo(string folder)
+    {
+        string marker = Path.Combine(folder, ReplacedMarker);
+        try
+        {
+            if (File.Exists(marker) && DateTime.TryParse(File.ReadAllText(marker).Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var when))
+                return DateTime.UtcNow - when.ToUniversalTime() > TimeSpan.FromDays(RetentionDays);
+            File.WriteAllText(marker, DateTime.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return false;
+    }
+    // Puts the task back as it was and restarts it when it was running.
+    static void RestoreTask(IServiceController service, TaskInfo before)
+    {
+        if (!before.Exists) { service.DeleteTask(); return; }
+        if (before.Definition is not null) service.RegisterTask(before.Definition, before.Enabled);
+        if (before.Running) service.StartTask();
     }
     // nexobar: in HKCU. A key of another application is kept; a write failure is a pending item, not a failed install.
     bool WriteProtocolTracked(string exe, Stack<Action> rollback, List<string> messages)

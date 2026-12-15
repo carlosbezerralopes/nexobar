@@ -1,0 +1,163 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Xml.Linq;
+
+namespace NexoBar.Setup.Core;
+
+// What the scheduled task runs. The installer builds it from the installed version folder; the user id comes from the controller.
+public sealed record TaskDefinition(string Command, string Arguments, string WorkingDirectory);
+public sealed record TaskInfo(bool Exists, bool Enabled, bool Running, TaskDefinition? Definition)
+{
+    public static readonly TaskInfo Missing = new(false, false, false, null);
+}
+
+public interface IServiceController
+{
+    string TaskName { get; }
+    TaskInfo ReadTask();
+    // Ends the task and any service process of this install root (versions\*\nucleo\), and waits until the files are free.
+    void StopService(string installRoot);
+    // Creates or updates the per-user task (no elevation). enabled=false keeps (or registers) it disabled.
+    void RegisterTask(TaskDefinition definition, bool enabled = true);
+    void StartTask();
+    void DeleteTask();
+}
+
+public static class ServiceLayout
+{
+    public const string TaskName = "NexoBar Serviço";
+    public const string ServiceExecutable = "nexobar-servico.exe", CliExecutable = "nexobar.exe", ServiceArguments = "servico";
+    public const string NucleoFolder = "nucleo";
+    public static string NucleoDirectory(string versionFolder) => Path.Combine(versionFolder, NucleoFolder);
+    public static TaskDefinition Definition(string versionFolder) =>
+        new(Path.Combine(NucleoDirectory(versionFolder), ServiceExecutable), ServiceArguments, NucleoDirectory(versionFolder));
+    // True for a process image inside <root>\versions\<v>\nucleo\.
+    public static bool IsNucleoImage(string? path, string installRoot)
+    {
+        if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(installRoot)) return false;
+        string versions = Path.GetFullPath(Path.Combine(installRoot, "versions")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        string full = Path.GetFullPath(path);
+        if (!full.StartsWith(versions, StringComparison.OrdinalIgnoreCase)) return false;
+        string[] parts = full[versions.Length..].Split(Path.DirectorySeparatorChar);
+        return parts.Length == 3 && parts[1].Equals(NucleoFolder, StringComparison.OrdinalIgnoreCase) &&
+            (parts[2].Equals(ServiceExecutable, StringComparison.OrdinalIgnoreCase) || parts[2].Equals(CliExecutable, StringComparison.OrdinalIgnoreCase));
+    }
+}
+
+public static class ServiceTaskXml
+{
+    static readonly XNamespace Ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+    public static string Build(TaskDefinition definition, string userId, bool enabled = true)
+    {
+        XElement E(string name, object? content = null) => new(Ns + name, content);
+        var doc = new XDocument(new XDeclaration("1.0", "UTF-16", null),
+            new XElement(Ns + "Task", new XAttribute("version", "1.4"),
+                E("RegistrationInfo", new object[] { E("Author", "NexoBar"), E("Description", "Mantém o serviço de telemetria do NexoBar (um por usuário). Sem elevação, sem janela.") }),
+                E("Triggers", E("LogonTrigger", new object[] { E("Enabled", "true"), E("UserId", userId) })),
+                E("Principals", new XElement(Ns + "Principal", new XAttribute("id", "Author"),
+                    E("UserId", userId), E("LogonType", "InteractiveToken"), E("RunLevel", "LeastPrivilege"))),
+                E("Settings", new object[] {
+                    E("MultipleInstancesPolicy", "IgnoreNew"), E("DisallowStartIfOnBatteries", "false"), E("StopIfGoingOnBatteries", "false"),
+                    E("AllowHardTerminate", "true"), E("StartWhenAvailable", "true"), E("RunOnlyIfNetworkAvailable", "false"),
+                    E("IdleSettings", new object[] { E("StopOnIdleEnd", "false"), E("RestartOnIdle", "false") }),
+                    E("AllowStartOnDemand", "true"), E("Enabled", enabled ? "true" : "false"), E("Hidden", "true"), E("RunOnlyIfIdle", "false"), E("WakeToRun", "false"),
+                    E("ExecutionTimeLimit", "PT0S"), E("Priority", "7"),
+                    E("RestartOnFailure", new object[] { E("Interval", "PT1M"), E("Count", "999") }) }),
+                new XElement(Ns + "Actions", new XAttribute("Context", "Author"),
+                    E("Exec", new object[] { E("Command", definition.Command), E("Arguments", definition.Arguments), E("WorkingDirectory", definition.WorkingDirectory) }))));
+        return doc.Declaration + Environment.NewLine + doc.Root;
+    }
+    // The action of a task written by this installer or by hand; null when it has no Exec action.
+    public static TaskDefinition? ReadDefinition(string xml)
+    {
+        try
+        {
+            var exec = XDocument.Parse(xml).Descendants(Ns + "Exec").FirstOrDefault();
+            if (exec?.Element(Ns + "Command")?.Value is not { Length: > 0 } command) return null;
+            return new(command.Trim('"'), exec.Element(Ns + "Arguments")?.Value ?? "", exec.Element(Ns + "WorkingDirectory")?.Value ?? "");
+        }
+        catch (System.Xml.XmlException) { return null; }
+    }
+}
+
+// Task Scheduler through COM: no schtasks.exe, no UTF-16 files, and the accented task name is passed as a string.
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+public sealed class WindowsServiceController(string taskName = ServiceLayout.TaskName) : IServiceController
+{
+    const int CreateOrUpdate = 6, InteractiveToken = 3, StateRunning = 4;
+    const int FileNotFound = unchecked((int)0x80070002);
+    public string TaskName => taskName;
+    static string UserId => WindowsIdentity.GetCurrent().Name;
+    static T WithFolder<T>(Func<dynamic, T> action)
+    {
+        object? service = null, folder = null;
+        try
+        {
+            service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service") ?? throw new IOException("Agendador de Tarefas indisponível."));
+            ((dynamic)service!).Connect(); folder = ((dynamic)service).GetFolder("\\"); return action(folder);
+        }
+        finally { if (folder is not null) Marshal.FinalReleaseComObject(folder); if (service is not null) Marshal.FinalReleaseComObject(service); }
+    }
+    // The dynamic COM binder maps 0x80070002 to FileNotFoundException; a raw COMException keeps the HRESULT.
+    static bool IsNotFound(Exception e) => e is FileNotFoundException || (e is COMException c && c.HResult == FileNotFound);
+    static dynamic? Find(dynamic folder, string name)
+    {
+        try { return folder.GetTask(name); }
+        catch (Exception e) when (IsNotFound(e)) { return null; }
+    }
+    public TaskInfo ReadTask() => WithFolder(folder =>
+    {
+        object? task = Find(folder, taskName);
+        if (task is null) return TaskInfo.Missing;
+        try { dynamic t = task; return new TaskInfo(true, (bool)t.Enabled, (int)t.State == StateRunning, ServiceTaskXml.ReadDefinition((string)t.Xml)); }
+        finally { Marshal.FinalReleaseComObject(task); }
+    });
+    public void RegisterTask(TaskDefinition definition, bool enabled = true) => WithFolder(folder =>
+    {
+        object? registered = folder.RegisterTask(taskName, ServiceTaskXml.Build(definition, UserId, enabled), CreateOrUpdate, null, null, InteractiveToken, null);
+        if (registered is not null) Marshal.FinalReleaseComObject(registered);
+        return true;
+    });
+    public void StartTask() => WithFolder(folder =>
+    {
+        object? task = Find(folder, taskName) ?? throw new IOException("Tarefa " + taskName + " ausente.");
+        try { object? running = ((dynamic)task).Run(null); if (running is not null) Marshal.FinalReleaseComObject(running); return true; }
+        finally { Marshal.FinalReleaseComObject(task); }
+    });
+    public void DeleteTask() => WithFolder(folder =>
+    {
+        try { folder.DeleteTask(taskName, 0); } catch (Exception e) when (IsNotFound(e)) { }
+        return true;
+    });
+    public void StopService(string installRoot)
+    {
+        WithFolder(folder =>
+        {
+            object? task = Find(folder, taskName);
+            if (task is null) return true;
+            try { if ((int)((dynamic)task).State == StateRunning) ((dynamic)task).Stop(0); }
+            finally { Marshal.FinalReleaseComObject(task); }
+            return true;
+        });
+        // The task may have been stopped already (or started by hand): the process image decides.
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (true)
+        {
+            var alive = new List<Process>();
+            foreach (string name in new[] { "nexobar-servico", "nexobar" })
+                foreach (var process in Process.GetProcessesByName(name))
+                {
+                    string? path = null;
+                    try { path = process.MainModule?.FileName; } catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+                    if (ServiceLayout.IsNucleoImage(path, installRoot)) { alive.Add(process); try { process.Kill(true); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { } }
+                    else process.Dispose();
+                }
+            foreach (var process in alive) { process.WaitForExit(3000); }
+            bool still = alive.Any(p => !p.HasExited);
+            foreach (var process in alive) process.Dispose();
+            if (!still) return;
+            if (DateTime.UtcNow > deadline) throw new IOException("O serviço do NexoBar não encerrou: feche nexobar-servico.exe e tente de novo.");
+        }
+    }
+}
