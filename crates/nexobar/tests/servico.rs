@@ -1,0 +1,313 @@
+//! Testes do binário `nexobar servico`: processo real, pastas isoladas em `temp_dir`, sensores
+//! e provedores sintéticos. Nada toca a telemetria real nem consulta IA.
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_nexobar");
+
+struct Pasta(PathBuf);
+
+impl Pasta {
+    /// Só a raiz existe: o serviço cria `tel` e `cfg`, com as permissões do contrato.
+    fn nova() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "nexobar-bin-teste-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+
+    fn tel(&self) -> PathBuf {
+        self.0.join("tel")
+    }
+
+    fn cfg(&self) -> PathBuf {
+        self.0.join("cfg")
+    }
+
+    fn comando(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(BIN);
+        c.args(args)
+            .env("TELEMETRIA_DIR", self.tel())
+            .env("NEXOBAR_CONFIG", self.cfg());
+        c
+    }
+
+    fn rodar(&self, args: &[&str]) -> Output {
+        self.comando(args).output().unwrap()
+    }
+
+    fn json(&self, arq: &str) -> Value {
+        let bytes = fs::read(self.tel().join(arq)).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+}
+
+impl Drop for Pasta {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Serviço em segundo plano. Morre com o teste.
+struct Daemon(Child);
+
+impl Daemon {
+    fn iniciar(p: &Pasta) -> Self {
+        let filho = p
+            .comando(&["servico", "--sintetico"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Self(filho)
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn esperar(motivo: &str, prazo: Duration, mut pronto: impl FnMut() -> bool) {
+    let limite = Instant::now() + prazo;
+    while !pronto() {
+        assert!(Instant::now() < limite, "tempo esgotado: {motivo}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn texto(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+}
+
+fn python() -> &'static str {
+    ["python3", "python"]
+        .into_iter()
+        .find(|p| {
+            Command::new(p)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
+        .expect("Python 3 ausente: o oráculo do contrato não pode ser dispensado")
+}
+
+fn conferir(p: &Pasta) -> Output {
+    let raiz = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    Command::new(python())
+        .arg(raiz.join("scripts/conferir-telemetria.py"))
+        .arg("--pasta")
+        .arg(p.tel())
+        .arg("--config")
+        .arg(p.cfg().join("servico.json"))
+        .output()
+        .unwrap()
+}
+
+fn tentados(p: &Pasta) -> Vec<(String, i64)> {
+    p.json("ia.json")["contas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["id"].as_str().unwrap().to_string(),
+                c["tentado"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn sem_sintetico_recusa_e_nao_grava_nada() {
+    let p = Pasta::nova();
+    let o = p.rodar(&["servico", "--uma-vez"]);
+    assert_eq!(o.status.code(), Some(2), "{}", texto(&o));
+    assert!(texto(&o).contains("--sintetico"));
+    assert!(!p.tel().exists() && !p.cfg().exists());
+}
+
+#[test]
+fn sintetico_exige_as_duas_pastas_de_teste() {
+    let p = Pasta::nova();
+    let sem_nada = Command::new(BIN)
+        .args(["servico", "--uma-vez", "--sintetico"])
+        .env_remove("TELEMETRIA_DIR")
+        .env_remove("NEXOBAR_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(sem_nada.status.code(), Some(2), "{}", texto(&sem_nada));
+    assert!(texto(&sem_nada).contains("TELEMETRIA_DIR"));
+
+    let so_uma = Command::new(BIN)
+        .args(["servico", "--uma-vez", "--sintetico"])
+        .env("TELEMETRIA_DIR", p.tel())
+        .env_remove("NEXOBAR_CONFIG")
+        .output()
+        .unwrap();
+    assert_eq!(so_uma.status.code(), Some(2), "{}", texto(&so_uma));
+    assert!(!p.tel().exists(), "recusou antes de gravar");
+}
+
+#[test]
+fn argumento_desconhecido_e_erro_de_uso() {
+    let p = Pasta::nova();
+    for args in [&["servico", "--outra"][..], &["outro"], &[]] {
+        let o = p.rodar(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(texto(&o).contains("uso:"));
+    }
+}
+
+#[test]
+fn uma_vez_sintetico_grava_e_o_conferidor_aceita() {
+    let p = Pasta::nova();
+    let o = p.rodar(&["servico", "--uma-vez", "--sintetico"]);
+    assert!(o.status.success(), "{}", texto(&o));
+    for arq in ["atual.json", "ia.json", "estado.json"] {
+        assert!(p.tel().join(arq).is_file(), "{arq}");
+    }
+    assert!(p.cfg().join("servico.json").is_file());
+    let atual = p.json("atual.json");
+    assert_eq!(atual["rev"], 2);
+    assert_eq!(atual["host"], "host-sintetico");
+    let produtor = atual["produtor"].as_str().unwrap();
+    assert!(produtor.starts_with("nexobar/"), "{produtor}");
+    assert!(
+        ["(windows)", "(linux)", "(macos)"]
+            .iter()
+            .any(|so| produtor.ends_with(so)),
+        "{produtor}"
+    );
+    assert_eq!(atual["gpus"][1]["pci"], "10de:2684@01:00.0");
+    assert_eq!(atual["ia"]["contas"].as_array().unwrap().len(), 3);
+
+    let c = conferir(&p);
+    assert!(c.status.success(), "conferidor recusou:\n{}", texto(&c));
+    assert!(texto(&c).contains("0 erro(s)"), "{}", texto(&c));
+}
+
+#[test]
+fn reaberto_dentro_de_proximo_nao_consulta_e_pedido_antes_de_30_s_e_descartado() {
+    let p = Pasta::nova();
+    assert!(
+        p.rodar(&["servico", "--uma-vez", "--sintetico"])
+            .status
+            .success()
+    );
+    let antes = tentados(&p);
+    assert_eq!(antes.len(), 3);
+    let ts_antes = p.json("atual.json")["ts"].as_i64().unwrap();
+
+    // Um `ts` novo prova que a segunda execução rodou; `tentado` igual prova que não consultou.
+    std::thread::sleep(Duration::from_millis(1300));
+    let pedido = p.tel().join("pedidos").join("ia-todos.pedido");
+    fs::write(&pedido, b"").unwrap();
+    let o = p.rodar(&["servico", "--uma-vez", "--sintetico"]);
+    assert!(o.status.success(), "{}", texto(&o));
+    assert!(p.json("atual.json")["ts"].as_i64().unwrap() > ts_antes);
+    assert!(!pedido.exists(), "o pedido foi consumido");
+    assert_eq!(tentados(&p), antes, "nada foi consultado de novo");
+    let c = conferir(&p);
+    assert!(c.status.success(), "{}", texto(&c));
+}
+
+#[test]
+fn segunda_instancia_sai_com_3_e_diz_o_pid() {
+    let p = Pasta::nova();
+    let daemon = Daemon::iniciar(&p);
+    let pid = i64::from(daemon.0.id());
+    esperar("estado.json do serviço", Duration::from_secs(20), || {
+        fs::read(p.tel().join("estado.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|v| v["pid"] == pid)
+    });
+    let o = p.rodar(&["servico", "--uma-vez", "--sintetico"]);
+    assert_eq!(o.status.code(), Some(3), "{}", texto(&o));
+    assert!(
+        texto(&o).contains(&format!("serviço já em execução (pid {pid})")),
+        "{}",
+        texto(&o)
+    );
+}
+
+#[test]
+fn servico_no_ar_recarrega_a_cadencia_ao_editar_o_servico_json() {
+    let p = Pasta::nova();
+    fs::create_dir_all(p.cfg()).unwrap();
+    fs::write(p.cfg().join("servico.json"), br#"{"v":1,"maquina_s":2}"#).unwrap();
+    let _daemon = Daemon::iniciar(&p);
+    let ler = |arq: &str| -> Option<Value> {
+        fs::read(p.tel().join(arq))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+    };
+    esperar("tique a cada 2 s", Duration::from_secs(20), || {
+        ler("atual.json").is_some_and(|v| v["cadencia_s"] == 2)
+    });
+    esperar(
+        "ia.json das consultas em thread",
+        Duration::from_secs(20),
+        || ler("ia.json").is_some_and(|v| v["contas"].as_array().is_some_and(|c| c.len() == 3)),
+    );
+
+    // Troca atômica do arquivo, como o menu faz, com serviço lendo a cada segundo.
+    let novo = p.cfg().join("novo.tmp");
+    fs::write(&novo, br#"{"v":1,"maquina_s":3,"ia_s":300}"#).unwrap();
+    let alvo = p.cfg().join("servico.json");
+    esperar("troca do servico.json", Duration::from_secs(5), || {
+        fs::rename(&novo, &alvo).is_ok()
+    });
+    let tique_antes = ler("estado.json").unwrap()["ultimo_tique"]
+        .as_i64()
+        .unwrap();
+    esperar(
+        "cadência nova no atual.json",
+        Duration::from_secs(10),
+        || {
+            ler("atual.json").is_some_and(|v| v["cadencia_s"] == 3)
+                && ler("estado.json").is_some_and(|v| v["maquina_s"] == 3)
+        },
+    );
+    esperar(
+        "tiques seguem depois da recarga",
+        Duration::from_secs(10),
+        || ler("estado.json").is_some_and(|v| v["ultimo_tique"].as_i64().unwrap() > tique_antes),
+    );
+
+    // JSON inválido: a cadência anterior continua e o erro vai ao estado.json.
+    fs::write(p.cfg().join("novo.tmp"), br#"{"v":1,"maquina_s":"#).unwrap();
+    esperar(
+        "troca do servico.json inválido",
+        Duration::from_secs(5),
+        || fs::rename(&novo, &alvo).is_ok(),
+    );
+    esperar(
+        "erro de configuração no estado.json",
+        Duration::from_secs(10),
+        || {
+            ler("estado.json").is_some_and(|v| {
+                v["erros"].as_array().is_some_and(|e| {
+                    e.iter().any(|x| {
+                        x["msg"]
+                            .as_str()
+                            .is_some_and(|m| m.contains("configuração inválida"))
+                    })
+                }) && v["maquina_s"] == 3
+            })
+        },
+    );
+}
