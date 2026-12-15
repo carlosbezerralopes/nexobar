@@ -67,7 +67,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
         flyoutTitle = Text("", 20); flyoutState = new TextBlock { TextWrapping = TextWrapping.Wrap };
         flyoutNote = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var open = new Button { Content = "Abrir o NexoBar" };
-        open.Click += (_, _) => Activate(new AppCommand(AppCommand.Settings));
+        open.Click += (_, _) => Activate(new AppCommand(AppCommand.Settings, "widgets", slotId));
         panel.Children.Add(flyoutTitle); panel.Children.Add(flyoutState); panel.Children.Add(open); panel.Children.Add(flyoutNote);
         RefreshFlyout();
         return new ScrollViewer { Content = panel, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
@@ -277,8 +277,8 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     private static Task<ActivationRoute> DeliverCoreAsync(AppCommand command) => AppActivation.DeliverAsync(command,
         // The process that received the click may give the foreground right to the app it just reached.
         cmd => AppCommandClient.SendAsync(cmd, isolationKey: null, connectTimeout: TimeSpan.FromMilliseconds(300), onServerProcess: pid => AllowSetForegroundWindow(pid)),
-        async () => await Windows.System.Launcher.QueryUriSupportAsync(new Uri("nexobar://settings"), Windows.System.LaunchQuerySupportType.Uri) == Windows.System.LaunchQuerySupportStatus.Available,
-        uri => Windows.System.Launcher.LaunchUriAsync(uri).AsTask());
+        () => Task.FromResult(OperatingSystem.IsWindows() && AppActivation.RegisteredExecutable() is not null),
+        AppActivation.LaunchRegistered);
     private async Task<string?> DeliverAsync(AppCommand command)
     {
         try { return await DeliverCoreAsync(command) == ActivationRoute.Fallback ? AppActivation.FallbackText : null; }

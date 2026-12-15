@@ -105,7 +105,17 @@ internal sealed class WidgetPreviewRenderer
         Add("Personalizar este slot…", new AppCommand(AppCommand.Settings, "widgets", slot));
         Add("Abrir o NexoBar", new AppCommand(AppCommand.Settings));
         button.ContextFlyout = menu;
-        // Handled keeps the host from opening its own flyout on a right click.
+        // The host reacts to PointerPressed and PointerReleased, so the right button is consumed there and the menu opens from the press.
+        button.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
+        {
+            if (!e.GetCurrentPoint(button).Properties.IsRightButtonPressed) return;
+            e.Handled = true;
+            menu.ShowAt(button, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetCurrentPoint(button).Position });
+        }), true);
+        button.AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
+        {
+            if (e.GetCurrentPoint(button).Properties.PointerUpdateKind == Microsoft.UI.Input.PointerUpdateKind.RightButtonReleased) e.Handled = true;
+        }), true);
         button.RightTapped += (_, e) => e.Handled = true;
         return button;
     }

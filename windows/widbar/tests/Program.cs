@@ -493,6 +493,8 @@ Check(Measure(43).Invalidate().Caption(false).Contains("insuficiente na mediçã
     var thrown = await AppActivation.DeliverAsync(settings, _ => throw new InvalidOperationException(), () => throw new InvalidOperationException(), _ => Task.FromResult(true));
     Check(thrown == ActivationRoute.Fallback, "activation: a throwing route falls back");
     Check(AppActivation.CellName("2", "CPU") == "Personalizar Slot 2: CPU", "activation: cell automation name");
+    Check(AppActivation.ParseExecutable("\"C:\\Apps\\NexoBar.exe\" \"%1\"") == "C:\\Apps\\NexoBar.exe" && AppActivation.ParseExecutable("") is null && AppActivation.ParseExecutable("\"C:\\x\\a.bat\" %1") is null,
+        "activation: registered command yields the executable path");
 }
 Console.WriteLine($"{passed} bridge checks passed; same-user roundtrip only, cross-user ACL needs Windows native validation.");
 
