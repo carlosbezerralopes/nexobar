@@ -103,6 +103,9 @@ internal static class AppActivation
         var found = ResolveExecutable(root);
         log?.Invoke("executável: " + found.Source + " " + Redact(found.Path, root));
         if (found.Path is null) return Task.FromResult(LaunchOutcome.NotFound);
+        // This process received the click; the app is started by explorer, so its pid is unknown here. Without this
+        // the new Personalizar window opened behind the active window (host test, 14/12/2026).
+        try { AllowSetForegroundWindow(-1); } catch (Exception) { }
         try
         {
             ShellExecuteFromDesktop(found.Path, Quote(uri.OriginalString), Path.GetDirectoryName(found.Path)!);
@@ -120,6 +123,10 @@ internal static class AppActivation
         }
         catch (Exception error) { log?.Invoke("rota: Process.Start falhou " + Describe(error)); return Task.FromResult(LaunchOutcome.Failed); }
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(int processId);
 
     private static string Quote(string value) => "\"" + value.Replace("\"", "") + "\"";
 
