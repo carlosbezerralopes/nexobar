@@ -21,4 +21,4 @@ pub mod protocolo;
 mod windows;
 
 #[cfg(windows)]
-pub use windows::SensoresWindows;
+pub use windows::{SensoresWindows, discos_fisicos};

@@ -90,6 +90,11 @@ var sensorJson = SensorProtocol.Serialize(new(1, sensorNow, 71.5, [new(0, "ADATA
 var sensorSnapshot = SensorProtocol.Parse(sensorJson, sensorNow);
 Check(sensorSnapshot is { CpuTemperature: 71.5 } && sensorSnapshot.Disks[0].Temperature == 44 && sensorSnapshot.Disks[1].Temperature is null && sensorSnapshot.Disks[1].Name == "HD", "sensor snapshot sanitized: out-of-range temperature and control chars dropped");
 Check(SensorProtocol.Parse(sensorJson, sensorNow.AddMinutes(1)) is null && SensorProtocol.Parse("{\"SchemaVersion\":2}", sensorNow) is null && SensorProtocol.Parse("not json", sensorNow) is null, "sensor snapshot stale/unknown/invalid refused");
+// Same text as crates/nexobar-sensores-cpu/src/amostra.rs (DOURADA): the Rust helper's output parses here.
+const string rustSensorGolden = """{"SchemaVersion":1,"CapturedAt":"2026-12-15T12:00:00.5000000+00:00","CpuTemperature":47.0,"Disks":[{"DiskNumber":0,"Name":"Samsung SSD 9100 PRO 2TB","Temperature":32.0},{"DiskNumber":1,"Name":"Disco 1","Temperature":null}],"CpuStatus":null}""";
+var rustSensor = SensorProtocol.Parse(rustSensorGolden, new DateTimeOffset(2026, 12, 15, 12, 0, 10, TimeSpan.Zero));
+Check(rustSensor is { CpuTemperature: 47, CpuStatus: null, Disks.Count: 2 } && rustSensor.Disks[0] is { DiskNumber: 0, Name: "Samsung SSD 9100 PRO 2TB", Temperature: 32 } && rustSensor.Disks[1] is { Name: "Disco 1", Temperature: null } &&
+    rustSensor.CapturedAt == new DateTimeOffset(2026, 12, 15, 12, 0, 0, 500, TimeSpan.Zero), "Rust sensor helper golden sample parses with the C# protocol");
 var activity = DiskCounters.Delta(new(1000, 2000, 0, 0), new(1000 + 3 * 1048576, 2000 + 1048576, 8_000_000, 10_000_000))!;
 Check(Math.Abs(activity.ActivePercent - 20) < 1e-9 && Math.Abs(activity.ReadRate - 3 * 1048576) < 1 && Math.Abs(activity.WriteRate - 1048576) < 1, "disk active time and read/write rates from counters");
 Check(DiskCounters.Delta(new(5, 5, 5, 10), new(4, 5, 5, 20)) is null && DiskCounters.Delta(new(0, 0, 0, 10), new(0, 0, 0, 10)) is null, "disk counter reset or zero interval refused");
