@@ -446,7 +446,7 @@ mod testes {
 
     #[test]
     fn falhas_do_terminal_tem_texto_fixo_de_ate_120_caracteres() {
-        let io = || std::io::Error::other("C:\\Users\\alguem\\segredo.txt");
+        let io = || std::io::Error::other("D:\\interno\\segredo.txt");
         let mut o = ObservadorUsage::novo(AGORA);
         o.bloqueio = Some(Erro::LimiteConsultas);
         let todas = [
@@ -477,12 +477,16 @@ mod testes {
         let h = Pasta::nova();
         fs::write(
             h.0.join(".claude.json"),
-            conta_json("u-principal", "a@x.com"),
+            conta_json("u-principal", "a@example.com"),
         )
         .unwrap();
         let extra = h.0.join(".claude-trabalho");
         fs::create_dir_all(&extra).unwrap();
-        fs::write(extra.join(".claude.json"), conta_json("u-extra", "b@x.com")).unwrap();
+        fs::write(
+            extra.join(".claude.json"),
+            conta_json("u-extra", "b@example.com"),
+        )
+        .unwrap();
         let p = provedor(&h.0);
         let contas = p.contas(&servico(r#"{"v":1}"#));
         assert_eq!(contas.len(), 2, "{contas:?}");
@@ -510,7 +514,11 @@ mod testes {
         let h = Pasta::nova();
         let extra = h.0.join("fora").join("conta-b");
         fs::create_dir_all(&extra).unwrap();
-        fs::write(extra.join(".claude.json"), conta_json("u-b", "b@x.com")).unwrap();
+        fs::write(
+            extra.join(".claude.json"),
+            conta_json("u-b", "b@example.com"),
+        )
+        .unwrap();
         let cfg = format!(
             r#"{{"v":1,"claude":{{"detectar_contas":false,"contas":[{{"id":"x","pasta":{},"rotulo":"B"}}]}}}}"#,
             serde_json::to_string(&extra.to_string_lossy()).unwrap()

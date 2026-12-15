@@ -142,9 +142,11 @@ fn sem_sintetico_recusa_e_nao_grava_nada() {
 }
 
 /// No Windows o serviço usa os sensores reais. O teste desliga os cinco provedores no
-/// `servico.json` antes da partida: nenhuma CLI de IA abre, nenhuma consulta ocorre.
+/// `servico.json` antes da partida: nenhuma CLI de IA abre, nenhuma consulta ocorre. Nativo:
+/// `cargo test -p nexobar --test servico -- --ignored`.
 #[cfg(windows)]
 #[test]
+#[ignore = "precisa de Windows com PDH, GPU e pwsh; lê o hardware real"]
 fn sem_sintetico_le_o_hardware_real_sem_consultar_ia() {
     let p = Pasta::nova();
     fs::create_dir_all(p.cfg()).unwrap();
