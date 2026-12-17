@@ -1,7 +1,7 @@
 //! Discos sem elevação: volumes e extents, `IOCTL_DISK_PERFORMANCE`, penalidade de busca,
 //! tipo de barramento e `StorageDeviceTemperatureProperty` (id 52). Todo handle abre com acesso 0.
 
-use crate::disco::{Contadores, Tipo, Volume, temperatura_valida};
+use crate::disco::{Contadores, Tipo, Volume, modelo_do_descritor, temperatura_valida};
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -14,6 +14,7 @@ const DRIVE_FIXED: u32 = 3;
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 const IOCTL_DISK_PERFORMANCE: u32 = 0x0007_0020;
 const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+const PROPRIEDADE_DISPOSITIVO: u32 = 0;
 const PROPRIEDADE_ADAPTADOR: u32 = 1;
 const PROPRIEDADE_PENALIDADE_BUSCA: u32 = 7;
 const PROPRIEDADE_TEMPERATURA_DISPOSITIVO: u32 = 52;
@@ -164,6 +165,13 @@ impl Sonda {
         let mut s = [0u8; 12];
         let n = consulta_propriedade(&self.0, PROPRIEDADE_PENALIDADE_BUSCA, &mut s)?;
         (n >= 9).then(|| if s[8] == 0 { Tipo::Ssd } else { Tipo::Hdd })
+    }
+
+    /// Modelo pelo `STORAGE_DEVICE_DESCRIPTOR` (propriedade 0).
+    pub(crate) fn modelo(&self) -> Option<String> {
+        let mut o = [0u8; 1024];
+        let n = consulta_propriedade(&self.0, PROPRIEDADE_DISPOSITIVO, &mut o)?;
+        modelo_do_descritor(&o[..n])
     }
 
     /// `StorageDeviceTemperatureProperty` (id 52): cabeçalho de 24 bytes e itens de 16;

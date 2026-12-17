@@ -9,6 +9,9 @@ param(
     [Parameter(Mandatory)][string]$PawnIODirectory,
     # Output of windows/scripts/build-nucleo.ps1: signed nexobar.exe, nexobar-servico.exe and LICENCAS-RUST.txt.
     [Parameter(Mandatory)][string]$NucleoDirectory,
+    # Optional, off by default: output of windows/scripts/build-sensores-cpu.ps1. The Rust helper replaces the .NET
+    # sensor service and LibreHardwareMonitor under the same name (NexoBar.Sensors.exe), pipe and ACL.
+    [string]$SensoresRustDirectory,
     [string]$ArtifactsDirectory,
     [string]$PackagesDirectory
 )
@@ -119,16 +122,49 @@ $pawnio = Join-Path $PawnIODirectory 'PawnIO_setup.exe'
 if ((Get-FileHash -LiteralPath $pawnio -Algorithm SHA256).Hash.ToLowerInvariant() -ne '1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032') { throw 'PawnIO_setup.exe diferente da release oficial 2.2.0.' }
 $pawnioSignature = Get-AuthenticodeSignature -LiteralPath $pawnio
 if ($pawnioSignature.Status -ne 'Valid' -or $pawnioSignature.SignerCertificate.Subject -notmatch '(^|, )CN=namazso\.eu(,|$)') { throw 'Assinatura do PawnIO inválida.' }
-$sensorsPublish = Join-Path $context 'sensors-publish'
-Write-Host 'Publicando serviço de sensores autocontido…'
-& dotnet publish (Join-Path $PSScriptRoot '../sensors/NexoBar.Sensors.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --artifacts-path (Join-Path $ArtifactsDirectory 'sensors') -o $sensorsPublish
-if ($LASTEXITCODE -ne 0) { throw 'Build do serviço de sensores falhou.' }
 New-Item -ItemType Directory -Force (Join-Path $stage 'sensors/licenses') | Out-Null
-Copy-Item -LiteralPath (Join-Path $sensorsPublish 'NexoBar.Sensors.exe') -Destination (Join-Path $stage 'sensors/NexoBar.Sensors.exe')
+if ($SensoresRustDirectory) {
+    # Rust helper (nexobar-sensores-cpu): PawnIO by IOCTL, modules pinned by SHA-256; no .NET and no LHM in the service.
+    $SensoresRustDirectory = (Resolve-Path -LiteralPath $SensoresRustDirectory).Path
+    Write-Host 'Usando o serviço de sensores em Rust (-SensoresRustDirectory)…'
+    $pinSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../crates/nexobar-sensores-cpu/src/modulos.rs') -Raw
+    $pins = [ordered]@{}
+    foreach ($match in [regex]::Matches($pinSource, 'arquivo:\s*"([^"]+)",\s*sha256:\s*"([0-9a-f]{64})"')) { $pins[$match.Groups[1].Value] = $match.Groups[2].Value }
+    if ($pins.Count -ne 2) { throw 'modulos.rs deveria fixar exatamente dois módulos.' }
+    $rustExe = Join-Path $SensoresRustDirectory 'NexoBar.Sensors.exe'
+    if (!(Test-Path -LiteralPath $rustExe)) { throw 'NexoBar.Sensors.exe ausente de -SensoresRustDirectory.' }
+    # Mesma porta do núcleo: assinatura válida (exe alterado depois de assinado dá HashMismatch), CN=NexoBar, carimbo
+    # de tempo e o mesmo certificado do companion; depois a porta comum com build-sensores-cpu.ps1 (CRT, rede, fumaça).
+    $rustSignature = Get-AuthenticodeSignature -LiteralPath $rustExe
+    if (!$rustSignature.SignerCertificate -or $rustSignature.Status -notin 'Valid', 'UnknownError') { throw "NexoBar.Sensors.exe (Rust) sem assinatura utilizável: $($rustSignature.Status)." }
+    if ($rustSignature.SignerCertificate.Subject -ne 'CN=NexoBar' -or !$rustSignature.TimeStamperCertificate) { throw 'NexoBar.Sensors.exe (Rust) não está assinado por CN=NexoBar com carimbo de tempo.' }
+    if ([Convert]::ToHexString($rustSignature.SignerCertificate.RawData) -ne [Convert]::ToHexString($signature.SignerCertificate.RawData)) { throw 'NexoBar.Sensors.exe (Rust) assinado por outro certificado que o do companion.' }
+    . (Join-Path $PSScriptRoot '../scripts/portao-sensores-rust.ps1')
+    Assert-NexoBarSensoresRust -Exe $rustExe -WorkDirectory $context
+    Copy-Item -LiteralPath $rustExe -Destination (Join-Path $stage 'sensors/NexoBar.Sensors.exe')
+    foreach ($name in $pins.Keys) {
+        $module = Join-Path $SensoresRustDirectory $name
+        if (!(Test-Path -LiteralPath $module) -or (Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$name]) { throw "$name ausente ou diferente do SHA-256 fixado." }
+        Copy-Item -LiteralPath $module -Destination (Join-Path $stage "sensors/$name")
+    }
+    foreach ($name in 'PawnIO.Modules-COPYING.txt', 'README-PawnIO-Modules.txt') {
+        $license = Join-Path $SensoresRustDirectory "licenses/$name"
+        if (!(Test-Path -LiteralPath $license)) { throw "licenses/$name ausente de -SensoresRustDirectory." }
+        Copy-Item -LiteralPath $license -Destination (Join-Path $stage "sensors/licenses/$name")
+    }
+    Copy-Item -LiteralPath (Join-Path $SensoresRustDirectory 'LICENCAS-RUST.txt') -Destination (Join-Path $stage 'sensors/licenses/LICENCAS-RUST-SENSORES.txt')
+}
+else {
+    $sensorsPublish = Join-Path $context 'sensors-publish'
+    Write-Host 'Publicando serviço de sensores autocontido…'
+    & dotnet publish (Join-Path $PSScriptRoot '../sensors/NexoBar.Sensors.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --artifacts-path (Join-Path $ArtifactsDirectory 'sensors') -o $sensorsPublish
+    if ($LASTEXITCODE -ne 0) { throw 'Build do serviço de sensores falhou.' }
+    Copy-Item -LiteralPath (Join-Path $sensorsPublish 'NexoBar.Sensors.exe') -Destination (Join-Path $stage 'sensors/NexoBar.Sensors.exe')
+    Get-ChildItem -LiteralPath (Join-Path $PortableDirectory 'licenses') -File | Where-Object Name -match 'LibreHardwareMonitor|netcore\.app\.runtime' | Copy-Item -Destination (Join-Path $stage 'sensors/licenses')
+}
 Copy-Item -LiteralPath $pawnio -Destination (Join-Path $stage 'sensors/PawnIO_setup.exe')
 Copy-Item -LiteralPath (Join-Path $PawnIODirectory 'COPYING.txt') -Destination (Join-Path $stage 'sensors/licenses/PawnIO-COPYING.txt')
 Copy-Item -LiteralPath (Join-Path $PawnIODirectory 'README-PawnIO.txt') -Destination (Join-Path $stage 'sensors/licenses/README-PawnIO.txt')
-Get-ChildItem -LiteralPath (Join-Path $PortableDirectory 'licenses') -File | Where-Object Name -match 'LibreHardwareMonitor|netcore\.app\.runtime' | Copy-Item -Destination (Join-Path $stage 'sensors/licenses')
 $entries = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName | ForEach-Object {
     [ordered]@{ Path = [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\','/'); Bytes = $_.Length; Sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
