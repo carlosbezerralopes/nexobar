@@ -182,7 +182,7 @@ fn descartar_ate_lf<R: BufRead>(r: &mut R) -> bool {
 }
 
 /// Guarda a última linha não vazia do stderr, sem controles e com até [`ERRO_MAX`] caracteres.
-fn guardar_erro<R: BufRead>(mut r: R, destino: &Mutex<String>) {
+pub(crate) fn guardar_erro<R: BufRead>(mut r: R, destino: &Mutex<String>) {
     loop {
         let mut linha = Vec::new();
         match (&mut r).take(LINHA_ERRO_MAX).read_until(b'\n', &mut linha) {

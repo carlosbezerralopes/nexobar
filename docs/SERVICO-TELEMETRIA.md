@@ -229,3 +229,105 @@ Regra para todo leitor, nas três plataformas:
 | Faixa, bandeja e detalhe do Windows | Arquivos, por `FileSystemWatcher`, com releitura de reserva |
 | WidBar (Windows) | Pipe do app, alimentado pelos arquivos. O companion não consulta. |
 | Barra do GNOME, XFCE (genmon) e conky | Extensão `nexobar` e `nexobar --linha`/`--conky`, que só leem o arquivo |
+
+## 11. Modo central (NAS)
+
+`nexobar central [--config <arquivo>] [--uma-vez]` roda no NAS (container, fase N5 do [plano](PLANO-TELEMETRIA-NAS.md)). Ele busca a telemetria de cada máquina pelo perfil SSH `telemetria` e serve uma API HTTP só de leitura. Nenhuma máquina busca outra; os visualizadores leem a API.
+
+- Sem `--config`, o arquivo é `<pasta de configuração>/central.json` (`~/.config/nexobar/central.json`; `NEXOBAR_CONFIG` troca a pasta).
+- `--uma-vez`: um `atual` e um `lote` por máquina, em paralelo, com a última leitura gravada no `work`. Imprime o corpo de `GET /v1/maquinas` e sai.
+- Códigos de saída: `0` ok (no `--uma-vez`, todas as máquinas responderam); `1` falha de E/S, porta ocupada ou, no `--uma-vez`, máquina sem resposta; `2` uso ou configuração inválida; `70` cão de guarda. Panic aborta o processo (`SIGABRT`).
+
+### Configuração (`central.json`, `v: 1`)
+
+Chave desconhecida, tipo errado ou valor fora da faixa recusa o arquivo inteiro (código 2): o central não sobe com uma configuração que não entendeu. Exemplo, com endereços de documentação:
+
+```json
+{
+  "v": 1,
+  "escuta": "0.0.0.0:8790",
+  "clientes": ["192.168.0.0/16", "10.0.0.0/8"],
+  "work": "/dados/work",
+  "storage": "/dados/storage",
+  "maquinas": [
+    {"nome": "host-exemplo-linux", "destino": "telemetria@192.0.2.10", "chave": "/chaves/id_ed25519", "known_hosts": "/chaves/known_hosts"},
+    {"nome": "host-exemplo-mac", "destino": "usuario@192.0.2.20", "porta": 22, "chave": "/chaves/id_ed25519", "known_hosts": "/chaves/known_hosts", "lote": true}
+  ]
+}
+```
+
+| Chave | Padrão | Regra |
+|---|---|---|
+| `escuta` | obrigatória | `<ip>:<porta>` |
+| `clientes` | obrigatória | 1 a 64 faixas (`a.b.c.d/n`, `x::/n` ou um endereço). Loopback sempre passa (o `healthcheck`). Bits de host na faixa recusam (`10.0.0.1/8`). |
+| `work` | obrigatória | Pasta absoluta da última leitura (SSD) |
+| `storage` | obrigatória | Pasta absoluta do histórico e do OTel (RAID). `work` e `storage` não ficam uma dentro da outra. |
+| `sockets` | `/tmp/nexobar-central` | Pasta dos sockets do `ControlMaster`, até 40 bytes (limite do `sun_path`) |
+| `ssh`, `rsync` | `ssh`, `rsync` | Nome no `PATH` ou caminho absoluto |
+| `intervalos.atual_s` | 5 | 2 a 60: entre duas leituras do `atual` |
+| `intervalos.nova_tentativa_s` | 60 | 5 a 3600: depois de uma falha |
+| `intervalos.lote_s` | 3600 | 60 a 86400: entre dois `lote` |
+| `prazos.conexao_s` | 10 | 1 a 60: `ConnectTimeout` |
+| `prazos.atual_s` | 20 | 2 a 120, maior que `conexao_s`: uma leitura do `atual` inteira |
+| `prazos.lote_s` | 1800 | 30 a 86400: `rsync`, gravação e `confirmar` |
+| `limites.arquivo_mib` | 256 | 1 a 4096: o maior arquivo que o `lote` recebe (`--max-size`) |
+| `limites.rodada_mib` | 1024 | 1 a 1048576, não menor que `arquivo_mib`: o total que uma rodada do `lote` recebe de uma máquina |
+| `retencao_dias` | 400 | 1 a 3650: histórico e OTel no `storage`, pelo dia do nome |
+| `maquinas[]` | obrigatória | Até 64. `nome` como em `remotos` (seção 9), único sem distinção de caixa; `destino` `usuario@host` (ASCII, sem `-` inicial); `porta` 1 a 65535 (22); `chave` e `known_hosts` absolutos; `lote` (`true`) |
+
+Caminhos não têm espaço, aspas, `\` nem controle: o `rsync` divide o `-e` em espaços. A configuração do central fica fora do repositório.
+
+### Coleta
+
+Cada máquina tem duas threads: a do `atual` e a do `lote`. Falha, prazo ou travamento de uma máquina não atrasa as outras nem o HTTP.
+
+- O `ssh` recebe `-T -F none`, `BatchMode=yes`, `IdentitiesOnly=yes`, `IdentityAgent=none`, `StrictHostKeyChecking=yes` com o `known_hosts` da máquina, `ConnectTimeout`, `ServerAliveInterval=5`, `ServerAliveCountMax=3`, `ControlMaster=auto`, `ControlPath=<sockets>/%C`, `ControlPersist` (3 × `atual_s`, no mínimo 60 s), a chave (`-i`) e a porta (`-p`). Nenhum `ssh_config` entra. O master abre a conexão uma vez; cada leitura é uma sessão nele.
+- `atual`: a cada `atual_s`, `ssh <destino> atual` com prazo `prazos.atual_s`. O envelope `telemetria-atual 1` (contrato no cabeçalho de `entregar-telemetria.sh` do `~/.agents`) é lido com ordem fixa, tamanho decimal até 1 MiB por arquivo, separador `\n` depois de cada conteúdo e nada depois do `fim`; envelope fora disso é recusado inteiro. Cada arquivo passa nas regras de bytes do contrato (uma linha de JSON, objeto, `v == 1`, até 64 KiB); arquivo inválido ou grande fica de fora sem invalidar os outros.
+- Estado por máquina: `conectando` (sem resposta desde a partida), `conectado` ou `desconectado`, com `desde` (muda só quando o estado muda) e o último erro curto (a última linha do stderr do `ssh`, ou `sem resposta em N s`). Na queda, o central derruba o master (`ssh -O exit`) e mantém a última leitura. Depois de uma falha, a próxima tentativa vem em `atual_s` se a máquina estava conectada (falha passageira) e em `nova_tentativa_s` nas seguintes. Nada acorda a máquina.
+- `lote`: só com a máquina `conectado`. O primeiro roda 30 s depois da partida; os seguintes a cada `lote_s`; em falha, espera `nova_tentativa_s`, dobrando até `lote_s`.
+  1. `ssh <destino> lote` lista `<nome> <bytes>` do que está pendente na caixa de saída. O central ignora o nome que não é de telemetria nem de OTel.
+  2. O plano escolhe os arquivos do dia mais antigo ao mais novo, dentro de `limites.rodada_mib`. Arquivo acima de `limites.arquivo_mib` não entra: a máquina o guarda, e o central nunca o recebe nem o confirma. O primeiro arquivo que passa do teto da rodada e todos depois dele ficam para a próxima rodada. Como `rodada_mib` não é menor que `arquivo_mib`, todo arquivo aceito cabe numa rodada vazia, e a fila sempre anda.
+  3. `rsync -rt --timeout=120 --max-size=<bytes> --rsync-path=lote -e "<ssh>" --include-from=- --exclude=* <destino>: <storage>/.recebendo/<máquina>/`. Os nomes do plano (`/<nome>`, um por linha) vão no stdin. O disco só recebe o que o plano permitiu, e o `--max-size` (em bytes inteiros) é a segunda guarda. O filtro viaja pelo protocolo, e o `--max-size` fica no lado receptor: o `rrsync -ro` da máquina não vê nenhum dos dois como opção. A saída 24 (arquivo que sumiu na origem) conta como sucesso.
+  4. Só arquivo regular com nome `AAAA-MM-DD.jsonl` ou `otel-AAAA-MM-DD.jsonl` segue; o resto sai com a pasta temporária.
+  5. Cada arquivo vai a `<storage>/<máquina>/telemetria/` ou `<storage>/<máquina>/otel/` com `0600`, `fsync` do arquivo, `rename` e `fsync` da pasta. Destino já presente com o mesmo SHA-256 conta como gravado. Destino com outro SHA-256 fica como está, não é confirmado e vira erro do lote.
+  6. O SHA-256 é relido do arquivo já no destino. Só esses arquivos vão ao `confirmar` (`<sha256>  <nome>`, até 1000 linhas por chamada). O central escreve as linhas e fecha o stdin; o script lê tudo até o EOF e só então responde. A resposta `ok` conta como confirmada; `diverge`, `ausente`, `invalido <n>`, `limite` e `tempo` viram erro do lote. Arquivo não gravado nunca é confirmado: a máquina apaga a origem 2 dias depois da confirmação.
+  - Teto da rodada atingido não é falha: `ok` segue verdadeiro, `adiados` conta o que ficou e o próximo `lote` (em `lote_s`) continua de onde parou.
+  - Arquivo acima de `arquivo_mib` é um erro que não passa sozinho: `ok` fica falso, `grandes` traz os primeiros 8 nomes e o `erro` traz a contagem. Como nunca é confirmado, a máquina nunca o apaga da caixa de saída. Resolva na máquina (a origem é maior que o limite) ou suba `arquivo_mib`.
+- Retenção: a cada hora, a thread do `lote` apaga do `storage/<máquina>/` o histórico e o OTel com a data do nome a mais de `retencao_dias`. Ela só roda com a data do central em dia: `hoje` (UTC) no máximo 2 dias depois do arquivo mais novo de TODAS as máquinas e nunca antes dele (os nomes usam a data de cada máquina, e o arquivo fechado é o de antes de hoje, então um `storage` em dia fica de 0 a 2 dias atrás). Um relógio do central adiantado ou atrasado e um `storage` parado há mais de 2 dias suspendem a retenção de todas as máquinas; ela volta sozinha quando a data do central e os arquivos voltam ao esperado. Um arquivo com data no futuro (relógio adiantado numa máquina) também suspende, e a retenção só volta quando alguém remove esse arquivo do `storage`: a retenção nunca apaga data futura. O log registra a suspensão e a volta (só na mudança), com as duas datas na linha; `coleta.retencao` leva um texto fixo, para o `ETag` não mudar a cada hora. `storage` sem nenhum arquivo não tem o que apagar.
+
+### API
+
+Só `GET` e `HEAD`, HTTP/1.1, uma requisição por conexão (`Connection: close`). Todas as respostas levam `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-cache` e `X-Content-Type-Options: nosniff`.
+
+| Rota | Corpo |
+|---|---|
+| `GET /v1/saude` | `{"v":1,"ok":true,"inicio":<epoch>,"maquinas":<n>,"conectadas":<n>}` |
+| `GET /v1/maquinas` | `{"v":1,"maquinas":[{"nome","estado","desde","recebido","antigo","erro"}]}`, em ordem de nome |
+| `GET /v1/maquinas/<nome>` | `{"v":1,"nome","coleta":{"estado","desde","erro","recebido","antigo","gravacao","retencao","lote":{"fim","ok","gravados","confirmados","adiados","grandes","erro"}\|null},"pasta":"canonica"\|"privada"\|null,"arquivos":{"atual.json":…,"ia.json":…,"estado.json":…}\|null,"atual":{…}\|null,"ia":{…}\|null,"estado":{…}\|null}` |
+
+- `recebido` é o epoch em que o conteúdo atual chegou. Leitura igual à anterior não o renova; a liveness fica no `estado`. O visualizador julga o frescor pelo `ts` do `atual`, como na seção 10.
+- `antigo: true`: o conteúdo veio do `work` na partida e a coleta ainda não o renovou.
+- `arquivos`: `ok`, `ausente` (`-` no envelope), `recusado` (`!`), `invalido` ou `grande`. `atual`, `ia` e `estado` trazem o JSON como veio da máquina, ou `null`.
+- `gravacao`: o último erro ao gravar a última leitura no `work` (`null` quando grava).
+- `retencao`: `null`, ou `"suspensa: data do central fora do esperado"` enquanto a retenção do `storage` está suspensa.
+- `lote`: `adiados` é o número de arquivos que o teto da rodada deixou para a próxima (sem erro); `grandes` são os primeiros nomes acima de `limites.arquivo_mib` (com erro).
+- `ETag` por máquina e da lista: `"<16 hex do SHA-256 do corpo>"`. Nada calculado na hora da requisição entra no corpo, então o mesmo conteúdo dá o mesmo `ETag`. `If-None-Match` que casa (lista, `*` e `W/` aceitos) dá `304` sem corpo. `HEAD` leva o mesmo `Content-Length` do `GET`.
+- Respostas da memória: a coleta monta o corpo quando algo muda; a requisição não lê disco.
+- Códigos: `200`, `304`, `400` (requisição malformada ou com corpo), `403` (cliente fora de `clientes`, decidido pelo IP de origem no accept, sem ler o cabeçalho), `404` (rota ou máquina desconhecida), `405` (outro método, com `Allow: GET, HEAD`), `408` (cabeçalho incompleto em 5 s), `431` (cabeçalho acima de 8 KiB ou 32 campos), `503` (pool e filas cheios), `505` (versão HTTP diferente de 1.0 e 1.1).
+- Limites: 4 trabalhadores, cada um com fila de 4 conexões (16 à espera); prazo total de 5 s para ler o cabeçalho e prazo total de 5 s para escrever a resposta (um cliente que lê devagar não renova o prazo a cada byte).
+- O cliente fora de `clientes` recebe o `403` e a conexão fecha na própria thread de accept, antes de qualquer leitura. Essa conexão nunca ocupa trabalhador nem vaga de fila: quem abre muitas conexões mudas de fora das faixas não causa `503` a um cliente permitido.
+
+### Persistência
+
+- `work/ultima/<nome>.leitura`: a última leitura de cada máquina. A primeira linha é um cabeçalho JSON (`v`, `nome`, `recebido`, `pasta`, `arquivos`); depois vem uma linha por arquivo `ok`, com os bytes como vieram. Escrita por temporário, `fsync` e `rename`, com `0600` no arquivo e `0700` nas pastas, no máximo a cada 30 s por máquina e só quando o conteúdo muda.
+- Na partida, o central carrega cada arquivo válido e marca a leitura como antiga até a coleta seguinte. Arquivo ilegível é ignorado.
+- `storage/<máquina>/telemetria/AAAA-MM-DD.jsonl` e `storage/<máquina>/otel/otel-AAAA-MM-DD.jsonl`: o histórico e o OTel recebidos pelo `lote`.
+
+### Resiliência
+
+- Cão de guarda: cada laço (o `atual` e o `lote` de cada máquina, o accept e os trabalhadores do HTTP) bate num relógio próprio, inclusive durante as esperas (em fatias) e a cada bloco de 16 KiB escrito numa resposta. 60 s sem batida de qualquer um registra o laço no log e encerra o processo com o código 70; o `restart: always` do container sobe de novo.
+- Panic: o gancho do modo central aborta o processo, e o build da imagem usa o perfil `central` (`panic = "abort"`). Nada fica meio vivo.
+- Falha de escrita no `work` ou no `storage` não derruba a coleta nem o HTTP. O erro do `work` vai à `coleta.gravacao` e ao log só quando muda; o do `storage`, ao resumo do lote.
+- Disco cheio pelo `lote`: o `rsync` recebe só o plano, com teto por arquivo (`limites.arquivo_mib`) e por rodada (`limites.rodada_mib`). Uma máquina com semanas de atraso entrega no máximo `rodada_mib` por `lote_s`.
+- Ganchos de teste: o `nexobar central` (`executar`) nunca lê variável de ambiente. O prazo curto do cão de guarda e o laço travado de propósito existem só no binário de teste do crate (`nexobar-central-teste`, pela entrada `executar_com`); a imagem do NAS não os inclui.
+- Log: uma linha por evento no stderr (`AAAA-MM-DDTHH:MM:SSZ central: …`), com mudanças de estado, lotes e erros; leitura boa repetida não gera linha.
