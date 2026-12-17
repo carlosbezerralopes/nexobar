@@ -4,9 +4,9 @@
 use crate::gpu::{InstanciaEngine, parse_engine, parse_luid_memoria, parse_processo_memoria};
 use std::collections::HashMap;
 use windows_sys::Win32::System::Performance::{
-    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
-    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-    PdhOpenQueryW,
+    PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
+    PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW,
 };
 
 /// `PDH_FMT_NOCAP100`: não limita a 100 cada instância (a soma por engine é feita depois).
@@ -120,6 +120,67 @@ impl Drop for Pdh {
 
 const STATUS_VALIDO: u32 = 0;
 const STATUS_NOVO: u32 = 1;
+
+/// Fila do processador (`\System\Processor Queue Length`): threads prontas à espera de CPU, sem
+/// contar as que estão executando. É um valor instantâneo, não uma taxa. Fica numa query própria:
+/// sem GPU ou sem os contadores dela, a carga da CPU continua saindo, e o contrário também.
+#[derive(Debug)]
+pub(crate) struct FilaProcessador {
+    query: PDH_HQUERY,
+    contador: PDH_HCOUNTER,
+}
+
+// SAFETY: os handles do PDH são inteiros opacos; a struct só é usada por um fio por vez
+// (`&mut self`), e o PDH aceita chamadas de fios diferentes em sequência.
+unsafe impl Send for FilaProcessador {}
+
+impl FilaProcessador {
+    pub(crate) fn abrir() -> Option<Self> {
+        let mut query: PDH_HQUERY = std::ptr::null_mut();
+        // SAFETY: ponteiro para handle gravável; fonte nula = dados em tempo real.
+        if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) } != 0 {
+            return None;
+        }
+        // Com a struct montada, o `Drop` fecha a query em qualquer saída.
+        let mut f = Self {
+            query,
+            contador: std::ptr::null_mut(),
+        };
+        let caminho = wide(r"\System\Processor Queue Length");
+        // SAFETY: string terminada em NUL; `f.query` é válido.
+        let ok =
+            unsafe { PdhAddEnglishCounterW(f.query, caminho.as_ptr(), 0, &mut f.contador) } == 0;
+        // SAFETY: `query` válido.
+        (ok && unsafe { PdhCollectQueryData(f.query) } == 0).then_some(f)
+    }
+
+    /// Threads na fila agora; `None` se a coleta ou o formato falhou.
+    pub(crate) fn ler(&mut self) -> Option<f64> {
+        // SAFETY: `query` válido.
+        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            return None;
+        }
+        // SAFETY: `PDH_FMT_COUNTERVALUE` é só inteiros e um f64; zero é um valor válido.
+        let mut v: PDH_FMT_COUNTERVALUE = unsafe { std::mem::zeroed() };
+        // SAFETY: `contador` pertence a `query`; o tipo de retorno pode ser nulo; `v` é gravável.
+        let st = unsafe {
+            PdhGetFormattedCounterValue(self.contador, PDH_FMT_DOUBLE, std::ptr::null_mut(), &mut v)
+        };
+        if st != 0 || (v.CStatus != STATUS_VALIDO && v.CStatus != STATUS_NOVO) {
+            return None;
+        }
+        // SAFETY: com `PDH_FMT_DOUBLE` e status válido, a união guarda um f64.
+        let fila = unsafe { v.Anonymous.doubleValue };
+        (fila.is_finite() && fila >= 0.0).then_some(fila)
+    }
+}
+
+impl Drop for FilaProcessador {
+    fn drop(&mut self) {
+        // SAFETY: fecha a query aberta em `abrir`.
+        unsafe { PdhCloseQuery(self.query) };
+    }
+}
 
 /// Instâncias de um contador curinga e o valor de cada uma. Ignora as que ainda não têm dado.
 fn matriz(contador: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
