@@ -88,7 +88,7 @@ O executável da extensão precisa entrar por `_NSExtensionMain` (`-e _NSExtensi
 
 O [build.ps1](../scripts/build.ps1) monta a extensão em `Contents/PlugIns` e registra o esquema `nexobar://` no app, usado pelo clique (`nexobar://workers/posicao/<n>` e `nexobar://workers/maquina/<nome>`).
 
-Ao mudar o tipo de configuração ou a lista de widgets, suba `CFBundleVersion`: o chronod guarda o descritor por versão. A versão 12 trocou o "Editar widget" (App Intents) pelo clique; widgets adicionados antes precisam ser removidos e adicionados de novo. A 13 juntou o widget da fila. A 14 acrescentou o extragrande vertical ao widget dos workers. A 15 fez o mesmo no widget da fila. A 16 volta ao App Intents (`WorkersWidgetIntent`), com o mesmo `kind`, para a escolha das máquinas por widget. O editor só mostra as opções se a extensão tiver `Contents/Resources/Metadata.appintents`. O `build.ps1` o gera: compila o widget com `swiftc` (const values) e roda o `appintentsmetadataprocessor` do Xcode, e falha se o metadado não sair. O build do macOS volta a exigir o Xcode, que a versão 12 dispensava. Widget adicionado nas versões 12 a 15 não tem configuração e dá o erro 1103 a cada recarga (medido em 17/12/2026: na 15 a mesma requisição sem configuração terminava em sucesso); remova-o e adicione-o de novo. Widget que já tinha configuração (adicionado na 16, ou que o chronod já guardava com um intent) segue renderizando. Mudar `min` de `IntentCollectionSize` para 0 não evita o erro.
+O chronod só refaz o descritor de um widget quando o `CFBundleVersion` muda. Reinstalar a mesma versão não refaz. Toda mudança de configuração do widget (intent, famílias) exige subir `CFBundleVersion`. Se a extensão antiga estiver viva quando o LaunchServices registra a nova, ela responde a consulta e o descritor errado fica preso nessa versão (caso da 16: `intentType = 0x0` e `hasDefaultIntent = NO`, sem "Editar widget"). A versão 12 trocou o "Editar widget" (App Intents) pelo clique; widgets adicionados antes precisam ser removidos e adicionados de novo. A 13 juntou o widget da fila. A 14 acrescentou o extragrande vertical ao widget dos workers. A 15 fez o mesmo no widget da fila. A 16 volta ao App Intents (`WorkersWidgetIntent`), com o mesmo `kind`, para a escolha das máquinas por widget. A 17 refaz o descritor da 16, que ficou sem intent. O editor só mostra as opções se a extensão tiver `Contents/Resources/Metadata.appintents`. O `build.ps1` o gera: compila o widget com `swiftc` (const values) e roda o `appintentsmetadataprocessor` do Xcode, e falha se o metadado não sair. O build do macOS volta a exigir o Xcode, que a versão 12 dispensava. Widget adicionado nas versões 12 a 15 não tem configuração e dá o erro 1103 a cada recarga (medido em 17/12/2026: na 15 a mesma requisição sem configuração terminava em sucesso); remova-o e adicione-o de novo. Widget adicionado antes de a versão com intent ser reconhecida fica sem configuração (erro 1103): remova-o e adicione-o de novo. Widget que já tinha configuração (adicionado na 16, ou que o chronod já guardava com um intent) segue renderizando. Mudar `min` de `IntentCollectionSize` para 0 não evita o erro.
 
 ## Diagnóstico
 
@@ -97,11 +97,19 @@ pluginkit -m -v -p com.apple.widgetkit-extension | grep nexobar
 /usr/bin/log show --last 5m --style compact --predicate 'process == "NexoBarWorkersWidget"'
 ```
 
-Ao reinstalar o app, registre-o de novo e encerre o processo do widget, que o macOS reabre com a versão nova:
+Ao reinstalar o app, siga esta ordem:
 
 ```bash
+pkill -x NexoBarWorkersWidget
+# troque o bundle em /Applications/NexoBar.app
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/NexoBar.app
 pkill -x NexoBarWorkersWidget
+```
+
+O primeiro `pkill` impede que a extensão antiga responda a consulta do chronod. Depois de instalar, a verificação é obrigatória. Espere `intentType = appintent:WorkersWidgetIntent` e, cerca de 20 s depois, `hasDefaultIntent = YES`. Se vier `0x0`, suba a versão e reinstale.
+
+```bash
+/usr/bin/log show --last 3m --info --debug --predicate 'process == "chronod" AND category == "database" AND eventMessage CONTAINS "kind = workers-telemetria"' | grep -E "intentType|hasDefaultIntent"
 ```
 
 Sem isso, o widget pode ficar parado com o erro "Bundle version did not match; LaunchServices DB may need to be rebuilt" no log do `chronod` (ocorreu em 08/11/2026 após duas reinstalações seguidas). Não reinicie o `chronod` nem a Central de Notificações para isso. Após reinstalar, a galeria pode manter a lista antiga até ser reaberta.
