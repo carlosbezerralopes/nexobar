@@ -46,7 +46,7 @@ Regra: o serviço fica no ar enquanto o NAS estiver ligado e coleta de toda máq
 | Falha | Proteção | Aceite (teste na N5) |
 |---|---|---|
 | NAS reinicia | `restart: always` no Compose. O app Docker do UGOS sobe com o NAS e o daemon reinicia o container. | Reiniciar o NAS: `GET /v1/saude` responde até 3 min depois do boot, sem ação manual. |
-| Processo cai (panic, OOM) | `restart: always`. `panic = "abort"` no perfil release: o processo morre e reinicia, e não fica meio vivo. | `docker kill -s KILL`: volta em até 10 s. |
+| Processo cai (panic, OOM) | `restart: always`. `panic = "abort"` no perfil release: o processo morre e reinicia, e não fica meio vivo. | `kill -9` do processo por dentro do container (`docker exec ... kill -9 $(pidof nexobar)`): volta em até 10 s. O `docker kill` não serve: é parada manual, e o Docker não reinicia. |
 | Processo trava (deadlock, laço preso) | Cão de guarda interno: uma thread confere o batimento do laço de coleta e do HTTP e encerra o processo (exit 70) após 60 s sem batimento. O restart sobe de novo. O `healthcheck` do Docker só marca `unhealthy`, porque o restart policy do Docker não reinicia container `unhealthy`. | Teste com batimento simulado parado: o processo sai e volta. |
 | Máquina desligada, dormindo ou com SSH recusado | Cada máquina tem laço e estado próprios. Erro de uma não afeta as outras nem o HTTP. Nova tentativa a cada 60 s, sem limite. | Desligar o Latitude: as outras máquinas seguem; ele volta sozinho ao ligar. |
 | Reinício com a API vazia | A última leitura de cada máquina persiste no volume `work` e é carregada na partida, marcada como antiga até a coleta seguinte. | Reiniciar o container: `/v1/maquinas` responde na hora com os últimos dados. |

@@ -109,7 +109,7 @@ Rode depois do passo 7. Cada linha é um aceite da tabela "Resiliência" do plan
 | Falha | Como provocar | Aceite |
 |---|---|---|
 | NAS reinicia | Reinicie o NAS pelo UGOS. | `GET /v1/saude` responde até 3 min depois do boot, sem ação manual. |
-| Processo cai | `docker kill -s KILL nexobar-telemetria-central` | `/v1/saude` volta em até 10 s; `docker inspect -f '{{.RestartCount}}'` sobe. |
+| Processo cai | `docker exec nexobar-telemetria-central sh -c 'kill -9 $(pidof nexobar)'` | `docker inspect -f '{{.RestartCount}}'` sobe e `/v1/saude` responde 200 em até 10 s. |
 | Processo trava | Só com o binário de teste (a produção não lê variável de ambiente): prova fora do NAS, seção 10. | Sai com 70 e volta. |
 | Máquina indisponível | Desligue uma máquina. | As outras seguem `conectado`; ela volta sozinha ao ligar (nova tentativa a cada 60 s). |
 | Reinício do container | `docker restart nexobar-telemetria-central` | `/v1/maquinas` responde na hora com os dados do `work` (`antigo: true` até a coleta seguinte). |
@@ -128,14 +128,15 @@ Antes de ligar o central às máquinas reais, meça o RAM livre do NAS.
 - uma segunda máquina com destino inválido fica `desconectado` sem afetar a primeira nem o HTTP;
 - o `403` para o IP da LAN fora de `clientes` (a rede do host preserva a origem);
 - o `healthcheck` (`nexobar central --saude`);
-- `kill -9` do processo: volta em até 10 s;
+- `kill -9` do processo pelo PID do host e pelo comando do roteiro da seção 9 (`exec` com `kill -9 $(pidof nexobar)`): volta em até 10 s e o `RestartCount` sobe;
+- `podman kill -s KILL`: o container fica parado (parada manual);
 - reinício do container: a primeira resposta já traz a leitura do `work`;
 - cão de guarda: o binário de teste do crate, montado só neste teste, sai com 70, e o `restart: always` o sobe de novo;
 - RSS, threads e CPU por `--medir-s` segundos (padrão 300).
 
 Diferenças do `podman` sem root para o Docker do NAS:
 
-- O `podman` não aplica o `restart` depois de `podman kill` ou `podman stop` (o Docker aplica depois de `docker kill`). Por isso a prova mata o processo pelo PID do host.
+- O `podman` e o Docker não aplicam o `restart` depois de `kill` ou `stop` do container: é parada manual (no Docker, `daemon/kill.go` do moby). Por isso o roteiro e a prova matam o processo, não o container.
 - O `podman` não tem `max-file` no log `json-file`.
 - No `podman` sem root, os donos dos volumes passam pelo mapa de uids (`podman unshare chown`). No NAS, use `chown 10001:10001`.
 - No `podman` sem root, o `healthcheck` periódico depende do systemd do usuário; a prova roda `podman healthcheck run`.

@@ -263,6 +263,25 @@ volta() { pid_novo && codigo "$URL/v1/saude" 200; }
 conferir "voltou em até 10 s" esperar 10 volta
 echo "        $(( ($(date +%s%N) - t0) / 1000000 )) ms até /v1/saude 200; RestartCount $r0 -> $(podman inspect nexobar-e2e-central --format '{{.RestartCount}}')"
 
+# O comando vem do roteiro do NAS: a prova falha se o guia mudar para um comando que não derruba o processo.
+echo "==> kill -9 por dentro do container (o comando do roteiro, docs/NAS-CONTAINER.md seção 9)"
+cmd=$(sed -n 's/^| Processo cai | `\(docker exec nexobar-telemetria-central [^`]*\)` |.*/\1/p' "$RAIZ/docs/NAS-CONTAINER.md")
+if [[ -z $cmd ]]; then
+  falha "roteiro sem a linha 'Processo cai' com docker exec"
+else
+  cmd=${cmd/docker exec nexobar-telemetria-central/podman exec nexobar-e2e-central}
+  echo "        $cmd"
+  r0=$(podman inspect nexobar-e2e-central --format '{{.RestartCount}}')
+  p=$(pid_central); t0=$(date +%s%N)
+  bash -c "$cmd" || true   # o exec perde a conexão quando o container sai
+  esperar 5 caiu || true
+  conferir "o comando do roteiro derruba o processo" caiu
+  conferir "voltou em até 10 s" esperar 10 volta
+  r1=$(podman inspect nexobar-e2e-central --format '{{.RestartCount}}')
+  echo "        $(( ($(date +%s%N) - t0) / 1000000 )) ms até /v1/saude 200; RestartCount $r0 -> $r1"
+  conferir "RestartCount subiu" test "$r1" -gt "$r0"
+fi
+
 echo "==> reinício do container: a API responde com a última leitura do work"
 fresco() { [[ $(curl -s "$URL/v1/maquinas/maquina-a" | python3 -c 'import json,sys; print(json.load(sys.stdin)["coleta"]["antigo"])' 2>/dev/null) == False ]]; }
 esperar 30 fresco || true
@@ -274,10 +293,15 @@ read -r rec antigo tem <<<"$(python3 -c 'import json,sys; c=json.load(open(sys.a
 echo "        primeira resposta: recebido $rec (antes $antes), antigo $antigo, atual presente $tem"
 conferir "primeira resposta já traz a leitura do work" test "$tem" == True -a "$rec" == "$antes"
 
-echo "==> podman kill -s KILL (informativo: o podman não aplica o restart depois do kill; o docker aplica)"
+# Parada manual não reinicia: o podman e o Docker (moby daemon/kill.go: ExitOnNext no SIGKILL e
+# HasBeenManuallyStopped) ignoram o restart depois do kill. Por isso o roteiro mata o processo.
+echo "==> podman kill -s KILL: parada manual, o restart não se aplica"
+r0=$(podman inspect nexobar-e2e-central --format '{{.RestartCount}}')
 podman kill -s KILL nexobar-e2e-central >/dev/null
 sleep 12
-echo "info    estado 12 s depois: $(podman inspect nexobar-e2e-central --format '{{.State.Status}} (RestartCount {{.RestartCount}})')"
+read -r st r1 <<<"$(podman inspect nexobar-e2e-central --format '{{.State.Status}} {{.RestartCount}}')"
+echo "        estado 12 s depois: $st (RestartCount $r0 -> $r1)"
+conferir "depois do kill o container fica parado (exited, sem reinício)" test "$st" == exited -a "$r1" == "$r0"
 
 echo "==> cão de guarda (binário de teste montado, mesmas opções): sai com 70 e volta"
 GUARDA=(-v "$T/work2:/dados/work" -v "$T/storage2:/dados/storage" -v "$T/chaves:/chaves:ro" -v "$T/config2:/config:ro"
