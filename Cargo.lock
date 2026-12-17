@@ -200,6 +200,7 @@ dependencies = [
 name = "nexobar-pty"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "nexobar-contrato",
  "nexobar-motor",
  "serde_json",
@@ -220,6 +221,7 @@ dependencies = [
 name = "nexobar-sensores"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "libloading",
  "nexobar-contrato",
  "nexobar-motor",

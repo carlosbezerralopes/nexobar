@@ -51,7 +51,7 @@ Após extrair no Windows, `pwsh -NoProfile -File smoke-windows.ps1 -OpenUI` diag
 
 O workspace Cargo fica na raiz. Os crates `nexobar-contrato`, `nexobar-armazem` e `nexobar-motor` formam o serviço de telemetria do [contrato](SERVICO-TELEMETRIA.md); o binário `nexobar` (`crates/nexobar`) o executa. O binário `nexobar` tem estes comandos:
 
-- `servico`: o serviço, com sensores e provedores de IA sintéticos (os reais chegam por unidade).
+- `servico`: o serviço de telemetria. Com `--sintetico`, usa sensores e provedores fictícios. Sem ele, usa os sensores e os clientes de IA reais no Windows e no Linux; o macOS recusa (código 2) até a unidade R5a.
 - `--linha`, `--conky` e `--json`: leitores que só leem `atual.json`. Sem arquivo válido e fresco, mostram `indisponível`; nunca medem o hardware.
 - `estado`: situação do serviço (pela trava `servico.lock`) e o resumo de `estado.json` (da pasta que o `servico.json` indica).
 - `config get [chave]` e `config set <chave> <valor>`: as chaves do menu (`publicar`, `maquina_s`, `ia_s`, `retencao_dias`, `historico_s` e `provedores.<cliente>`). `remotos` e `acordar` ficam de fora: só o `~/.agents` os grava.
@@ -59,7 +59,7 @@ O workspace Cargo fica na raiz. Os crates `nexobar-contrato`, `nexobar-armazem` 
 
 O `--linha` e o `--conky` seguem o `telemetria.sh` para a mesma leitura, com as larguras em bytes do bash. Diferenças: valor ausente vira `—` (o script imprimia vazio ou `null`), e `--json` devolve o `atual.json` como está, sem medir o hardware de novo (o `telemetria.sh --json` mede). Para comparar a sombra com o coletor antigo, `python3 scripts/sombra-telemetria.py --nova <pasta> --antiga <pasta> --saida <pasta>` grava um relatório Markdown (ver o cabeçalho do script). A sombra roda o serviço novo com a IA desligada, então ela não compara o `ia.json`; `--com-ia` o inclui. Em build de release, defina `NEXOBAR_VERSAO` (por exemplo `NEXOBAR_VERSAO=0.8.0 cargo build --release`) para o `produtor` levar a versão do app; sem ela, vale `0.0.0`.
 
-O crate `nexobar-pty` abre o `/usage` do Claude Code num terminal temporário: no Windows, ConPTY com o processo suspenso num Job que mata a árvore ao fechar (porta de `windows/app/ClaudeConPty.cs`); no Unix, ainda indisponível. Ele só envia o pedido fixo `/usage`. O teste `cargo test -p nexobar-pty --test ciclo` porta o `windows/native-tests`: clientes e descendentes sintéticos, descoberta do `claude.exe`, contagem de handles, 50 consultas sem órfão e um provedor de teste do motor. Nenhum cliente de IA real roda nele. Fora do Windows, ele sai com SKIP.
+O crate `nexobar-pty` abre o `/usage` do Claude Code num terminal temporário: no Windows, ConPTY com o processo suspenso num Job que mata a árvore ao fechar (porta de `windows/app/ClaudeConPty.cs`); no Unix (Linux e macOS), pty do sistema (`posix_openpt`) com o cliente em sessão e grupo próprios, `SIGKILL` ao grupo e drenagem por `poll` (unidade R2c). Ele só envia o pedido fixo `/usage`. O teste `cargo test -p nexobar-pty --test ciclo` porta o `windows/native-tests`: clientes e descendentes sintéticos, descoberta do `claude.exe`, contagem de handles, 50 consultas sem órfão e um provedor de teste do motor. Nenhum cliente de IA real roda nele. Fora do Windows, ele sai com SKIP. O `cargo test -p nexobar-pty --test ciclo_unix` faz o mesmo ciclo no Linux e no macOS (modos success, trust, login, setup, timeout, cancel, shutdown, excess, root-exit, startup-failure e 50 consultas sem órfão, conferidos pelo `ps`); no Windows ele sai com SKIP.
 
 Requisitos: `rustup` e Python 3 (`python3` ou `python`) para o conferidor do contrato. A raiz fixa a toolchain em `rust-toolchain.toml`; o `rustup` a instala sozinho. No Windows, o linker MSVC vem do Visual Studio 2022 Build Tools (carga de trabalho C++ e Windows SDK).
 
@@ -75,7 +75,7 @@ cargo xtask conferir
 | Opção | Efeito |
 |---|---|
 | `--uma-vez` | Roda um passo (consultas vencidas, tique, histórico, retenção, `estado.json`) e sai. |
-| `--sintetico` | Usa sensores e provedores fictícios. Exige `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` com pastas de teste: sem as duas, o serviço recusa e nada é gravado. Sem `--sintetico`, o serviço recusa até existirem os sensores reais. |
+| `--sintetico` | Usa sensores e provedores fictícios. Exige `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` com pastas de teste: sem as duas, o serviço recusa e nada é gravado. Sem `--sintetico`, o serviço lê o hardware real e consulta os clientes de IA ligados no `servico.json`, no Windows e no Linux; no macOS ele recusa (código 2, nada é gravado) até existirem os sensores reais (R5a). |
 
 Códigos de saída: `0` ok, `1` falha de gravação ou de pasta, `2` uso, `3` serviço já em execução (`serviço já em execução (pid N)`). Para conferir o que o serviço grava, use pastas novas e rode o conferidor do contrato:
 
@@ -85,6 +85,8 @@ $env:NEXOBAR_CONFIG = "<pasta de teste>/cfg"
 cargo run --locked -p nexobar -- servico --uma-vez --sintetico
 python3 scripts/conferir-telemetria.py --pasta $env:TELEMETRIA_DIR --config "$env:NEXOBAR_CONFIG/servico.json"
 ```
+
+Teste que roda o serviço sem `--sintetico` grava antes um `servico.json` de teste com os cinco provedores (`claude`, `codex`, `kiro`, `antigravity`, `copilot`) em `false`: o padrão liga quatro deles e abriria os clientes de IA reais. O teste do binário (`crates/nexobar/tests/servico.rs`) também aponta `HOME` para a pasta de teste. Não rode o serviço real sem esse arquivo numa máquina com os clientes instalados.
 
 Deixe o serviço criar `tel` e `cfg`: ele grava `0700` nas pastas e `0600` nos arquivos, e o conferidor exige isso no POSIX. Rode o serviço duas vezes seguidas para ver que a segunda execução, dentro de `proximo`, não consulta de novo.
 
@@ -125,3 +127,11 @@ A primeira amostra de CPU é desconhecida. Memória é exibida em GB (base 1.073
 Os mapas AppleSMC contemplam gerações documentadas, mas somente Apple M5 Pro teve teste físico nesta entrega. Outros chips e Intel exigem validação. Leia [fontes e restrições dos sensores](HARDWARE-NOTICES.md).
 
 Cotas mostram somente janelas informadas pela fonte. Layout horizontal é padrão; duas linhas e tempo restante detalhado são opções. No Windows 0.6, mostrar tempo até a renovação é uma opção independente dos nomes; duas linhas exigem duas janelas reais e uma semanal Codex aparece sozinha. O WidBar tem três slots de até 12 indicadores, em 1 ou 2 linhas, sem páginas nem rotação, e espaço de 0–12 px entre linhas (padrão 4). Altura/largura dependem da taskbar e do host. Um reset vencido não confirma renovação. O aviso opcional exige uma nova leitura que confirme mudança, conforme a política do provedor. Não há associação entre consumo físico da máquina e consumo de uma tarefa de IA.
+
+## Linux (R3a)
+
+- Sensores: `nexobar-sensores` lê `/proc`, `/sys` (hwmon, `block`, `bus/pci`) e `statvfs`, e a NVML por `libloading` (só caminhos absolutos do driver; sem a biblioteca, a GPU NVIDIA some e o resto segue). Os parsers são puros (`procfs`, `disco_linux`), com fixtures sintéticas em `crates/nexobar-sensores/tests/fixtures/linux/`, e rodam em qualquer sistema. O binário não liga a nenhuma biblioteca da NVIDIA em tempo de build, então roda com glibc igual ou posterior à da máquina que o compilou (compile na mais antiga que se queira suportar).
+- Prova no Windows: `cargo check --target x86_64-unknown-linux-gnu --workspace --all-targets` e `cargo clippy --target x86_64-unknown-linux-gnu --workspace --all-targets -- -D warnings`. Isso compila; não prova a leitura nativa.
+- `nexobar instalar-servico [--imprimir | --verificar] [--sem-ativar] [--telemetria-dir <pasta>] [--config-dir <pasta>]` grava a unidade `systemd --user` `nexobar.service` em `$XDG_CONFIG_HOME/systemd/user` (padrão `~/.config/systemd/user`) e a ativa (`daemon-reload`, `enable --now`; com a unidade mudada, também `restart`). `--imprimir` mostra a unidade sem tocar no sistema; `--verificar` sai com 1 se o arquivo falta ou difere. Para a sombra do `telemetria.sh`, use `--telemetria-dir` e `--config-dir` com pastas de teste.
+- **Pasta fora do caminho de busca.** O `systemd --user` só procura unidades nas pastas do ambiente com que ele subiu; um `XDG_CONFIG_HOME` diferente na sua sessão não chega a ele, e o `enable` falharia com `Unit file nexobar.service does not exist`. A instalação pergunta ao gerenciador vivo (`systemctl --user show --property=UnitPath`). Se a pasta da unidade não está na lista, ela roda `systemctl --user link <arquivo>` antes do `enable`: o `link` cria um symlink para o arquivo em `~/.config/systemd/user` (a pasta que o gerenciador lê). Isso vale também com `--sem-ativar`. Repetir o `link` não muda nada. Se já existe ali um arquivo comum com o mesmo nome, o `systemctl` recusa e a instalação para com o erro dele; nada é sobrescrito. Sem `systemd --user` ativo na sessão (por exemplo, SSH sem sessão de usuário), a instalação falha antes de gravar.
+- `nexobar desinstalar-servico [--imprimir]` desfaz a instalação: se o gerenciador conhece a unidade, roda `systemctl --user stop` e `disable` (o `disable` também desfaz o symlink do `link`); depois remove o arquivo da unidade e roda `daemon-reload`. Rodar de novo, ou sem nada instalado, sai com 0. `--imprimir` mostra os passos e não toca no sistema. Rode com o mesmo `XDG_CONFIG_HOME` da instalação, para que o arquivo certo seja removido. A telemetria e a configuração (`servico.json`) ficam onde estão.
