@@ -1426,7 +1426,11 @@ mod testes {
     /// O `launchctl` de mentira: um `sh` que conta as chamadas num arquivo e sai com 5 até a
     /// `falhas`-ésima (o "Bootstrap failed: 5" do `launchd` ainda desmontando o serviço).
     #[cfg(unix)]
-    fn chamadas_ate_dar_certo(nome: &str, falhas: u32, tentativas: u32) -> (Result<(), String>, u32) {
+    fn chamadas_ate_dar_certo(
+        nome: &str,
+        falhas: u32,
+        tentativas: u32,
+    ) -> (Result<(), String>, u32) {
         let pasta = temporaria(nome);
         let roteiro = pasta.join("launchctl-de-mentira.sh");
         std::fs::write(
@@ -1439,14 +1443,15 @@ mod testes {
         let r = gerenciador_com_tentativas(
             "/bin/sh",
             &[roteiro.to_str().unwrap()],
-            &[
-                contador.to_str().unwrap().to_string(),
-                falhas.to_string(),
-            ],
+            &[contador.to_str().unwrap().to_string(), falhas.to_string()],
             tentativas,
             Duration::ZERO,
         );
-        let n = std::fs::read_to_string(&contador).unwrap().trim().parse().unwrap();
+        let n = std::fs::read_to_string(&contador)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         let _ = std::fs::remove_dir_all(&pasta);
         (r, n)
     }

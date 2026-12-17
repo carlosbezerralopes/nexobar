@@ -599,7 +599,10 @@ mod testes {
         // Só o arquivo antigo no disco, sem o gerenciador conhecer: remove o arquivo e nada mais.
         let so_arquivo = instalacao("u\n", bin, dest, existente(ANTIGO, false, false, true));
         let p = plano_de_instalacao(&so_arquivo);
-        assert!(matches!(&p[2], Passo::Remover(a) if a.ends_with(ANTIGO)), "{p:?}");
+        assert!(
+            matches!(&p[2], Passo::Remover(a) if a.ends_with(ANTIGO)),
+            "{p:?}"
+        );
         assert!(
             !p.iter()
                 .any(|x| *x == sc(&["stop", ANTIGO]) || *x == sc(&["disable", ANTIGO]))
@@ -749,7 +752,10 @@ mod testes {
         assert_eq!(tel("Environment=\"TELEMETRIA_DIR=/t/x%\"\n", h), None);
         // A unidade que este instalador grava volta inteira, com a home resolvida só onde há `%h`.
         let u = unidade(Path::new("/b/x"), Some(Path::new("/t/100%/tel")), None).unwrap();
-        assert_eq!(ambiente_da_unidade(&u, h).0, Some(PathBuf::from("/t/100%/tel")));
+        assert_eq!(
+            ambiente_da_unidade(&u, h).0,
+            Some(PathBuf::from("/t/100%/tel"))
+        );
     }
 
     #[test]
