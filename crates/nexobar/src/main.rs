@@ -7,7 +7,9 @@
 //! nexobar config get [chave] | config set <chave> <valor>
 //! nexobar pedir <claude|codex|kiro|antigravity|copilot|todos>
 //! nexobar diagnosticar-claude [--espera <segundos>]
-//! nexobar instalar-servico [--imprimir | --verificar]
+//! nexobar instalar-servico [--imprimir | --verificar] [--sem-ativar]
+//!                          [--telemetria-dir <pasta>] [--config-dir <pasta>]
+//! nexobar desinstalar-servico [--imprimir]
 //! ```
 //!
 //! - `servico`: o serviço de telemetria. `--uma-vez` roda um passo e sai. `--sintetico` usa
@@ -19,7 +21,8 @@
 //! - `estado`, `config`, `pedir`: visualizam e editam o que o contrato deixa para a CLI.
 //! - `diagnosticar-claude`: consulta real do `/usage` por conta, sob a trava `ia.claude.lock`, sem
 //!   gravar na pasta canônica (Windows e Linux).
-//! - `instalar-servico`: grava a unidade `systemd --user` `nexobar.service` (só Linux).
+//! - `instalar-servico`, `desinstalar-servico`: gravam e ativam, ou param e removem, a unidade
+//!   `systemd --user` `nexobar.service` (só Linux; `--imprimir` vale em qualquer sistema).
 //!
 //! Códigos de saída: 0 ok, 1 falha de E/S ou dado inválido, 2 uso, 3 serviço já em execução.
 
@@ -50,7 +53,8 @@ const USO: &str = "uso: nexobar servico [--uma-vez] [--sintetico]
        nexobar config get [chave] | config set <chave> <valor>
        nexobar pedir <claude|codex|kiro|antigravity|copilot|todos>
        nexobar diagnosticar-claude [--espera <segundos>]
-       nexobar instalar-servico [--imprimir | --verificar]";
+       nexobar instalar-servico [--imprimir | --verificar] [--sem-ativar] [--telemetria-dir <pasta>] [--config-dir <pasta>]
+       nexobar desinstalar-servico [--imprimir]";
 
 fn nome_do_so(so: So) -> &'static str {
     match so {
@@ -242,6 +246,7 @@ fn main() -> ExitCode {
         Some("pedir") => pedir::executar(resto),
         Some("diagnosticar-claude") => diagnosticar_claude(resto),
         Some("instalar-servico") => instalar_servico::executar(resto),
+        Some("desinstalar-servico") => instalar_servico::desinstalar(resto),
         _ => {
             eprintln!("{USO}");
             ExitCode::from(2)
