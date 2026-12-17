@@ -1,55 +1,145 @@
-//! `nexobar instalar-servico` e `nexobar desinstalar-servico`: a unidade `systemd --user`
-//! `nexobar.service` (Linux).
+//! `nexobar instalar-servico` e `nexobar desinstalar-servico`: o serviço de telemetria como
+//! unidade `systemd --user` `nexobar-telemetria.service` (Linux) ou LaunchAgent
+//! `com.nexobar.telemetria` (macOS). No Windows o instalador é o `NexoBar-Setup-x64.exe`.
 //!
 //! ```text
-//! nexobar instalar-servico [--imprimir | --verificar] [--sem-ativar]
-//!                          [--telemetria-dir <pasta>] [--config-dir <pasta>]
-//! nexobar desinstalar-servico [--imprimir]
+//! nexobar instalar-servico [--modo servico|completo] [--imprimir | --verificar] [--sem-ativar]
+//!                          [--telemetria-dir <pasta>] [--config-dir <pasta>] [--bin-dir <pasta>]
+//!                          [--app <NexoBar.app>] [--para linux|macos]
+//! nexobar desinstalar-servico [--imprimir] [--bin-dir <pasta>] [--para linux|macos]
 //! ```
+//!
+//! Nome (decisão D1 do plano da telemetria): o serviço de cada máquina é o "NexoBar Telemetria",
+//! `nexobar-telemetria`. O `[[bin]]` do crate continua `nexobar` (é a CLI inteira: `estado`,
+//! `config`, `pedir`, os leitores e `central`); só o artefato instalado muda de nome.
 //!
 //! `instalar-servico`:
 //!
-//! - Sem opção: grava `$XDG_CONFIG_HOME/systemd/user/nexobar.service` (padrão
-//!   `~/.config/systemd/user`), roda `systemctl --user daemon-reload` e
-//!   `systemctl --user enable --now nexobar.service`. Rodar de novo com o mesmo binário e as
-//!   mesmas opções não muda nada (idempotente).
-//! - Pasta fora do caminho de busca: o `systemd --user` só procura nas pastas do ambiente que
-//!   ele próprio leu ao subir, que pode não ter o `XDG_CONFIG_HOME` desta chamada. A instalação
-//!   pergunta ao gerenciador (`systemctl --user show --property=UnitPath`); se a pasta não está
-//!   lá, roda `systemctl --user link <arquivo>` antes do `enable`. O `link` cria um
-//!   symlink para o arquivo na pasta real do gerenciador, e o `disable` o desfaz. Se a pasta
-//!   real já tem um arquivo comum com esse nome, o `systemctl` recusa e a instalação para com o
-//!   erro dele: nada é sobrescrito.
-//! - `--imprimir`: escreve a unidade na saída e não toca no sistema (vale em qualquer sistema).
-//! - `--verificar`: sai com 0 se o arquivo instalado é igual ao que esta chamada geraria; com 1
-//!   se falta ou difere. Não escreve nada.
-//! - `--sem-ativar`: grava, vincula (se preciso) e recarrega o systemd, sem `enable --now`.
+//! - Copia o executável em uso para `<bin-dir>/nexobar-telemetria` (padrão `~/.local/bin`), por
+//!   arquivo temporário e troca atômica; o serviço aponta para essa cópia, não para a pasta de
+//!   build. Se o executável já é o destino, ou tem os mesmos bytes, não copia.
+//! - Linux: grava `$XDG_CONFIG_HOME/systemd/user/nexobar-telemetria.service` (padrão
+//!   `~/.config/systemd/user`), roda `systemctl --user daemon-reload` e `enable --now`. Com
+//!   binário ou unidade mudados, também `restart`. Pasta fora do caminho de busca: roda
+//!   `systemctl --user link` antes do `enable` (veja `linux.rs`).
+//! - macOS: grava `~/Library/LaunchAgents/com.nexobar.telemetria.plist` e carrega o serviço com
+//!   `launchctl enable` e `bootstrap gui/<uid>`; com binário ou plist mudados, `bootout` antes.
+//! - Migração: se existir o nome antigo (`nexobar.service`; no macOS `com.nexobar.servico`), o
+//!   serviço antigo é parado, desabilitado e removido ANTES de o novo ser ativado: os dois
+//!   brigariam pela `servico.lock`. Sem `--telemetria-dir` e `--config-dir`, a unidade nova herda
+//!   as pastas `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` da antiga (Linux). A telemetria e o
+//!   `servico.json` nunca são tocados.
+//! - Rodar de novo com o mesmo binário e as mesmas opções não muda nada (idempotente).
+//! - `--imprimir`: escreve a unidade (ou o plist) na saída e não toca no sistema; `--para` escolhe
+//!   a plataforma do texto e vale em qualquer sistema.
+//! - `--verificar`: sai com 0 se a unidade (ou o plist) e o binário instalados são iguais ao que
+//!   esta chamada geraria e o nome antigo não existe; com 1 caso contrário. Não escreve nada e
+//!   não consulta o gerenciador.
+//! - `--sem-ativar`: grava e vincula, sem ativar.
 //! - `--telemetria-dir` e `--config-dir`: pastas absolutas que viram `TELEMETRIA_DIR` e
-//!   `NEXOBAR_CONFIG` da unidade (a sombra do `telemetria.sh` roda assim, fora da pasta real).
+//!   `NEXOBAR_CONFIG` do serviço (a sombra do `telemetria.sh` roda assim, fora da pasta real).
+//! - `--modo servico` (padrão): só o serviço, sem app nem barra. `--modo completo` (macOS):
+//!   o mesmo serviço, com o `NexoBar.app` exigido no `~/Applications`, no `/Applications` ou em
+//!   `--app`; o app continua instalado como hoje (extrair o zip e abrir). No Linux não há app, e
+//!   `completo` é recusado.
 //!
-//! `desinstalar-servico`: se o gerenciador conhece a unidade, roda `systemctl --user stop` e
-//! `disable` (que também desfaz o `link`); depois remove o arquivo da unidade e roda
-//! `daemon-reload`. Rodar de novo, ou sem nada instalado, sai com 0. Não apaga a telemetria nem a
+//! `desinstalar-servico`: para, desabilita e remove os dois nomes (o novo e o antigo) e o binário
+//! instalado. Rodar de novo, ou sem nada instalado, sai com 0. Não apaga a telemetria nem a
 //! configuração. `--imprimir` mostra os passos e não toca no sistema.
 //!
 //! A unidade nunca toca nos serviços do `~/.agents` (`worker-telemetria`): o nome é outro.
 
-use std::io::Write;
+mod linux;
+mod macos;
+
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-const NOME_DA_UNIDADE: &str = "nexobar.service";
-const USO: &str = "uso: nexobar instalar-servico [--imprimir | --verificar] [--sem-ativar] [--telemetria-dir <pasta>] [--config-dir <pasta>]";
-const USO_DESINSTALAR: &str = "uso: nexobar desinstalar-servico [--imprimir]";
+/// O binário instalado do serviço.
+const BINARIO: &str = "nexobar-telemetria";
+const USO: &str = "uso: nexobar instalar-servico [--modo servico|completo] [--imprimir | --verificar] [--sem-ativar] [--telemetria-dir <pasta>] [--config-dir <pasta>] [--bin-dir <pasta>] [--app <NexoBar.app>] [--para linux|macos]";
+const USO_DESINSTALAR: &str =
+    "uso: nexobar desinstalar-servico [--imprimir] [--bin-dir <pasta>] [--para linux|macos]";
+const SO_NO_UNIX: &str = "nexobar instalar-servico: o serviço do Windows é instalado pelo NexoBar-Setup-x64.exe (`/so-servico` instala só o serviço); aqui só vale --imprimir";
 
-/// Opções da linha de comando.
+/// Um comando do gerenciador (`systemctl --user` ou `launchctl`) com os argumentos já montados.
+type Comando = Vec<String>;
+
+fn comando(args: &[&str]) -> Comando {
+    args.iter().map(ToString::to_string).collect()
+}
+
+/// Um passo da instalação ou da remoção. Os planos são listas de passos, montadas por funções
+/// puras: os testes conferem a lista sem tocar o sistema, e um só executor ([`aplicar`]) a roda.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Passo {
+    /// Copia o executável em uso para o destino (troca atômica).
+    InstalarBinario { origem: PathBuf, destino: PathBuf },
+    /// Grava o arquivo (troca atômica).
+    Gravar { destino: PathBuf, conteudo: String },
+    /// Remove o arquivo; um arquivo ausente não é erro.
+    Remover(PathBuf),
+    /// `systemctl --user <argumentos>`.
+    Systemctl(Comando),
+    /// `launchctl <argumentos>`.
+    Launchctl(Comando),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Plataforma {
+    Linux,
+    Macos,
+}
+
+/// O sistema em que o instalador age de verdade; `None` fora do Linux e do macOS.
+fn plataforma_atual() -> Option<Plataforma> {
+    if cfg!(target_os = "linux") {
+        Some(Plataforma::Linux)
+    } else if cfg!(target_os = "macos") {
+        Some(Plataforma::Macos)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Modo {
+    /// Só a telemetria rodando, sem app nem barra.
+    #[default]
+    Servico,
+    /// O serviço mais o app (macOS).
+    Completo,
+}
+
+/// Opções de `instalar-servico`.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Opcoes {
+    modo: Modo,
     imprimir: bool,
     verificar: bool,
     sem_ativar: bool,
     telemetria_dir: Option<PathBuf>,
     config_dir: Option<PathBuf>,
+    bin_dir: Option<PathBuf>,
+    app: Option<PathBuf>,
+    para: Option<Plataforma>,
+}
+
+fn pasta_absoluta(opcao: &str, valor: Option<&String>) -> Result<PathBuf, String> {
+    let v = valor.ok_or_else(|| format!("{opcao} pede uma pasta"))?;
+    if !v.starts_with('/') {
+        return Err(format!("{opcao} pede um caminho absoluto"));
+    }
+    Ok(PathBuf::from(v))
+}
+
+fn plataforma_da_opcao(valor: Option<&String>) -> Result<Plataforma, String> {
+    match valor.map(String::as_str) {
+        Some("linux") => Ok(Plataforma::Linux),
+        Some("macos") => Ok(Plataforma::Macos),
+        _ => Err("--para pede linux ou macos".into()),
+    }
 }
 
 fn opcoes(args: &[String]) -> Result<Opcoes, String> {
@@ -60,17 +150,17 @@ fn opcoes(args: &[String]) -> Result<Opcoes, String> {
             "--imprimir" => o.imprimir = true,
             "--verificar" => o.verificar = true,
             "--sem-ativar" => o.sem_ativar = true,
-            "--telemetria-dir" | "--config-dir" => {
-                let v = it.next().ok_or_else(|| format!("{a} pede uma pasta"))?;
-                let p = PathBuf::from(v);
-                if !v.starts_with('/') {
-                    return Err(format!("{a} pede um caminho absoluto"));
-                }
-                if a == "--config-dir" {
-                    o.config_dir = Some(p);
-                } else {
-                    o.telemetria_dir = Some(p);
-                }
+            "--telemetria-dir" => o.telemetria_dir = Some(pasta_absoluta(a, it.next())?),
+            "--config-dir" => o.config_dir = Some(pasta_absoluta(a, it.next())?),
+            "--bin-dir" => o.bin_dir = Some(pasta_absoluta(a, it.next())?),
+            "--app" => o.app = Some(pasta_absoluta(a, it.next())?),
+            "--para" => o.para = Some(plataforma_da_opcao(it.next())?),
+            "--modo" => {
+                o.modo = match it.next().map(String::as_str) {
+                    Some("servico") => Modo::Servico,
+                    Some("completo") => Modo::Completo,
+                    _ => return Err("--modo pede servico ou completo".into()),
+                };
             }
             _ => return Err(format!("opção desconhecida: {a}")),
         }
@@ -78,239 +168,64 @@ fn opcoes(args: &[String]) -> Result<Opcoes, String> {
     if o.imprimir && o.verificar {
         return Err("--imprimir e --verificar não combinam".into());
     }
+    if o.para.is_some() && !o.imprimir {
+        return Err("--para só vale com --imprimir".into());
+    }
+    if o.app.is_some() && o.modo != Modo::Completo {
+        return Err("--app só vale com --modo completo".into());
+    }
     Ok(o)
 }
 
-/// Texto entre aspas duplas para o `systemd`: `%` (especificador) vira `%%`; em `ExecStart=`
-/// (`exec`), `$` (variável) vira `$$`, o que `Environment=` não expande. Aspas, barra invertida e controles não têm escape seguro aqui: o chamador recusa o
-/// caminho.
-fn citar(valor: &str, exec: bool) -> Result<String, String> {
-    if valor
-        .chars()
-        .any(|c| c.is_control() || c == '"' || c == '\\')
-    {
-        return Err("caminho com aspas, barra invertida ou caractere de controle".into());
-    }
-    let t = valor.replace('%', "%%");
-    Ok(format!(
-        "\"{}\"",
-        if exec { t.replace('$', "$$") } else { t }
-    ))
-}
-
-fn caminho_texto(p: &Path) -> Result<&str, String> {
-    let t = p
-        .to_str()
-        .ok_or_else(|| "caminho que não é UTF-8".to_string())?;
-    // A unidade é do Linux: absoluto é o que começa com `/`, em qualquer sistema que gere o texto.
-    if !t.starts_with('/') {
-        return Err(format!("caminho não absoluto: {t}"));
-    }
-    Ok(t)
-}
-
-/// Conteúdo da unidade. Função pura: o mesmo binário e as mesmas pastas dão sempre o mesmo texto.
-fn unidade(
-    executavel: &Path,
-    telemetria_dir: Option<&Path>,
-    config_dir: Option<&Path>,
-) -> Result<String, String> {
-    let mut u = String::new();
-    u.push_str("[Unit]\nDescription=NexoBar: serviço de telemetria\n\n[Service]\nType=simple\n");
-    u.push_str(&format!(
-        "ExecStart={} servico\n",
-        citar(caminho_texto(executavel)?, true)?
-    ));
-    // O PATH do `systemd --user` é mínimo. Este é o mesmo dos serviços do worker (`bootstrap.sh`),
-    // sem o CUDA: as CLIs de IA instaladas em `~/.local/bin` e `~/.cargo/bin` continuam achadas.
-    // `%h` é a home da unidade. CLI instalada por nvm ou npm-global fora desses caminhos não é
-    // achada: o sintoma é o provedor `indisponível` só sob o systemd.
-    u.push_str(
-        "Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n",
-    );
-    for (chave, pasta) in [
-        ("TELEMETRIA_DIR", telemetria_dir),
-        ("NEXOBAR_CONFIG", config_dir),
-    ] {
-        if let Some(p) = pasta {
-            u.push_str(&format!(
-                "Environment={}\n",
-                citar(&format!("{chave}={}", caminho_texto(p)?), false)?
-            ));
-        }
-    }
-    u.push_str(
-        "Restart=always\nRestartSec=5\nRestartPreventExitStatus=2 3\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=default.target\n",
-    );
-    Ok(u)
-}
-
-/// Um comando `systemctl --user` com os argumentos já montados.
-type Comando = Vec<String>;
-
-fn comando(args: &[&str]) -> Comando {
-    args.iter().map(ToString::to_string).collect()
-}
-
-/// Passos do `systemctl --user` da instalação. Com `vincular` (pasta fora do caminho de busca do
-/// gerenciador), o `link` vem primeiro: sem ele o `enable` não acha a unidade. `enable --now` não
-/// reinicia unidade já ativa: com a unidade mudada, o `restart` faz o processo ler o `ExecStart` e
-/// o `Environment` novos.
-fn passos(mudou: bool, sem_ativar: bool, vincular: Option<&Path>) -> Vec<Comando> {
-    let mut v = Vec::new();
-    if let Some(arquivo) = vincular {
-        v.push(vec![
-            "link".to_string(),
-            arquivo.to_string_lossy().into_owned(),
-        ]);
-    }
-    v.push(comando(&["daemon-reload"]));
-    if !sem_ativar {
-        v.push(comando(&["enable", "--now", NOME_DA_UNIDADE]));
-        if mudou {
-            v.push(comando(&["restart", NOME_DA_UNIDADE]));
-        }
-    }
-    v
-}
-
-/// A pasta consta na lista `UnitPath` do gerenciador (nomes separados por espaço, sem escape: a
-/// busca é por texto, com espaço nas pontas, para que uma pasta com espaço no nome ainda case).
-fn no_caminho(unit_path: &str, pasta: &Path) -> bool {
-    let Some(p) = pasta.to_str().map(|t| t.trim_end_matches('/')) else {
-        return false;
-    };
-    !p.is_empty() && format!(" {} ", unit_path.trim()).contains(&format!(" {p} "))
-}
-
-/// O que o gerenciador sabe da unidade (`systemctl --user show`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Situacao {
-    /// `LoadState` diferente de `not-found`: há unidade na memória do gerenciador (ativa ou não).
-    carregada: bool,
-    /// `UnitFileState` não vazio: há arquivo de unidade no caminho de busca (ou vinculado).
-    com_arquivo: bool,
-}
-
-/// Lê a saída de `systemctl --user show --property=LoadState --property=UnitFileState <unidade>`
-/// (linhas `CHAVE=valor`, em qualquer ordem). Propriedade ausente vale "não há".
-fn situacao(saida: &str) -> Situacao {
-    let valor = |chave: &str| {
-        saida
-            .lines()
-            .find_map(|l| l.strip_prefix(chave).and_then(|r| r.strip_prefix('=')))
-            .map_or("", str::trim)
-    };
-    Situacao {
-        carregada: !matches!(valor("LoadState"), "" | "not-found"),
-        com_arquivo: !valor("UnitFileState").is_empty(),
+/// Em que plataforma o texto é gerado. `--imprimir` vale em qualquer sistema (padrão: o do
+/// sistema, ou Linux onde o instalador não age); sem ele, só o Linux e o macOS agem.
+fn escolher_plataforma(
+    para: Option<Plataforma>,
+    imprimir: bool,
+    atual: Option<Plataforma>,
+) -> Option<Plataforma> {
+    if imprimir {
+        Some(para.or(atual).unwrap_or(Plataforma::Linux))
+    } else {
+        atual
     }
 }
 
-/// O passo do sistema de arquivos da desinstalação ou um comando `systemctl --user`.
-#[derive(Debug, PartialEq, Eq)]
-enum PassoDeRemocao {
-    Systemctl(Comando),
-    RemoverArquivo(PathBuf),
+/// A home do usuário: `$HOME`, absoluta e não vazia.
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.has_root())
 }
 
-/// Passos da desinstalação. `stop` e `disable` falham com unidade desconhecida ("not loaded",
-/// "does not exist"); cada um roda só se o gerenciador conhece o que ele age (a unidade na
-/// memória, o arquivo). O resto segue sempre, o que torna a desinstalação idempotente sem engolir
-/// falha de verdade. O `disable` também desfaz o `link` da instalação.
-fn plano_de_remocao(destino: &Path, s: Situacao) -> Vec<PassoDeRemocao> {
-    let mut v = Vec::new();
-    if s.carregada {
-        v.push(PassoDeRemocao::Systemctl(comando(&[
-            "stop",
-            NOME_DA_UNIDADE,
-        ])));
-    }
-    if s.com_arquivo {
-        v.push(PassoDeRemocao::Systemctl(comando(&[
-            "disable",
-            NOME_DA_UNIDADE,
-        ])));
-    }
-    v.push(PassoDeRemocao::RemoverArquivo(destino.to_path_buf()));
-    v.push(PassoDeRemocao::Systemctl(comando(&["daemon-reload"])));
-    v
-}
-
-/// Texto do `--imprimir` da desinstalação: todos os passos, sem consultar o sistema.
-fn texto_do_plano(destino: &Path) -> String {
-    let tudo = Situacao {
-        carregada: true,
-        com_arquivo: true,
-    };
-    let mut t = String::from(
-        "# stop e disable só rodam se o systemd --user conhece a unidade (carregada, com arquivo).\n",
-    );
-    for p in plano_de_remocao(destino, tudo) {
-        match p {
-            PassoDeRemocao::Systemctl(c) => {
-                t.push_str(&format!("systemctl --user {}\n", c.join(" ")));
-            }
-            PassoDeRemocao::RemoverArquivo(a) => {
-                t.push_str(&format!("rm -f {}\n", a.display()));
-            }
-        }
-    }
-    t
-}
-
+/// `$XDG_CONFIG_HOME/systemd/user` (padrão `~/.config/systemd/user`).
 fn pasta_das_unidades() -> Option<PathBuf> {
     let absoluta = |v: std::ffi::OsString| Some(PathBuf::from(v)).filter(|p| p.has_root());
     let base = match std::env::var_os("XDG_CONFIG_HOME").and_then(absoluta) {
         Some(b) => b,
-        None => std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .and_then(absoluta)?
-            .join(".config"),
+        None => home()?.join(".config"),
     };
     Some(base.join("systemd").join("user"))
 }
 
-fn systemctl(args: &[String]) -> Result<(), String> {
-    let s = Command::new("systemctl")
-        .arg("--user")
-        .args(args)
-        .status()
-        .map_err(|e| format!("systemctl não executou ({})", e.kind()))?;
-    s.success()
-        .then_some(())
-        .ok_or_else(|| format!("systemctl --user {} falhou ({s})", args.join(" ")))
-}
-
-/// Saída de uma consulta `systemctl --user` (o erro do `systemctl` vai ao `stderr` do chamador).
-fn systemctl_saida(args: &[&str]) -> Result<String, String> {
-    let o = Command::new("systemctl")
-        .arg("--user")
-        .args(args)
-        .stderr(Stdio::inherit())
-        .output()
-        .map_err(|e| format!("systemctl não executou ({})", e.kind()))?;
-    if !o.status.success() {
-        return Err(format!(
-            "systemctl --user {} falhou ({}); o systemd --user precisa estar ativo na sessão",
-            args.join(" "),
-            o.status
-        ));
+fn texto_do_servico(
+    plataforma: Plataforma,
+    bin_destino: &Path,
+    home: Option<&Path>,
+    telemetria_dir: Option<&Path>,
+    config_dir: Option<&Path>,
+) -> Result<String, String> {
+    match plataforma {
+        Plataforma::Linux => linux::unidade(bin_destino, telemetria_dir, config_dir),
+        Plataforma::Macos => {
+            let home = home.ok_or("sem pasta pessoal (defina HOME)")?;
+            macos::plist(bin_destino, home, telemetria_dir, config_dir)
+        }
     }
-    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
-/// `Some(arquivo)` se o gerenciador não procura unidades em `pasta`: só o `systemctl link` a faz
-/// achar. A pergunta vai ao gerenciador vivo, não ao `XDG_CONFIG_HOME` desta chamada, porque o
-/// problema é justamente os dois ambientes diferirem.
-fn arquivo_a_vincular(pasta: &Path, destino: &Path) -> Result<Option<PathBuf>, String> {
-    let caminho = systemctl_saida(&["show", "--property=UnitPath", "--value"])?;
-    let achada = no_caminho(&caminho, pasta)
-        || pasta
-            .canonicalize()
-            .is_ok_and(|real| no_caminho(&caminho, &real));
-    Ok((!achada).then(|| destino.to_path_buf()))
-}
+// --- Arquivos ---------------------------------------------------------------------------
 
 /// Grava por temporário e troca atômica. Devolve `false` se o arquivo já tinha o conteúdo.
 fn gravar(destino: &Path, conteudo: &str) -> std::io::Result<bool> {
@@ -319,7 +234,10 @@ fn gravar(destino: &Path, conteudo: &str) -> std::io::Result<bool> {
     }
     let pasta = destino.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(pasta)?;
-    let tmp = pasta.join(format!(".{NOME_DA_UNIDADE}.{}.tmp", std::process::id()));
+    let nome = destino
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let tmp = pasta.join(format!(".{nome}.{}.tmp", std::process::id()));
     let r = (|| {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(conteudo.as_bytes())?;
@@ -332,108 +250,7 @@ fn gravar(destino: &Path, conteudo: &str) -> std::io::Result<bool> {
     r.map(|()| true)
 }
 
-pub(crate) fn executar(args: &[String]) -> ExitCode {
-    let o = match opcoes(args) {
-        Ok(o) => o,
-        Err(m) => {
-            eprintln!("nexobar instalar-servico: {m}\n{USO}");
-            return ExitCode::from(2);
-        }
-    };
-    let exe = match std::env::current_exe() {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!(
-                "nexobar instalar-servico: sem o caminho do executável ({})",
-                e.kind()
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    let texto = match unidade(&exe, o.telemetria_dir.as_deref(), o.config_dir.as_deref()) {
-        Ok(t) => t,
-        Err(m) => {
-            eprintln!("nexobar instalar-servico: {m}");
-            return ExitCode::from(2);
-        }
-    };
-    if o.imprimir {
-        print!("{texto}");
-        return ExitCode::SUCCESS;
-    }
-    if !cfg!(target_os = "linux") {
-        eprintln!("nexobar instalar-servico: o systemd --user só existe no Linux (use --imprimir)");
-        return ExitCode::from(2);
-    }
-    let Some(pasta) = pasta_das_unidades() else {
-        eprintln!("nexobar instalar-servico: sem pasta de configuração (defina HOME)");
-        return ExitCode::FAILURE;
-    };
-    let destino = pasta.join(NOME_DA_UNIDADE);
-    if o.verificar {
-        return if std::fs::read_to_string(&destino).is_ok_and(|a| a == texto) {
-            println!("{}: em dia", destino.display());
-            ExitCode::SUCCESS
-        } else {
-            eprintln!("{}: ausente ou diferente", destino.display());
-            ExitCode::FAILURE
-        };
-    }
-    // Antes de gravar: sem gerenciador respondendo, nada fica pela metade.
-    let vincular = match arquivo_a_vincular(&pasta, &destino) {
-        Ok(v) => v,
-        Err(m) => {
-            eprintln!("nexobar instalar-servico: {m}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let mudou = match gravar(&destino, &texto) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!(
-                "nexobar instalar-servico: não gravou a unidade ({})",
-                e.kind()
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    println!(
-        "{}: {}",
-        destino.display(),
-        if mudou {
-            "gravada"
-        } else {
-            "já estava em dia"
-        }
-    );
-    if vincular.is_some() {
-        println!(
-            "{}: fora do caminho de busca do systemd --user; usando systemctl --user link",
-            pasta.display()
-        );
-    }
-    for p in &passos(mudou, o.sem_ativar, vincular.as_deref()) {
-        if let Err(m) = systemctl(p) {
-            eprintln!("nexobar instalar-servico: {m}");
-            return ExitCode::FAILURE;
-        }
-    }
-    ExitCode::SUCCESS
-}
-
-/// Opções de `desinstalar-servico`: só `--imprimir`. Devolve se é para imprimir.
-fn opcoes_de_remocao(args: &[String]) -> Result<bool, String> {
-    let mut imprimir = false;
-    for a in args {
-        match a.as_str() {
-            "--imprimir" => imprimir = true,
-            _ => return Err(format!("opção desconhecida: {a}")),
-        }
-    }
-    Ok(imprimir)
-}
-
-/// Remove o arquivo da unidade. Devolve `false` se ele já não existia.
+/// Remove o arquivo. Devolve `false` se ele já não existia.
 fn remover(destino: &Path) -> std::io::Result<bool> {
     match std::fs::remove_file(destino) {
         Ok(()) => Ok(true),
@@ -442,73 +259,606 @@ fn remover(destino: &Path) -> std::io::Result<bool> {
     }
 }
 
+/// Os dois caminhos são o mesmo arquivo, ou têm os mesmos bytes.
+fn mesmo_conteudo(a: &Path, b: &Path) -> bool {
+    if let (Ok(x), Ok(y)) = (a.canonicalize(), b.canonicalize())
+        && x == y
+    {
+        return true;
+    }
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let Ok(na) = fa.read(&mut ba) else {
+            return false;
+        };
+        if na == 0 {
+            return true;
+        }
+        if fb.read_exact(&mut bb[..na]).is_err() || ba[..na] != bb[..na] {
+            return false;
+        }
+    }
+}
+
+/// Copia o executável para o destino por temporário e troca atômica: o serviço que roda o
+/// binário antigo continua com o arquivo velho aberto até o `restart`.
+fn instalar_binario(origem: &Path, destino: &Path) -> std::io::Result<()> {
+    let pasta = destino.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(pasta)?;
+    let nome = destino
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let tmp = pasta.join(format!(".{nome}.{}.tmp", std::process::id()));
+    let r = std::fs::copy(origem, &tmp).and_then(|_| std::fs::rename(&tmp, destino));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+// --- Executor ---------------------------------------------------------------------------
+
+fn gerenciador(programa: &str, prefixo: &[&str], args: &[String]) -> Result<(), String> {
+    let s = Command::new(programa)
+        .args(prefixo)
+        .args(args)
+        .status()
+        .map_err(|e| format!("{programa} não executou ({})", e.kind()))?;
+    s.success().then_some(()).ok_or_else(|| {
+        format!(
+            "{programa} {}{} falhou ({s})",
+            prefixo.iter().map(|p| format!("{p} ")).collect::<String>(),
+            args.join(" ")
+        )
+    })
+}
+
+/// Saída de uma consulta ao gerenciador (o erro do programa vai ao `stderr` do chamador).
+fn saida_do_gerenciador(
+    programa: &str,
+    prefixo: &[&str],
+    args: &[String],
+) -> Result<String, String> {
+    let o = Command::new(programa)
+        .args(prefixo)
+        .args(args)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("{programa} não executou ({})", e.kind()))?;
+    if !o.status.success() {
+        return Err(format!(
+            "{programa} {}{} falhou ({}){}",
+            prefixo.iter().map(|p| format!("{p} ")).collect::<String>(),
+            args.join(" "),
+            o.status,
+            if programa == "systemctl" {
+                "; o systemd --user precisa estar ativo na sessão"
+            } else {
+                ""
+            }
+        ));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+fn systemctl_saida(args: &[&str]) -> Result<String, String> {
+    saida_do_gerenciador("systemctl", &["--user"], &comando(args))
+}
+
+/// Roda um passo e conta o que fez.
+fn aplicar(passo: &Passo) -> Result<(), String> {
+    match passo {
+        Passo::InstalarBinario { origem, destino } => {
+            instalar_binario(origem, destino).map_err(|e| {
+                format!(
+                    "não instalou o binário em {} ({})",
+                    destino.display(),
+                    e.kind()
+                )
+            })?;
+            println!("{}: binário instalado", destino.display());
+        }
+        Passo::Gravar { destino, conteudo } => {
+            gravar(destino, conteudo)
+                .map_err(|e| format!("não gravou {} ({})", destino.display(), e.kind()))?;
+            println!("{}: gravada", destino.display());
+        }
+        Passo::Remover(arquivo) => {
+            let removido = remover(arquivo)
+                .map_err(|e| format!("não removeu {} ({})", arquivo.display(), e.kind()))?;
+            println!(
+                "{}: {}",
+                arquivo.display(),
+                if removido {
+                    "removido"
+                } else {
+                    "já não existia"
+                }
+            );
+        }
+        Passo::Systemctl(c) => gerenciador("systemctl", &["--user"], c)?,
+        Passo::Launchctl(c) => gerenciador("launchctl", &[], c)?,
+    }
+    Ok(())
+}
+
+/// Roda os passos em ordem; o primeiro erro para tudo.
+fn rodar(passos: &[Passo]) -> Result<(), String> {
+    passos.iter().try_for_each(aplicar)
+}
+
+/// O passo como linha de shell, para o `--imprimir` da desinstalação.
+fn descrever(passo: &Passo) -> String {
+    match passo {
+        Passo::InstalarBinario { origem, destino } => {
+            format!("cp {} {}", origem.display(), destino.display())
+        }
+        Passo::Gravar { destino, .. } => format!("# grava {}", destino.display()),
+        Passo::Remover(a) => format!("rm -f {}", a.display()),
+        Passo::Systemctl(c) => format!("systemctl --user {}", c.join(" ")),
+        Passo::Launchctl(c) => format!("launchctl {}", c.join(" ")),
+    }
+}
+
+/// Texto do `--imprimir` da desinstalação: todos os passos, sem consultar o sistema.
+fn texto_do_plano(passos: &[Passo]) -> String {
+    let mut t = String::from(
+        "# stop, disable e bootout só rodam se o gerenciador conhece o serviço; os dois nomes (o novo e o antigo) são tratados.\n",
+    );
+    for p in passos {
+        t.push_str(&descrever(p));
+        t.push('\n');
+    }
+    t
+}
+
+// --- instalar-servico -------------------------------------------------------------------
+
+/// `Some(arquivo)` se o gerenciador não procura unidades em `pasta`: só o `systemctl link` a faz
+/// achar. A pergunta vai ao gerenciador vivo, não ao `XDG_CONFIG_HOME` desta chamada, porque o
+/// problema é justamente os dois ambientes diferirem.
+fn arquivo_a_vincular(pasta: &Path, destino: &Path) -> Result<Option<PathBuf>, String> {
+    let caminho = systemctl_saida(&["show", "--property=UnitPath", "--value"])?;
+    let achada = linux::no_caminho(&caminho, pasta)
+        || pasta
+            .canonicalize()
+            .is_ok_and(|real| linux::no_caminho(&caminho, &real));
+    Ok((!achada).then(|| destino.to_path_buf()))
+}
+
+fn falha(msg: &str) -> ExitCode {
+    eprintln!("nexobar instalar-servico: {msg}");
+    ExitCode::FAILURE
+}
+
+fn uso_invalido(msg: &str) -> ExitCode {
+    eprintln!("nexobar instalar-servico: {msg}");
+    ExitCode::from(2)
+}
+
+/// O `--verificar`: o que difere do que esta chamada instalaria.
+fn divergencias(
+    destino: &Path,
+    texto: &str,
+    exe: &Path,
+    bin_destino: &Path,
+    antigo: &Path,
+) -> Vec<String> {
+    let mut v = Vec::new();
+    if !std::fs::read_to_string(destino).is_ok_and(|a| a == texto) {
+        v.push(format!("{}: ausente ou diferente", destino.display()));
+    }
+    if !mesmo_conteudo(exe, bin_destino) {
+        v.push(format!(
+            "{}: binário ausente ou diferente do executável em uso",
+            bin_destino.display()
+        ));
+    }
+    if antigo.symlink_metadata().is_ok() {
+        v.push(format!(
+            "{}: nome antigo ainda instalado (rode instalar-servico para migrar)",
+            antigo.display()
+        ));
+    }
+    v
+}
+
+fn relatar(destino: &Path, v: &[String]) -> ExitCode {
+    if v.is_empty() {
+        println!("{}: em dia", destino.display());
+        ExitCode::SUCCESS
+    } else {
+        for l in v {
+            eprintln!("{l}");
+        }
+        ExitCode::FAILURE
+    }
+}
+
+/// O app do modo `completo` (macOS), ou o erro de uso.
+fn app_do_modo(o: &Opcoes, home: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    if o.modo != Modo::Completo {
+        return Ok(None);
+    }
+    let existe = |p: &Path| p.join("Contents").join("Info.plist").is_file();
+    macos::localizar_app(o.app.as_deref(), home, &existe).map(Some)
+}
+
+fn instalar_linux(o: &Opcoes, exe: &Path, bin_destino: &Path) -> ExitCode {
+    let Some(pasta) = pasta_das_unidades() else {
+        return falha("sem pasta de configuração (defina HOME)");
+    };
+    let destino = pasta.join(linux::UNIDADE);
+    let antigo = pasta.join(linux::UNIDADE_ANTIGA);
+    if o.verificar {
+        let texto = match linux::unidade(
+            bin_destino,
+            o.telemetria_dir.as_deref(),
+            o.config_dir.as_deref(),
+        ) {
+            Ok(t) => t,
+            Err(m) => return uso_invalido(&m),
+        };
+        return relatar(
+            &destino,
+            &divergencias(&destino, &texto, exe, bin_destino, &antigo),
+        );
+    }
+    // A unidade antiga pode rodar numa pasta de teste: sem as opções, a nova herda as pastas dela.
+    let (tel_antiga, cfg_antiga) = std::fs::read_to_string(&antigo)
+        .map(|t| linux::ambiente_da_unidade(&t))
+        .unwrap_or_default();
+    if o.telemetria_dir.is_none()
+        && let Some(p) = &tel_antiga
+    {
+        println!("TELEMETRIA_DIR herdado da unidade antiga: {}", p.display());
+    }
+    if o.config_dir.is_none()
+        && let Some(p) = &cfg_antiga
+    {
+        println!("NEXOBAR_CONFIG herdado da unidade antiga: {}", p.display());
+    }
+    let tel = o.telemetria_dir.clone().or(tel_antiga);
+    let cfg = o.config_dir.clone().or(cfg_antiga);
+    let texto = match linux::unidade(bin_destino, tel.as_deref(), cfg.as_deref()) {
+        Ok(t) => t,
+        Err(m) => return uso_invalido(&m),
+    };
+    // Antes de gravar qualquer coisa: sem gerenciador respondendo, nada fica pela metade.
+    let vincular = match arquivo_a_vincular(&pasta, &destino) {
+        Ok(v) => v,
+        Err(m) => return falha(&m),
+    };
+    let situacao = match systemctl_saida(
+        &linux::args_de_situacao(linux::UNIDADE_ANTIGA)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    ) {
+        Ok(s) => linux::situacao(&s),
+        Err(m) => return falha(&m),
+    };
+    let bin_em_dia = mesmo_conteudo(exe, bin_destino);
+    let unidade_em_dia = std::fs::read_to_string(&destino).is_ok_and(|a| a == texto);
+    let plano = linux::plano_de_instalacao(&linux::Instalacao {
+        executavel: exe,
+        bin_destino,
+        bin_em_dia,
+        destino: &destino,
+        texto: &texto,
+        unidade_em_dia,
+        antiga: linux::Existente {
+            nome: linux::UNIDADE_ANTIGA,
+            arquivo: antigo.clone(),
+            situacao,
+            no_disco: antigo.symlink_metadata().is_ok(),
+        },
+        vincular: vincular.as_deref(),
+        sem_ativar: o.sem_ativar,
+    });
+    if bin_em_dia {
+        println!("{}: binário já estava em dia", bin_destino.display());
+    }
+    if unidade_em_dia {
+        println!("{}: já estava em dia", destino.display());
+    }
+    if vincular.is_some() {
+        println!(
+            "{}: fora do caminho de busca do systemd --user; usando systemctl --user link",
+            pasta.display()
+        );
+    }
+    match rodar(&plano) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(m) => falha(&m),
+    }
+}
+
+/// O uid do usuário (`id -u`): o crate proíbe `unsafe`, então não há `getuid`.
+fn uid() -> Result<String, String> {
+    let s = saida_do_gerenciador("id", &[], &comando(&["-u"]))?;
+    if s.is_empty() || !s.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("uid inesperado: {s}"));
+    }
+    Ok(s)
+}
+
+/// O `launchd` conhece o serviço (`launchctl print gui/<uid>/<rótulo>`).
+fn carregado(uid: &str, rotulo: &str) -> bool {
+    Command::new("launchctl")
+        .args(["print", &format!("{}/{rotulo}", macos::dominio(uid))])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn instalar_macos(o: &Opcoes, exe: &Path, bin_destino: &Path, home: &Path) -> ExitCode {
+    let agentes = home.join("Library").join("LaunchAgents");
+    let destino = agentes.join(macos::arquivo_do_plist(macos::ROTULO));
+    let antigo = agentes.join(macos::arquivo_do_plist(macos::ROTULO_ANTIGO));
+    let texto = match macos::plist(
+        bin_destino,
+        home,
+        o.telemetria_dir.as_deref(),
+        o.config_dir.as_deref(),
+    ) {
+        Ok(t) => t,
+        Err(m) => return uso_invalido(&m),
+    };
+    match app_do_modo(o, Some(home)) {
+        Ok(Some(app)) => println!("{}: app encontrado (modo completo)", app.display()),
+        Ok(None) => {}
+        Err(m) => return uso_invalido(&m),
+    }
+    if o.verificar {
+        return relatar(
+            &destino,
+            &divergencias(&destino, &texto, exe, bin_destino, &antigo),
+        );
+    }
+    let uid = match uid() {
+        Ok(u) => u,
+        Err(m) => return falha(&m),
+    };
+    let bin_em_dia = mesmo_conteudo(exe, bin_destino);
+    let plist_em_dia = std::fs::read_to_string(&destino).is_ok_and(|a| a == texto);
+    let plano = macos::plano_de_instalacao(&macos::Instalacao {
+        uid: &uid,
+        executavel: exe,
+        bin_destino,
+        bin_em_dia,
+        destino: &destino,
+        texto: &texto,
+        plist_em_dia,
+        carregado: carregado(&uid, macos::ROTULO),
+        antigo: macos::Existente {
+            rotulo: macos::ROTULO_ANTIGO,
+            arquivo: antigo.clone(),
+            carregado: carregado(&uid, macos::ROTULO_ANTIGO),
+            no_disco: antigo.symlink_metadata().is_ok(),
+        },
+        sem_ativar: o.sem_ativar,
+    });
+    if bin_em_dia {
+        println!("{}: binário já estava em dia", bin_destino.display());
+    }
+    if plist_em_dia {
+        println!("{}: já estava em dia", destino.display());
+    }
+    match rodar(&plano) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(m) => falha(&m),
+    }
+}
+
+pub(crate) fn executar(args: &[String]) -> ExitCode {
+    let o = match opcoes(args) {
+        Ok(o) => o,
+        Err(m) => {
+            eprintln!("nexobar instalar-servico: {m}\n{USO}");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(plataforma) = escolher_plataforma(o.para, o.imprimir, plataforma_atual()) else {
+        eprintln!("{SO_NO_UNIX}");
+        return ExitCode::from(2);
+    };
+    if plataforma == Plataforma::Linux && o.modo == Modo::Completo && !o.imprimir {
+        return uso_invalido(
+            "no Linux não há app: o modo completo não existe (use --modo servico)",
+        );
+    }
+    let home = home();
+    let Some(bin_dir) = o
+        .bin_dir
+        .clone()
+        .or_else(|| home.as_ref().map(|h| h.join(".local").join("bin")))
+    else {
+        return falha("sem pasta para o binário (defina HOME ou use --bin-dir)");
+    };
+    let bin_destino = bin_dir.join(BINARIO);
+    if o.imprimir {
+        return match texto_do_servico(
+            plataforma,
+            &bin_destino,
+            home.as_deref(),
+            o.telemetria_dir.as_deref(),
+            o.config_dir.as_deref(),
+        ) {
+            Ok(t) => {
+                print!("{t}");
+                ExitCode::SUCCESS
+            }
+            Err(m) => uso_invalido(&m),
+        };
+    }
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            return falha(&format!("sem o caminho do executável ({})", e.kind()));
+        }
+    };
+    match plataforma {
+        Plataforma::Linux => instalar_linux(&o, &exe, &bin_destino),
+        Plataforma::Macos => match home {
+            Some(h) => instalar_macos(&o, &exe, &bin_destino, &h),
+            None => falha("sem pasta pessoal (defina HOME)"),
+        },
+    }
+}
+
+// --- desinstalar-servico ----------------------------------------------------------------
+
+/// Opções de `desinstalar-servico`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct OpcoesDeRemocao {
+    imprimir: bool,
+    bin_dir: Option<PathBuf>,
+    para: Option<Plataforma>,
+}
+
+fn opcoes_de_remocao(args: &[String]) -> Result<OpcoesDeRemocao, String> {
+    let mut o = OpcoesDeRemocao::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--imprimir" => o.imprimir = true,
+            "--bin-dir" => o.bin_dir = Some(pasta_absoluta(a, it.next())?),
+            "--para" => o.para = Some(plataforma_da_opcao(it.next())?),
+            _ => return Err(format!("opção desconhecida: {a}")),
+        }
+    }
+    if o.para.is_some() && !o.imprimir {
+        return Err("--para só vale com --imprimir".into());
+    }
+    Ok(o)
+}
+
+fn desinstalar_linux(o: &OpcoesDeRemocao, bin_destino: &Path) -> ExitCode {
+    let Some(pasta) = pasta_das_unidades() else {
+        eprintln!("nexobar desinstalar-servico: sem pasta de configuração (defina HOME)");
+        return ExitCode::FAILURE;
+    };
+    let mut unidades = Vec::new();
+    for nome in [linux::UNIDADE, linux::UNIDADE_ANTIGA] {
+        let arquivo = pasta.join(nome);
+        let situacao = if o.imprimir {
+            linux::Situacao::TUDO
+        } else {
+            match systemctl_saida(
+                &linux::args_de_situacao(nome)
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            ) {
+                Ok(saida) => linux::situacao(&saida),
+                Err(m) => {
+                    eprintln!("nexobar desinstalar-servico: {m}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        };
+        if !o.imprimir && !situacao.carregada && !situacao.com_arquivo {
+            println!("{nome}: o systemd --user não conhece a unidade");
+        }
+        unidades.push(linux::Existente {
+            nome,
+            arquivo,
+            situacao,
+            no_disco: true,
+        });
+    }
+    finalizar_remocao(o.imprimir, &linux::plano_de_remocao(&unidades, bin_destino))
+}
+
+fn desinstalar_macos(o: &OpcoesDeRemocao, bin_destino: &Path, home: &Path) -> ExitCode {
+    let agentes = home.join("Library").join("LaunchAgents");
+    let uid = if o.imprimir {
+        "$(id -u)".to_string()
+    } else {
+        match uid() {
+            Ok(u) => u,
+            Err(m) => {
+                eprintln!("nexobar desinstalar-servico: {m}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+    let agente = |rotulo: &'static str| macos::Existente {
+        rotulo,
+        arquivo: agentes.join(macos::arquivo_do_plist(rotulo)),
+        carregado: o.imprimir || carregado(&uid, rotulo),
+        no_disco: true,
+    };
+    let plano = macos::plano_de_remocao(
+        &uid,
+        &[agente(macos::ROTULO), agente(macos::ROTULO_ANTIGO)],
+        bin_destino,
+    );
+    finalizar_remocao(o.imprimir, &plano)
+}
+
+fn finalizar_remocao(imprimir: bool, plano: &[Passo]) -> ExitCode {
+    if imprimir {
+        print!("{}", texto_do_plano(plano));
+        return ExitCode::SUCCESS;
+    }
+    match rodar(plano) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(m) => {
+            eprintln!("nexobar desinstalar-servico: {m}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub(crate) fn desinstalar(args: &[String]) -> ExitCode {
-    let imprimir = match opcoes_de_remocao(args) {
-        Ok(i) => i,
+    let o = match opcoes_de_remocao(args) {
+        Ok(o) => o,
         Err(m) => {
             eprintln!("nexobar desinstalar-servico: {m}\n{USO_DESINSTALAR}");
             return ExitCode::from(2);
         }
     };
-    if !imprimir && !cfg!(target_os = "linux") {
+    let Some(plataforma) = escolher_plataforma(o.para, o.imprimir, plataforma_atual()) else {
         eprintln!(
-            "nexobar desinstalar-servico: o systemd --user só existe no Linux (use --imprimir)"
+            "{}",
+            SO_NO_UNIX.replace("instalar-servico", "desinstalar-servico")
         );
         return ExitCode::from(2);
-    }
-    let Some(pasta) = pasta_das_unidades() else {
-        eprintln!("nexobar desinstalar-servico: sem pasta de configuração (defina HOME)");
+    };
+    let home = home();
+    let Some(bin_dir) = o
+        .bin_dir
+        .clone()
+        .or_else(|| home.as_ref().map(|h| h.join(".local").join("bin")))
+    else {
+        eprintln!(
+            "nexobar desinstalar-servico: sem pasta para o binário (defina HOME ou use --bin-dir)"
+        );
         return ExitCode::FAILURE;
     };
-    let destino = pasta.join(NOME_DA_UNIDADE);
-    if imprimir {
-        print!("{}", texto_do_plano(&destino));
-        return ExitCode::SUCCESS;
-    }
-    let sit = match systemctl_saida(&[
-        "show",
-        "--property=LoadState",
-        "--property=UnitFileState",
-        NOME_DA_UNIDADE,
-    ]) {
-        Ok(saida) => situacao(&saida),
-        Err(m) => {
-            eprintln!("nexobar desinstalar-servico: {m}");
-            return ExitCode::FAILURE;
-        }
-    };
-    if !sit.carregada && !sit.com_arquivo {
-        println!("{NOME_DA_UNIDADE}: o systemd --user não conhece a unidade");
-    }
-    for passo in plano_de_remocao(&destino, sit) {
-        match passo {
-            PassoDeRemocao::Systemctl(c) => {
-                if let Err(m) = systemctl(&c) {
-                    eprintln!("nexobar desinstalar-servico: {m}");
-                    return ExitCode::FAILURE;
-                }
+    let bin_destino = bin_dir.join(BINARIO);
+    match plataforma {
+        Plataforma::Linux => desinstalar_linux(&o, &bin_destino),
+        Plataforma::Macos => match home {
+            Some(h) => desinstalar_macos(&o, &bin_destino, &h),
+            None => {
+                eprintln!("nexobar desinstalar-servico: sem pasta pessoal (defina HOME)");
+                ExitCode::FAILURE
             }
-            PassoDeRemocao::RemoverArquivo(a) => match remover(&a) {
-                Ok(removido) => println!(
-                    "{}: {}",
-                    a.display(),
-                    if removido {
-                        "removida"
-                    } else {
-                        "já não existia"
-                    }
-                ),
-                Err(e) => {
-                    eprintln!(
-                        "nexobar desinstalar-servico: não removeu a unidade ({})",
-                        e.kind()
-                    );
-                    return ExitCode::FAILURE;
-                }
-            },
-        }
+        },
     }
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -519,169 +869,121 @@ mod testes {
         v.iter().map(ToString::to_string).collect()
     }
 
-    #[test]
-    fn unidade_basica() {
-        let u = unidade(Path::new("/srv/u/.local/bin/nexobar"), None, None).unwrap();
-        assert_eq!(
-            u,
-            "[Unit]\nDescription=NexoBar: serviço de telemetria\n\n[Service]\nType=simple\nExecStart=\"/srv/u/.local/bin/nexobar\" servico\nEnvironment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nRestart=always\nRestartSec=5\nRestartPreventExitStatus=2 3\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=default.target\n"
-        );
-    }
-
-    #[test]
-    fn passos_conforme_mudanca_e_ativacao() {
-        let u = NOME_DA_UNIDADE;
-        let recarregar = comando(&["daemon-reload"]);
-        let ativar = comando(&["enable", "--now", u]);
-        let reiniciar = comando(&["restart", u]);
-        assert_eq!(
-            passos(false, false, None),
-            vec![recarregar.clone(), ativar.clone()]
-        );
-        assert_eq!(
-            passos(true, false, None),
-            vec![recarregar.clone(), ativar, reiniciar]
-        );
-        assert_eq!(passos(true, true, None), vec![recarregar.clone()]);
-        assert_eq!(passos(false, true, None), vec![recarregar]);
-    }
-
-    #[test]
-    fn pasta_fora_do_caminho_vincula_antes_de_recarregar_e_ativar() {
-        let arquivo = Path::new("/tmp/xdg/systemd/user/nexobar.service");
-        let u = NOME_DA_UNIDADE;
-        let vincular = comando(&["link", "/tmp/xdg/systemd/user/nexobar.service"]);
-        assert_eq!(
-            passos(true, false, Some(arquivo)),
-            vec![
-                vincular.clone(),
-                comando(&["daemon-reload"]),
-                comando(&["enable", "--now", u]),
-                comando(&["restart", u]),
-            ]
-        );
-        // Sem ativar, a unidade ainda precisa ficar visível ao gerenciador.
-        assert_eq!(
-            passos(false, true, Some(arquivo)),
-            vec![vincular, comando(&["daemon-reload"])]
-        );
-    }
-
-    #[test]
-    fn no_caminho_compara_pastas_inteiras() {
-        let lista = "/srv/u/.config/systemd/user.control /run/user/1000/systemd/transient \
-                     /srv/u/.config/systemd/user /etc/systemd/user /usr/lib/systemd/user\n";
-        assert!(no_caminho(lista, Path::new("/srv/u/.config/systemd/user")));
-        assert!(no_caminho(lista, Path::new("/srv/u/.config/systemd/user/")));
-        assert!(no_caminho(lista, Path::new("/etc/systemd/user")));
-        // Prefixo e sufixo de outra pasta não casam.
-        assert!(!no_caminho(lista, Path::new("/srv/u/.config/systemd")));
-        assert!(!no_caminho(
-            lista,
-            Path::new("/tmp/srv/u/.config/systemd/user")
-        ));
-        assert!(!no_caminho(lista, Path::new("/tmp/xdg/systemd/user")));
-        assert!(!no_caminho("", Path::new("/etc/systemd/user")));
-        assert!(!no_caminho(lista, Path::new("")));
-        assert!(!no_caminho(lista, Path::new("/")));
-        // Nome com espaço (o gerenciador não faz escape).
-        let com_espaco = "/srv/a b/.config/systemd/user /etc/systemd/user";
-        assert!(no_caminho(
-            com_espaco,
-            Path::new("/srv/a b/.config/systemd/user")
-        ));
-    }
-
-    #[test]
-    fn situacao_le_as_duas_propriedades_em_qualquer_ordem() {
-        let linkada = situacao("UnitFileState=linked\nLoadState=loaded\n");
-        assert_eq!(
-            linkada,
-            Situacao {
-                carregada: true,
-                com_arquivo: true
-            }
-        );
-        let ausente = situacao("LoadState=not-found\nUnitFileState=\n");
-        assert_eq!(
-            ausente,
-            Situacao {
-                carregada: false,
-                com_arquivo: false
-            }
-        );
-        // Carregada na memória, sem arquivo (apagado sem `daemon-reload`).
-        let orfa = situacao("LoadState=loaded\nUnitFileState=\n");
-        assert_eq!(
-            orfa,
-            Situacao {
-                carregada: true,
-                com_arquivo: false
-            }
-        );
-        assert_eq!(situacao(""), ausente);
-    }
-
-    #[test]
-    fn remocao_so_age_sobre_o_que_o_gerenciador_conhece() {
-        let destino = Path::new("/tmp/xdg/systemd/user/nexobar.service");
-        let u = NOME_DA_UNIDADE;
-        let remover = PassoDeRemocao::RemoverArquivo(destino.to_path_buf());
-        let recarregar = PassoDeRemocao::Systemctl(comando(&["daemon-reload"]));
-        let tudo = Situacao {
-            carregada: true,
-            com_arquivo: true,
-        };
-        assert_eq!(
-            plano_de_remocao(destino, tudo),
-            vec![
-                PassoDeRemocao::Systemctl(comando(&["stop", u])),
-                PassoDeRemocao::Systemctl(comando(&["disable", u])),
-                remover,
-                recarregar,
-            ]
-        );
-        let nada = Situacao {
-            carregada: false,
-            com_arquivo: false,
-        };
-        let sem_nada = plano_de_remocao(destino, nada);
-        assert_eq!(sem_nada.len(), 2, "só remover e recarregar: {sem_nada:?}");
-        let orfa = Situacao {
-            carregada: true,
-            com_arquivo: false,
-        };
-        assert_eq!(plano_de_remocao(destino, orfa).len(), 3);
-    }
-
-    #[test]
-    fn imprimir_a_remocao_mostra_todos_os_passos_sem_tocar_em_nada() {
-        let t = texto_do_plano(Path::new("/tmp/xdg/systemd/user/nexobar.service"));
-        let comandos: Vec<&str> = t.lines().filter(|l| !l.starts_with('#')).collect();
-        assert_eq!(
-            comandos,
-            [
-                "systemctl --user stop nexobar.service",
-                "systemctl --user disable nexobar.service",
-                "rm -f /tmp/xdg/systemd/user/nexobar.service",
-                "systemctl --user daemon-reload",
-            ]
-        );
-    }
-
-    #[test]
-    fn opcoes_da_remocao() {
-        assert_eq!(opcoes_de_remocao(&[]), Ok(false));
-        assert_eq!(opcoes_de_remocao(&s(&["--imprimir"])), Ok(true));
-        assert!(opcoes_de_remocao(&s(&["--verificar"])).is_err());
-        assert!(opcoes_de_remocao(&s(&["--imprimir", "x"])).is_err());
-    }
-
-    #[test]
-    fn remover_a_unidade_e_idempotente() {
-        let base = std::env::temp_dir().join(format!("nexobar-remover-{}", std::process::id()));
+    fn temporaria(nome: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("nexobar-{nome}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let destino = base.join("systemd").join("user").join(NOME_DA_UNIDADE);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn opcoes_validas_e_padrao() {
+        assert_eq!(opcoes(&[]).unwrap(), Opcoes::default());
+        let o = opcoes(&s(&[
+            "--modo",
+            "completo",
+            "--app",
+            "/x/NexoBar.app",
+            "--bin-dir",
+            "/b",
+            "--telemetria-dir",
+            "/t",
+            "--config-dir",
+            "/c",
+            "--sem-ativar",
+        ]))
+        .unwrap();
+        assert_eq!(o.modo, Modo::Completo);
+        assert_eq!(o.app, Some(PathBuf::from("/x/NexoBar.app")));
+        assert_eq!(o.bin_dir, Some(PathBuf::from("/b")));
+        assert_eq!(o.telemetria_dir, Some(PathBuf::from("/t")));
+        assert_eq!(o.config_dir, Some(PathBuf::from("/c")));
+        assert!(o.sem_ativar && !o.imprimir && !o.verificar);
+        let o = opcoes(&s(&["--imprimir", "--para", "macos"])).unwrap();
+        assert_eq!(o.para, Some(Plataforma::Macos));
+        let o = opcoes(&s(&["--verificar", "--sem-ativar"])).unwrap();
+        assert!(o.verificar && o.sem_ativar && !o.imprimir);
+    }
+
+    #[test]
+    fn opcoes_invalidas_e_combinacoes() {
+        for ruim in [
+            &["--nada"][..],
+            &["--imprimir", "--verificar"],
+            &["--telemetria-dir", "relativa"],
+            &["--config-dir"],
+            &["--bin-dir", "relativa"],
+            &["--modo"],
+            &["--modo", "outro"],
+            &["--para", "linux"],
+            &["--para", "windows", "--imprimir"],
+            &["--app", "/x/NexoBar.app"],
+            &["--app", "relativo", "--modo", "completo"],
+        ] {
+            assert!(opcoes(&s(ruim)).is_err(), "{ruim:?}");
+        }
+    }
+
+    #[test]
+    fn plataforma_do_texto() {
+        use Plataforma::{Linux, Macos};
+        // --imprimir vale em qualquer sistema; sem --para, o do sistema, ou Linux fora do Unix.
+        assert_eq!(escolher_plataforma(None, true, Some(Macos)), Some(Macos));
+        assert_eq!(escolher_plataforma(None, true, None), Some(Linux));
+        assert_eq!(
+            escolher_plataforma(Some(Macos), true, Some(Linux)),
+            Some(Macos)
+        );
+        // Sem --imprimir, só o sistema do instalador age.
+        assert_eq!(escolher_plataforma(None, false, Some(Linux)), Some(Linux));
+        assert_eq!(escolher_plataforma(None, false, None), None);
+    }
+
+    #[test]
+    fn textos_das_duas_plataformas_levam_o_nome_novo() {
+        let bin = Path::new("/h/.local/bin/nexobar-telemetria");
+        let home = Path::new("/h");
+        let unit = texto_do_servico(Plataforma::Linux, bin, None, None, None).unwrap();
+        assert!(unit.contains("ExecStart=\"/h/.local/bin/nexobar-telemetria\" servico\n"));
+        assert!(unit.contains("Description=NexoBar Telemetria"));
+        let plist = texto_do_servico(Plataforma::Macos, bin, Some(home), None, None).unwrap();
+        assert!(plist.contains("<string>com.nexobar.telemetria</string>"));
+        assert!(plist.contains("<string>/h/.local/bin/nexobar-telemetria</string>"));
+        assert!(texto_do_servico(Plataforma::Macos, bin, None, None, None).is_err());
+    }
+
+    #[test]
+    fn modo_completo_so_procura_app_no_completo() {
+        let o = |m, app: Option<&str>| Opcoes {
+            modo: m,
+            app: app.map(PathBuf::from),
+            ..Opcoes::default()
+        };
+        assert_eq!(app_do_modo(&o(Modo::Servico, None), None), Ok(None));
+        // `--app` que não é um bundle: erro de uso, sem procurar em outro lugar.
+        let r = app_do_modo(&o(Modo::Completo, Some("/nao/existe/NexoBar.app")), None);
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn gravar_e_idempotente_em_pasta_isolada() {
+        let base = temporaria("unidade");
+        let destino = base.join("systemd").join("user").join(linux::UNIDADE);
+        assert!(gravar(&destino, "a\n").unwrap());
+        assert!(!gravar(&destino, "a\n").unwrap());
+        assert!(gravar(&destino, "b\n").unwrap());
+        assert_eq!(std::fs::read_to_string(&destino).unwrap(), "b\n");
+        let sobras = std::fs::read_dir(destino.parent().unwrap())
+            .unwrap()
+            .count();
+        assert_eq!(sobras, 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remover_e_idempotente() {
+        let base = temporaria("remover");
+        let destino = base.join("systemd").join("user").join(linux::UNIDADE);
         assert!(!remover(&destino).unwrap(), "pasta inexistente");
         assert!(gravar(&destino, "a\n").unwrap());
         assert!(remover(&destino).unwrap());
@@ -691,58 +993,97 @@ mod testes {
     }
 
     #[test]
-    fn caminho_com_espaco_percentual_e_cifrao() {
-        let u = unidade(Path::new("/opt/meu app/100%/n$x"), None, None).unwrap();
-        assert!(u.contains("ExecStart=\"/opt/meu app/100%%/n$$x\" servico\n"));
-        let e = unidade(Path::new("/b"), Some(Path::new("/t/a b%/c$d")), None).unwrap();
-        assert!(e.contains("Environment=\"TELEMETRIA_DIR=/t/a b%%/c$d\"\n"));
-    }
-
-    #[test]
-    fn caminho_ruim_e_recusado() {
-        for p in ["relativo/nexobar", "/a\"b", "/a\\b", "/a\nb"] {
-            assert!(unidade(Path::new(p), None, None).is_err(), "{p}");
-        }
-    }
-
-    #[test]
-    fn pastas_viram_ambiente_e_precisam_ser_absolutas() {
-        let u = unidade(
-            Path::new("/usr/bin/nexobar"),
-            Some(Path::new("/tmp/sombra/telemetria")),
-            Some(Path::new("/tmp/sombra/config")),
-        )
-        .unwrap();
-        assert!(u.contains("Environment=\"TELEMETRIA_DIR=/tmp/sombra/telemetria\"\n"));
-        assert!(u.contains("Environment=\"NEXOBAR_CONFIG=/tmp/sombra/config\"\n"));
-        let o = opcoes(&s(&["--telemetria-dir", "/x", "--config-dir", "/y"])).unwrap();
-        assert_eq!(o.telemetria_dir, Some(PathBuf::from("/x")));
-        assert!(opcoes(&s(&["--telemetria-dir", "relativa"])).is_err());
-        assert!(opcoes(&s(&["--config-dir"])).is_err());
-    }
-
-    #[test]
-    fn opcoes_invalidas_e_combinacoes() {
-        assert!(opcoes(&s(&["--nada"])).is_err());
-        assert!(opcoes(&s(&["--imprimir", "--verificar"])).is_err());
-        let o = opcoes(&s(&["--verificar", "--sem-ativar"])).unwrap();
-        assert!(o.verificar && o.sem_ativar && !o.imprimir);
-        assert_eq!(opcoes(&[]).unwrap(), Opcoes::default());
-    }
-
-    #[test]
-    fn gravacao_idempotente_em_pasta_isolada() {
-        let base = std::env::temp_dir().join(format!("nexobar-unidade-{}", std::process::id()));
+    fn binario_instalado_por_copia_idempotente_e_atomica() {
+        let base = temporaria("binario");
+        let origem = base.join("nexobar");
+        let destino = base.join("bin").join(BINARIO);
+        std::fs::write(&origem, b"binario v1").unwrap();
+        assert!(!mesmo_conteudo(&origem, &destino), "destino ausente");
+        instalar_binario(&origem, &destino).unwrap();
+        assert!(mesmo_conteudo(&origem, &destino));
+        // A cópia em dia não pede nova cópia, e o plano a omite (veja `reinstalacao_em_dia...`).
+        std::fs::write(&origem, b"binario v2").unwrap();
+        assert!(!mesmo_conteudo(&origem, &destino), "binário novo");
+        instalar_binario(&origem, &destino).unwrap();
+        assert_eq!(std::fs::read(&destino).unwrap(), b"binario v2");
+        // O próprio destino conta como em dia, e não sobra temporário.
+        assert!(mesmo_conteudo(&destino, &destino));
+        assert_eq!(
+            std::fs::read_dir(destino.parent().unwrap())
+                .unwrap()
+                .count(),
+            1
+        );
+        // Mesmo tamanho, bytes diferentes.
+        std::fs::write(&origem, b"binario v3").unwrap();
+        assert!(!mesmo_conteudo(&origem, &destino));
         let _ = std::fs::remove_dir_all(&base);
-        let destino = base.join("systemd").join("user").join(NOME_DA_UNIDADE);
-        assert!(gravar(&destino, "a\n").unwrap());
-        assert!(!gravar(&destino, "a\n").unwrap());
-        assert!(gravar(&destino, "b\n").unwrap());
-        assert_eq!(std::fs::read_to_string(&destino).unwrap(), "b\n");
-        let sobras = std::fs::read_dir(destino.parent().unwrap())
-            .unwrap()
-            .count();
-        assert_eq!(sobras, 1);
+    }
+
+    #[test]
+    fn remocao_imprime_os_passos_dos_dois_nomes_e_do_binario() {
+        let opcoes = |a: &[&str]| opcoes_de_remocao(&s(a));
+        assert_eq!(opcoes(&[]).unwrap(), OpcoesDeRemocao::default());
+        assert!(opcoes(&["--verificar"]).is_err());
+        assert!(opcoes(&["--para", "linux"]).is_err());
+        assert!(opcoes(&["--bin-dir", "rel"]).is_err());
+        let r = opcoes(&["--imprimir", "--bin-dir", "/b", "--para", "macos"]).unwrap();
+        assert!(
+            r.imprimir
+                && r.bin_dir == Some(PathBuf::from("/b"))
+                && r.para == Some(Plataforma::Macos)
+        );
+
+        let bin = Path::new("/b/nexobar-telemetria");
+        let tudo = |nome| linux::Existente {
+            nome,
+            arquivo: PathBuf::from("/x/systemd/user").join(nome),
+            situacao: linux::Situacao::TUDO,
+            no_disco: true,
+        };
+        let t = texto_do_plano(&linux::plano_de_remocao(
+            &[tudo(linux::UNIDADE), tudo(linux::UNIDADE_ANTIGA)],
+            bin,
+        ));
+        let linhas: Vec<&str> = t.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(
+            linhas,
+            [
+                "systemctl --user stop nexobar-telemetria.service",
+                "systemctl --user disable nexobar-telemetria.service",
+                "rm -f /x/systemd/user/nexobar-telemetria.service",
+                "systemctl --user stop nexobar.service",
+                "systemctl --user disable nexobar.service",
+                "rm -f /x/systemd/user/nexobar.service",
+                "rm -f /b/nexobar-telemetria",
+                "systemctl --user daemon-reload",
+            ]
+        );
+    }
+
+    #[test]
+    fn divergencias_inclui_o_nome_antigo_e_o_binario() {
+        let base = temporaria("verificar");
+        let (unit, antigo, exe, bin) = (
+            base.join("novo.service"),
+            base.join("antigo.service"),
+            base.join("nexobar"),
+            base.join("bin").join(BINARIO),
+        );
+        std::fs::write(&exe, b"x").unwrap();
+        // Nada instalado: unidade e binário.
+        assert_eq!(divergencias(&unit, "u\n", &exe, &bin, &antigo).len(), 2);
+        std::fs::write(&unit, "u\n").unwrap();
+        instalar_binario(&exe, &bin).unwrap();
+        assert!(divergencias(&unit, "u\n", &exe, &bin, &antigo).is_empty());
+        // Nome antigo presente: migração pendente.
+        std::fs::write(&antigo, "velho\n").unwrap();
+        let d = divergencias(&unit, "u\n", &exe, &bin, &antigo);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].contains("nome antigo"));
+        // Unidade diferente.
+        let d = divergencias(&unit, "outra\n", &exe, &bin, &base.join("nada"));
+        assert_eq!(d.len(), 1);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

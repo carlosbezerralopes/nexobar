@@ -7,9 +7,10 @@
 //! nexobar config get [chave] | config set <chave> <valor>
 //! nexobar pedir <claude|codex|kiro|antigravity|copilot|todos>
 //! nexobar diagnosticar-claude [--espera <segundos>]
-//! nexobar instalar-servico [--imprimir | --verificar] [--sem-ativar]
-//!                          [--telemetria-dir <pasta>] [--config-dir <pasta>]
-//! nexobar desinstalar-servico [--imprimir]
+//! nexobar instalar-servico [--modo servico|completo] [--imprimir | --verificar] [--sem-ativar]
+//!                          [--telemetria-dir <pasta>] [--config-dir <pasta>] [--bin-dir <pasta>]
+//!                          [--app <NexoBar.app>] [--para linux|macos]
+//! nexobar desinstalar-servico [--imprimir] [--bin-dir <pasta>] [--para linux|macos]
 //! nexobar central [--config <arquivo>] [--uma-vez]
 //! ```
 //!
@@ -23,8 +24,11 @@
 //! - `estado`, `config`, `pedir`: visualizam e editam o que o contrato deixa para a CLI.
 //! - `diagnosticar-claude`: consulta real do `/usage` por conta, sob a trava `ia.claude.lock`, sem
 //!   gravar na pasta canônica (Windows, Linux e macOS).
-//! - `instalar-servico`, `desinstalar-servico`: gravam e ativam, ou param e removem, a unidade
-//!   `systemd --user` `nexobar.service` (só Linux; `--imprimir` vale em qualquer sistema).
+//! - `instalar-servico`, `desinstalar-servico`: instalam o binário `nexobar-telemetria` e gravam
+//!   e ativam, ou param e removem, o serviço da máquina: a unidade `systemd --user`
+//!   `nexobar-telemetria.service` (Linux) ou o LaunchAgent `com.nexobar.telemetria` (macOS). Migram
+//!   e removem o nome antigo. `--imprimir` vale em qualquer sistema; no Windows o instalador é o
+//!   `NexoBar-Setup-x64.exe`.
 //! - `central`: coleta central da telemetria por SSH e API HTTP só de leitura (crate
 //!   `nexobar-central`; códigos de saída próprios, 70 = cão de guarda). Só em Unix: usa
 //!   `ControlMaster` do OpenSSH, `rsync` e caminhos POSIX. No Windows o subcomando sai com 2.
@@ -61,8 +65,8 @@ const USO: &str = "uso: nexobar servico [--uma-vez] [--sintetico]
        nexobar config get [chave] | config set <chave> <valor>
        nexobar pedir <claude|codex|kiro|antigravity|copilot|todos>
        nexobar diagnosticar-claude [--espera <segundos>]
-       nexobar instalar-servico [--imprimir | --verificar] [--sem-ativar] [--telemetria-dir <pasta>] [--config-dir <pasta>]
-       nexobar desinstalar-servico [--imprimir]
+       nexobar instalar-servico [--modo servico|completo] [--imprimir | --verificar] [--sem-ativar] [--telemetria-dir <pasta>] [--config-dir <pasta>] [--bin-dir <pasta>] [--app <NexoBar.app>] [--para linux|macos]
+       nexobar desinstalar-servico [--imprimir] [--bin-dir <pasta>] [--para linux|macos]
        nexobar central [--config <arquivo>] [--uma-vez]";
 
 fn nome_do_so(so: So) -> &'static str {
