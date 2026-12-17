@@ -51,7 +51,7 @@ Após extrair no Windows, `pwsh -NoProfile -File smoke-windows.ps1 -OpenUI` diag
 
 O workspace Cargo fica na raiz. Os crates `nexobar-contrato`, `nexobar-armazem` e `nexobar-motor` formam o serviço de telemetria do [contrato](SERVICO-TELEMETRIA.md); o binário `nexobar` (`crates/nexobar`) o executa. O binário `nexobar` tem estes comandos:
 
-- `servico`: o serviço, com sensores e provedores de IA sintéticos (os reais chegam por unidade).
+- `servico`: o serviço de telemetria. Com `--sintetico`, usa sensores e provedores de IA fictícios. Sem ela, usa os sensores e os clientes de IA reais, no Windows e no macOS; no Linux ainda recusa.
 - `--linha`, `--conky` e `--json`: leitores que só leem `atual.json`. Sem arquivo válido e fresco, mostram `indisponível`; nunca medem o hardware.
 - `estado`: situação do serviço (pela trava `servico.lock`) e o resumo de `estado.json` (da pasta que o `servico.json` indica).
 - `config get [chave]` e `config set <chave> <valor>`: as chaves do menu (`publicar`, `maquina_s`, `ia_s`, `retencao_dias`, `historico_s` e `provedores.<cliente>`). `remotos` e `acordar` ficam de fora: só o `~/.agents` os grava.
@@ -75,7 +75,7 @@ cargo xtask conferir
 | Opção | Efeito |
 |---|---|
 | `--uma-vez` | Roda um passo (consultas vencidas, tique, histórico, retenção, `estado.json`) e sai. |
-| `--sintetico` | Usa sensores e provedores fictícios. Exige `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` com pastas de teste: sem as duas, o serviço recusa e nada é gravado. Sem `--sintetico`, o serviço recusa até existirem os sensores reais. |
+| `--sintetico` | Usa sensores e provedores fictícios. Exige `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` com pastas de teste: sem as duas, o serviço recusa e nada é gravado. Sem `--sintetico`, o serviço usa os sensores e os clientes de IA reais (Windows e macOS) e recusa nos sistemas que ainda não os têm (Linux). Sem as duas variáveis, o serviço real grava na pasta canônica que os visualizadores leem. |
 
 Códigos de saída: `0` ok, `1` falha de gravação ou de pasta, `2` uso, `3` serviço já em execução (`serviço já em execução (pid N)`). Para conferir o que o serviço grava, use pastas novas e rode o conferidor do contrato:
 
@@ -94,7 +94,18 @@ O crate `nexobar-sensores` traz os sensores do macOS (`SensoresMacos`: AppleSMC,
 - `cargo check` e `cargo clippy -p nexobar-sensores --all-targets --target aarch64-apple-darwin` (e `x86_64-apple-darwin`) conferem tipos, `cfg` e lints. Não conferem símbolos, ligação nem valores.
 - `cargo test -p nexobar-sensores --test nativo_macos -- --ignored --nocapture --test-threads=1` roda só num Mac, sem root, e compara a leitura com `sysctl`, `vm_stat`, `ioreg`, `df`, `ps` e, se `NEXOBAR_SWIFT_BIN` apontar para o executável do app, com o `--diagnose` do Swift. `cargo run -p nexobar-sensores --example ler -- <pasta>` grava um `atual.json` para o conferidor do contrato.
 
-O `nexobar servico` ainda não usa `SensoresMacos`: a ligação fica para a unidade do serviço no macOS (R5c).
+No macOS, `nexobar servico` sem `--sintetico` usa `SensoresMacos` (R5c): CPU, memória, GPU, SSD, ventoinhas, temperaturas, os três processos mais ocupados, `claude_sessoes` e `uptime_s`. O nome do host é o nome do computador (`scutil --get ComputerName`, o mesmo do app Swift), com o nome de rede local como reserva. Com `--uma-vez`, o serviço lê uma vez, espera 2 s e lê de novo, porque CPU, SSD e a potência da GPU medem por diferença. O serviço consulta os clientes Codex, Kiro, Antigravity e Copilot como no Windows. O `/usage` do Claude responde "Terminal indisponível nesta plataforma" até haver PTY no Unix. Este comando não instala LaunchAgent: o `com.nexobar.servico` do contrato ainda não tem instalador. Para provar no Mac sem tocar na pasta canônica e sem consultar IA, use pastas de teste e desligue os provedores:
+
+```bash
+umask 077
+t=$(mktemp -d) && mkdir -p "$t/tel" "$t/cfg"
+printf '%s\n' '{"v":1,"provedores":{"claude":false,"codex":false,"kiro":false,"antigravity":false,"copilot":false}}' > "$t/cfg/servico.json"
+TELEMETRIA_DIR="$t/tel" NEXOBAR_CONFIG="$t/cfg" cargo run --locked -p nexobar -- servico --uma-vez
+python3 scripts/conferir-telemetria.py --pasta "$t/tel" --config "$t/cfg/servico.json"
+cargo test --locked -p nexobar --test servico -- --ignored
+```
+
+O último comando roda `sem_sintetico_le_o_hardware_real_sem_consultar_ia`, que lê o hardware real e exige `cpu.uso`, `ram`, `ssd.ativo`, `gpu` e `gpus`. `ventoinhas_rpm` deve ser `null` (Mac sem ventoinha) ou uma lista de números. Nenhum provedor de IA abre nesse teste.
 
 Regras do workspace:
 

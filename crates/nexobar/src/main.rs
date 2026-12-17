@@ -12,25 +12,26 @@
 //! - `servico`: o serviço de telemetria. `--uma-vez` roda um passo e sai. `--sintetico` usa
 //!   sensores e provedores fictícios e exige `TELEMETRIA_DIR` e `NEXOBAR_CONFIG`, para que dado
 //!   falso nunca chegue à pasta que os visualizadores leem. Sem `--sintetico` o serviço usa os
-//!   sensores e os clientes de IA reais, só no Windows (R4a, R4b, R2a a R2e); nos outros
-//!   sistemas recusa até as unidades R3a e R5a.
+//!   sensores e os clientes de IA reais, no Windows (R4a, R4b, R2a a R2e) e no macOS (R5a, R5c);
+//!   no Linux recusa até a unidade R3a. No macOS o Claude responde "terminal indisponível" até o
+//!   PTY do Unix; os sensores e os outros clientes são reais.
 //! - `--linha`, `--conky`, `--json`: leitores do `atual.json` (ver `leitor.rs`).
 //! - `estado`, `config`, `pedir`: visualizam e editam o que o contrato deixa para a CLI.
 //! - `diagnosticar-claude`: consulta real do `/usage` por conta, sob a trava `ia.claude.lock`, sem
-//!   gravar na pasta canônica (só Windows até a R3a).
+//!   gravar na pasta canônica (só Windows até a R3a; no macOS recusa).
 //!
 //! Códigos de saída: 0 ok, 1 falha de E/S ou dado inválido, 2 uso, 3 serviço já em execução.
 
 #![forbid(unsafe_code)]
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod claude;
 mod config;
 mod diagnostico;
 mod estado;
 mod leitor;
 mod pedir;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod real;
 
 use nexobar_armazem::pastas::{Pastas, So};
@@ -198,14 +199,14 @@ fn provedor_claude_real() -> Result<Arc<dyn nexobar_motor::Provedor>, &'static s
     Err("ainda não há terminal do Claude para esta plataforma (R3a)")
 }
 
-/// Host e dependências reais do Windows.
-#[cfg(windows)]
+/// Host e dependências reais (Windows e macOS).
+#[cfg(any(windows, target_os = "macos"))]
 fn dependencias_reais(aquecer: bool) -> Result<(String, Dependencias), &'static str> {
     let deps = real::dependencias(aquecer)?;
     Ok((real::nome_do_host(), deps))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn dependencias_reais(_aquecer: bool) -> Result<(String, Dependencias), &'static str> {
     Err("ainda não há sensores reais para esta plataforma; use --sintetico")
 }
