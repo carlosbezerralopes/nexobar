@@ -186,3 +186,51 @@ fn swap_confere_com_page_file_usage_e_top_cpu_tem_ate_tres() {
             .all(|w| w[0].cpu.unwrap().0 >= w[1].cpu.unwrap().0)
     );
 }
+
+fn load1(l: &Leitura) -> Option<f64> {
+    l.cpu.valor()?.load1.valor().map(|m| m.0)
+}
+
+#[test]
+#[ignore = "precisa de CPU livre por ~25 s"]
+fn load1_estimado_sobe_com_threads_ocupadas() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let logicos = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let mut s = SensoresWindows::novo();
+    std::thread::sleep(Duration::from_secs(2));
+    let ocioso = load1(&s.ler()).expect("load1 depois da primeira amostra");
+    eprintln!("ocioso: {ocioso}");
+    assert!((0.0..4.0 * logicos as f64).contains(&ocioso), "ocioso");
+
+    // O dobro de threads ocupadas que de processadores lógicos: executam e ainda sobra fila.
+    let parar = Arc::new(AtomicBool::new(false));
+    let trabalhadores: Vec<_> = (0..2 * logicos)
+        .map(|_| {
+            let parar = Arc::clone(&parar);
+            std::thread::spawn(move || {
+                let mut x = 1u64;
+                while !parar.load(Ordering::Relaxed) {
+                    x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                }
+                x
+            })
+        })
+        .collect();
+    let mut sob_carga = ocioso;
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(2500));
+        let v = load1(&s.ler()).expect("load1");
+        eprintln!("com carga: {v}");
+        sob_carga = v;
+    }
+    parar.store(true, Ordering::Relaxed);
+    for t in trabalhadores {
+        t.join().expect("thread");
+    }
+    assert!(
+        sob_carga >= ocioso + 0.15 * logicos as f64,
+        "load1 {sob_carga} não subiu de {ocioso} com {logicos} processadores"
+    );
+}

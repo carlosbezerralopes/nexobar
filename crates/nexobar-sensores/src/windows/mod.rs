@@ -8,13 +8,16 @@ mod pipe;
 mod processos;
 mod sistema;
 
+use crate::carga::{MediaCarga, carga_instantanea, duas_casas};
 use crate::cpu_ram::{MOTIVO_SEM_TEMPERATURA_CPU, TemposCpu, gb, uma_casa, uso_cpu};
 use crate::disco::{Contadores, DiscoLido, Tipo, atividade};
 use crate::gpu::{DadosGpu, filtrar_e_ordenar, uso_por_luid};
 use nexobar_contrato::atual::{Cpu, Ram};
+use nexobar_contrato::medida::Medida;
 use nexobar_contrato::nulavel::Nulavel;
 use nexobar_motor::{Leitura, Sensores};
 use std::collections::HashMap;
+use std::time::Instant;
 
 /// A NVML que não abriu volta a ser tentada a cada tantos tiques.
 const TIQUES_ENTRE_TENTATIVAS_NVML: u32 = 12;
@@ -28,6 +31,7 @@ type FonteTemperatura = Box<dyn FnMut() -> Option<f64> + Send>;
 pub struct SensoresWindows {
     cpu_anterior: Option<TemposCpu>,
     nome_cpu: Option<String>,
+    carga: CargaCpu,
     temperatura_cpu: Option<FonteTemperatura>,
     pdh: Option<pdh::Pdh>,
     nvml: Option<nvml::Nvml>,
@@ -36,6 +40,43 @@ pub struct SensoresWindows {
     processos: processos::Processos,
     contadores: HashMap<u32, Contadores>,
     tipos: HashMap<u32, Tipo>,
+}
+
+/// Estado do `cpu.load1`: o Windows não tem load average, e a média de 1 minuto é estimada
+/// ([`crate::carga`]) a cada tique com a fila do processador e o uso da CPU.
+#[derive(Debug)]
+struct CargaCpu {
+    /// Fila do processador; `None` se o contador não abriu: `load1` fica `null`, sem trocar de
+    /// medida.
+    fila: Option<pdh::FilaProcessador>,
+    logicos: Option<u32>,
+    media: MediaCarga,
+    inicio: Instant,
+}
+
+impl CargaCpu {
+    fn novo() -> Self {
+        Self {
+            fila: pdh::FilaProcessador::abrir(),
+            logicos: sistema::processadores_logicos(),
+            media: MediaCarga::nova(),
+            inicio: Instant::now(),
+        }
+    }
+
+    /// `load1` do tique. Sem `uso` (primeiro tique ou relógio parado), sem fila ou sem
+    /// processadores, o tique não conta e a média segue como está.
+    fn ler(&mut self, uso: Option<f64>) -> Nulavel<Medida> {
+        let fila = self.fila.as_mut().and_then(pdh::FilaProcessador::ler);
+        let amostra = uso
+            .zip(fila)
+            .zip(self.logicos)
+            .and_then(|((uso, fila), logicos)| carga_instantanea(uso, logicos, fila));
+        let agora = self.inicio.elapsed().as_secs_f64();
+        self.media
+            .atualizar(agora, amostra)
+            .map_or(Nulavel::Nulo, duas_casas)
+    }
 }
 
 impl std::fmt::Debug for SensoresWindows {
@@ -76,6 +117,7 @@ impl SensoresWindows {
         Self {
             cpu_anterior: sistema::tempos_cpu(),
             nome_cpu: sistema::nome_cpu(),
+            carga: CargaCpu::novo(),
             temperatura_cpu: None,
             pdh: pdh::Pdh::abrir(),
             nvml: nvml::abrir(),
@@ -120,7 +162,7 @@ impl SensoresWindows {
         }
         let temp = self.temperatura_cpu.as_mut().and_then(|f| f());
         let mut c = Cpu {
-            load1: Nulavel::Nulo,
+            load1: self.carga.ler(uso),
             ..Cpu::default()
         };
         if let Some(n) = &self.nome_cpu {

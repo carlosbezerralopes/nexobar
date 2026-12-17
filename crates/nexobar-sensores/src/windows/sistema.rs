@@ -10,7 +10,9 @@ use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, Re
 use windows_sys::Win32::System::SystemInformation::{
     GetPhysicallyInstalledSystemMemory, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
-use windows_sys::Win32::System::Threading::GetSystemTimes;
+use windows_sys::Win32::System::Threading::{
+    ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetSystemTimes,
+};
 
 fn u64_de(f: &FILETIME) -> u64 {
     (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)
@@ -30,6 +32,13 @@ pub(crate) fn tempos_cpu() -> Option<TemposCpu> {
         nucleo: u64_de(&nucleo),
         usuario: u64_de(&usuario),
     })
+}
+
+/// Processadores lógicos ativos em todos os grupos (não muda com a afinidade do processo).
+pub(crate) fn processadores_logicos() -> Option<u32> {
+    // SAFETY: sem ponteiros; `ALL_PROCESSOR_GROUPS` soma todos os grupos.
+    let n = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    (n > 0).then_some(n)
 }
 
 /// RAM física: (total, disponível) em bytes.
