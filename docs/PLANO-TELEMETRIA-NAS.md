@@ -58,7 +58,7 @@ Compose (esboço; o UGOS publica pela tela Projeto):
 - uma imagem `nexobar-telemetria-central:<versão>` (binário musl estático + `openssh-client` + `rsync` 3.4.0 ou mais novo), entregue como `.tar` em "Adicionar imagem" ou por um registro. O `rsync` 3.4.0 corrige as falhas de segurança divulgadas em janeiro de 2025. Confira com `rsync --version` no build da imagem;
 - `restart: always`, `init: true`, `mem_limit: 64m`, `read_only: true` com `tmpfs` para `/tmp`, usuário sem root, `cap_drop: [ALL]`;
   - `init: true` põe um `tini` como PID 1. Ele recolhe os filhos que o central deixa para trás (o master do `ssh` com `ControlPersist` e o `rsync` morto por prazo) e repassa o `SIGTERM`. Sem ele, o binário vira PID 1 e acumula zumbis;
-  - o usuário do container precisa ter linha no `/etc/passwd` da imagem (com home gravável ou `HOME=/tmp`): o cliente `ssh` recusa rodar com um uid sem entrada ("No user exists for uid");
+  - o usuário do container precisa ter linha no `/etc/passwd` da imagem (com home gravável ou `HOME=/tmp`): versões antigas do cliente `ssh` recusam rodar com um uid sem entrada ("No user exists for uid"). Medido na N5 (17/12/2026): o OpenSSH 10.6p2 da imagem conecta com um uid sem entrada; a imagem mantém a linha (uid 10001);
   - a chave do perfil `telemetria` precisa de modo `0600` e do mesmo dono (uid) do processo do central. O `ssh` recusa chave com modo aberto e não lê chave de outro dono com `0600`. Ajuste dono e modo no host antes de subir o volume;
 - `network_mode: host` ou porta publicada só na LAN (decidir na N5 pelo que o UGOS aceita);
 - volumes: `work/nexobar-telemetria` (última leitura), `storage/telemetria` (histórico e OTel), a chave SSH só para leitura e o `known_hosts` das máquinas;
@@ -77,7 +77,7 @@ Antes de ligar o central às máquinas reais, rode um teste de ponta a ponta com
 2. Ponha na pasta de estado arquivos `AAAA-MM-DD.jsonl` e `otel-AAAA-MM-DD.jsonl` de dias anteriores, com `mtime` de mais de 10 minutos, um deles maior que `limites.arquivo_mib` e vários que passam de `limites.rodada_mib`.
 3. Rode `nexobar central --uma-vez` na imagem. O `lote` usa o `rsync` do container contra o `rrsync -ro` real da máquina (o mesmo `entregar-telemetria.sh`).
 4. Confira: `exit 0`; só os arquivos do plano chegaram ao `storage`, com `0600` e o SHA-256 igual; o arquivo grande ficou na máquina e `lote.grandes` o lista; os adiados entram na rodada seguinte; `confirmar` marcou só o que foi gravado; uma opção que o `rrsync -ro` proíbe (por exemplo `--copy-devices`) é recusada.
-5. Repita com a chave de outro dono ou com modo `0644` e com um uid sem linha no `/etc/passwd`: o `ssh` deve recusar, e o `lote` deve falhar sem derrubar o `atual` de outra máquina.
+5. Repita com a chave de outro dono ou com modo `0644` e com um uid sem linha no `/etc/passwd`: o `ssh` deve recusar, e o `lote` deve falhar sem derrubar o `atual` de outra máquina. Resultado na N5: a chave `0644` e a de outro dono são recusadas; o uid sem linha conecta com o OpenSSH 10.6p2 (`deploy/nas/testar-container.sh`).
 
 Prova local desta fase (macOS, `rsync` 3.5.2, `rrsync -ro` real): sem `--max-size` o `lote` entrega os 4 arquivos de teste; com `--max-size` e o filtro, só o selecionado chega; o `--max-size` não aparece no argv que o servidor recebe (o lado receptor o aplica), e, injetado à mão no argv do servidor, o `rrsync -ro` o aceita.
 
