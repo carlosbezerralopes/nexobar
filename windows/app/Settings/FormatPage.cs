@@ -31,6 +31,7 @@ internal sealed class FormatPage : ISettingsPage
         page.Children.Add(SettingsControls.Row("Mostrar tempo até a renovação", null, SettingsControls.Switch(p.ShowQuotaReset, v => p.ShowQuotaReset = v, "Mostrar tempo até a renovação")));
         page.Children.Add(SettingsControls.Row("Detalhar tempo restante", "Exemplos: 2h13m, 3d4h.", SettingsControls.Switch(p.DetailedCountdown, v => p.DetailedCountdown = v, "Detalhar tempo restante")));
         page.Children.Add(SettingsControls.Row("Avisar renovação confirmada pela fonte", null, SettingsControls.Switch(p.ResetAlerts, v => p.ResetAlerts = v, "Avisar renovação")));
+        page.Children.Add(SettingsControls.Row("Exportar a leitura atual para o Mac (desligado por padrão)", "Grava a cada 5 s, por substituição, só o estado atual de CPU, memória, discos e GPUs em %USERPROFILE%\\.local\\state\\telemetria\\atual.json. Sem histórico, cotas de IA ou conversas; desligar apaga o arquivo.", SettingsControls.Switch(p.ExportTelemetry, v => p.ExportTelemetry = v, "Exportar a leitura atual")));
 
         page.Children.Add(SettingsControls.Section("Janela de opções"));
         var theme = SettingsControls.Segmented([("Escuro", "dark"), ("Seguir o Windows", "system")], Preferences.NormalizeSettingsTheme(p.SettingsTheme),

@@ -50,9 +50,15 @@ internal sealed class BarWindow : Window, IDisposable
     private AppBarDock? docking;
     private int openMenus;
     private readonly bool isolated;
-    internal BarWindow(string directory, bool isolated = false)
+    private readonly string? exportOverride;
+    private readonly string exportDefault;
+    private readonly DispatcherTimer exportTimer;
+    internal BarWindow(string directory, bool isolated = false, string? exportTelemetryPath = null)
     {
         this.isolated = isolated;
+        exportOverride = exportTelemetryPath;
+        // Isolated runs (--data-directory) never write to the real home folder.
+        exportDefault = isolated ? Path.Combine(directory, "telemetria", "atual.json") : TelemetryExport.DefaultPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         preferencesPath = Path.Combine(directory, "indicators.json");
         preferences = Preferences.Load(preferencesPath);
         // One resolution of the service folders for the strip, the Options, the requests and the query lock: an isolated run (--data-directory) keeps them
@@ -89,6 +95,8 @@ internal sealed class BarWindow : Window, IDisposable
             displayBridges[slotId] = new DisplayBridgeServer(() => Volatile.Read(ref displayFrames).For(slotId), isolation, slotId);
         refresh = new DispatcherTimer(TimeSpan.FromSeconds(3), DispatcherPriority.Background, (_, _) => Tick(), Dispatcher);
         refresh.Start();
+        exportTimer = new DispatcherTimer(TimeSpan.FromSeconds(TelemetryExport.CadenceSeconds), DispatcherPriority.Background, (_, _) => ExportTelemetry(), Dispatcher);
+        exportTimer.Start();
     }
     internal void Start()
     {
@@ -103,6 +111,8 @@ internal sealed class BarWindow : Window, IDisposable
         }
         if (detected) Save();
         if (!isolated) ProtocolRegistration.RepairIfOwned();
+        // A file left by a previous run would look live on the Mac: with the option off, remove the one this exporter wrote.
+        if (exportOverride is null && !preferences.ExportTelemetry) _ = Task.Run(() => StopExport(exportDefault));
         if (preferences.Displays.BarEnabled) Show(); else Tick();
     }
     private void Tick()
@@ -117,6 +127,34 @@ internal sealed class BarWindow : Window, IDisposable
         Render();
         detail?.Refresh();
     }
+    // Opt-in: only the latest physical readings, no history. Writes and deletes share one lock and one flag, so a slow
+    // write never recreates the file after it was removed; a leftover file would look live on the Mac, so Quit and
+    // turning the option off delete it (only if this exporter wrote it).
+    private readonly object exportLock = new();
+    private bool exportActive;
+    private void ExportTelemetry()
+    {
+        if (disposed) return;
+        bool enabled = exportOverride is not null || preferences.ExportTelemetry;
+        string path = exportOverride ?? exportDefault;
+        if (!enabled)
+        {
+            if (exportActive) _ = Task.Run(() => StopExport(path));
+            return;
+        }
+        // With a service producing the files, the app has no readings of its own and the file belongs to the service.
+        if (!ServiceFallback.ShouldCollect(serviceState, serviceExpected)) return;
+        string json;
+        try
+        {
+            var version = typeof(BarWindow).Assembly.GetName().Version;
+            json = TelemetryExport.Build(readings.Values.ToArray(), Environment.MachineName, DateTimeOffset.Now, Environment.TickCount64 / 1000d,
+                "nexobar-windows/" + (version is null ? "0" : $"{version.Major}.{version.Minor}.{version.Build}"));
+        }
+        catch (Exception) { return; }
+        _ = Task.Run(() => { lock (exportLock) { exportActive = true; TelemetryExport.Write(path, json); } });
+    }
+    private void StopExport(string path) { lock (exportLock) { exportActive = false; TelemetryExport.RemoveOwn(path); } }
     // The collectors of the app itself: the behavior before the service, kept only while no service has ever written here (ServiceFallback).
     private void Collect(DateTimeOffset now)
     {
@@ -477,7 +515,7 @@ internal sealed class BarWindow : Window, IDisposable
     public void Dispose()
     {
         if (disposed) return;
-        disposed = true; refresh.Stop(); watcher.Dispose(); lifetime.Cancel(); ai?.Dispose(); docking?.Dispose(); foreach (var bridge in displayBridges.Values) bridge.Dispose(); indicatorTray.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
+        disposed = true; refresh.Stop(); exportTimer.Stop(); StopExport(exportOverride ?? exportDefault); watcher.Dispose(); lifetime.Cancel(); ai?.Dispose(); docking?.Dispose(); foreach (var bridge in displayBridges.Values) bridge.Dispose(); indicatorTray.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
         // Sensor update owns the hardware lock; disposal runs off-dispatcher and cannot freeze shutdown.
         if (hardware is { } reader) _ = Task.Run(reader.Dispose);
         detail?.Close(); settings?.Close();

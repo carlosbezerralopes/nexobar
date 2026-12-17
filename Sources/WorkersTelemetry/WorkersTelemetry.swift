@@ -447,17 +447,20 @@ public struct WidgetLayoutConfig: Codable, Equatable, Sendable {
 /// Monta os cartões na ordem das posições.
 public enum WorkersLayout {
     /// Cada posição mostra o PC escolhido nela ou, no automático, o próximo ainda não mostrado: o Mac primeiro, depois os
-    /// workers em ordem alfabética. Cada cartão leva a posição que o clique edita. PC escolhido que sumiu continua
-    /// visível como sem leitura; os apelidos e as contas ocultas valem para o PC onde ele estiver.
+    /// workers em ordem alfabética. Cada cartão leva a posição que o clique edita. PC escolhido sem leitura nem estado na
+    /// pasta (máquina que saiu, arquivo arquivado) é ignorado só na exibição: a posição volta ao automático e o `posicoes.json`
+    /// não muda, então o PC que voltar reocupa a posição. Os apelidos e as contas ocultas valem para o PC onde ele estiver.
     public static func arrange(_ workers: [WorkerSnapshot], config: WidgetLayoutConfig) -> [WorkerSnapshot] {
         func rank(_ w: WorkerSnapshot) -> (Int, String) { (w.id == WorkersTelemetry.macID ? 0 : 1, w.id) }
         var remaining = workers.sorted { rank($0) < rank($1) }
-        let chosen = Set(config.ordem.compactMap { $0 })
+        let order = presentOrder(config.ordem, present: Set(workers.map(\.id)))
+        let chosen = Set(order.compactMap { $0 })
         var result: [WorkerSnapshot] = []
-        for (position, slot) in config.ordem.enumerated() {
+        for (position, slot) in order.enumerated() {
             var worker: WorkerSnapshot
             if let id = slot, !result.contains(where: { $0.id == id }) {
-                worker = remaining.firstIndex { $0.id == id }.map { remaining.remove(at: $0) } ?? WorkerSnapshot(id: id, reading: nil, connection: nil)
+                guard let index = remaining.firstIndex(where: { $0.id == id }) else { continue }
+                worker = remaining.remove(at: index)
             } else if let index = remaining.firstIndex(where: { !chosen.contains($0.id) }) {
                 worker = remaining.remove(at: index)
             } else { continue }
@@ -465,6 +468,22 @@ public enum WorkersLayout {
             result.append(worker)
         }
         return (result + remaining).map { var w = $0; w.nickname = config.apelidos[w.id]; w.hiddenAccounts = config.hiddenAccounts(of: w.id); return w }
+    }
+
+    /// `ordem` sem os ids que não estão em `present`: a posição desses fica automática (nil).
+    static func presentOrder(_ ordem: [String?], present: Set<String>) -> [String?] {
+        ordem.map { $0.flatMap { present.contains($0) ? $0 : nil } }
+    }
+
+    /// Opções do seletor "Mostrar": só PCs presentes na pasta, em ordem de id.
+    public static func pickerOptions(_ shown: [WorkerSnapshot]) -> [(id: String, name: String)] {
+        shown.sorted { $0.id < $1.id }.map { (id: $0.id, name: WorkerSnapshot.defaultName(id: $0.id, host: $0.reading?.host)) }
+    }
+
+    /// PC escolhido na posição para o seletor; "" (Automático) se a posição está livre ou guarda um PC ausente da pasta.
+    public static func pickerSelection(config: WidgetLayoutConfig, position: Int, present: Set<String>) -> String {
+        guard config.ordem.indices.contains(position), let id = config.ordem[position], present.contains(id) else { return "" }
+        return id
     }
 }
 

@@ -76,7 +76,7 @@ private struct WorkerPositionSection: View {
         self.shown = shown
         self.config = config
         self.onSave = onSave
-        let chosen = config.ordem.indices.contains(position) ? config.ordem[position] ?? Self.automatic : Self.automatic
+        let chosen = WorkersLayout.pickerSelection(config: config, position: position, present: Set(shown.map(\.id)))
         let current = shown.first { $0.position == position }?.id
         // No automático, o apelido e as contas são do PC que está no cartão.
         let owner = chosen.isEmpty ? (current ?? "") : chosen
@@ -93,7 +93,7 @@ private struct WorkerPositionSection: View {
         return (worker.id, worker.displayName)
     }
     private var options: [(id: String, name: String)] {
-        shown.sorted { $0.id < $1.id }.map { (id: $0.id, name: WorkerSnapshot.defaultName(id: $0.id, host: $0.reading?.host)) }
+        WorkersLayout.pickerOptions(shown)
     }
     /// Clientes que aparecem hoje na telemetria de cada PC, só para indicar; todos podem ser marcados.
     private var present: [String: Set<String>] {

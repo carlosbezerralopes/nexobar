@@ -16,7 +16,7 @@ public sealed record AppCommand(string Action, string? Page = null, string? Slot
     public const int MaximumUriLength = 2048;
     public static IReadOnlyList<string> Pages { get; } = ["overview", "widgets", "indicators", "stripTray", "format", "accounts", "service", "about"];
 
-    private static readonly string[] ValuedForeignFlags = ["--data-directory", "--output", "--claude-id"];
+    private static readonly string[] ValuedForeignFlags = ["--data-directory", "--output", "--claude-id", "--export-telemetry"];
 
     public static bool IsUriArgument(string? arg) => arg is not null && arg.StartsWith("nexobar:", StringComparison.OrdinalIgnoreCase);
 
