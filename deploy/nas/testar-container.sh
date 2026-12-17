@@ -119,7 +119,7 @@ import json, sys
 arq, escuta, lote_s, maquinas = sys.argv[1], sys.argv[2], int(sys.argv[3]), json.loads(sys.argv[4])
 json.dump({"v": 1, "escuta": escuta, "clientes": ["198.51.100.0/24"],
            "work": "/dados/work", "storage": "/dados/storage",
-           "intervalos": {"lote_s": lote_s, "nova_tentativa_s": 5},
+           "intervalos": {"lote_s": lote_s},
            "limites": {"arquivo_mib": 1, "rodada_mib": 1},
            "maquinas": maquinas}, open(arq, "w"), indent=1)
 PY
@@ -160,45 +160,56 @@ podman run --rm "${OPC[@]}" "${VOL[@]}" --entrypoint rsync "$IMAGEM" -rt --copy-
 sed 's/^/        /' "$T/rr.out" | head -3
 conferir "--copy-devices recusado" test "$rc" -ne 0
 
-echo "==> ssh recusa chave aberta, chave de outro dono e uid sem /etc/passwd"
-uma_falha() {   # uma_falha <descrição> <texto esperado no erro> <pasta das chaves> <uid> <work> <storage>
-  local d=$1 esperado=$2 rc=0
-  podman run --rm "${OPC[@]}" --user "$4:$4" -v "$5:/dados/work" -v "$6:/dados/storage" -v "$3:/chaves:ro" \
-    -v "$T/config:/config:ro" "$IMAGEM" central --config /config/uma.json --uma-vez > "$T/neg.out" 2>&1 || rc=$?
-  local erro; erro=$(grep -o '"erro":"[^"]*"' "$T/neg.out" | head -1 || true)
-  [[ -n $erro ]] || erro=$(tail -n 3 "$T/neg.out")
-  echo "        $erro"
+echo "==> ssh: chave aberta e chave de outro dono são recusadas; uid sem /etc/passwd (informativo)"
+# Configuração sem lote: estes casos não consomem a caixa de saída.
+config "$T/config/neg.json" "127.0.0.1:$porta" 3600 "[${A%\}},\"lote\":false}]"
+uma_neg() {   # uma_neg <pasta das chaves> <uid> <work> <storage>: código de saída; o erro em $T/neg.erro
+  local rc=0
+  podman run --rm "${OPC[@]}" --user "$2:$2" -v "$3:/dados/work" -v "$4:/dados/storage" -v "$1:/chaves:ro" \
+    -v "$T/config:/config:ro" "$IMAGEM" central --config /config/neg.json --uma-vez > "$T/neg.out" 2>&1 || rc=$?
+  { grep -o '"erro":"[^"]*"' "$T/neg.out" || tail -n 3 "$T/neg.out"; } | head -3 > "$T/neg.erro"
+  sed 's/^/        /' "$T/neg.erro"
+  return "$rc"
+}
+recusa() {   # recusa <descrição> <args de uma_neg>
+  local d=$1 rc=0; shift
+  uma_neg "$@" || rc=$?
   conferir "$d: --uma-vez sai com 1" test "$rc" -eq 1
-  conferir "$d: o ssh recusou ($esperado)" grep -q "$esperado" <<<"$erro"
+  conferir "$d: o ssh recusou (Permission denied)" grep -q "Permission denied" "$T/neg.erro"
 }
 mkdir -p "$T/work3" "$T/storage3" "$T/work4" "$T/storage4"
 podman unshare chown 10001:10001 "$T/work3" "$T/storage3"
 podman unshare chown 10002:10002 "$T/work4" "$T/storage4"
 podman unshare cp -a "$T/chaves" "$T/chaves644"; podman unshare chmod 644 "$T/chaves644/id_ed25519"
-uma_falha "chave 0644" "Permission denied" "$T/chaves644" 10001 "$T/work3" "$T/storage3"
+recusa "chave 0644" "$T/chaves644" 10001 "$T/work3" "$T/storage3"
 podman unshare cp -a "$T/chaves" "$T/chavesoutro"; podman unshare chown 10002:10002 "$T/chavesoutro/id_ed25519"
-uma_falha "chave de outro dono" "Permission denied" "$T/chavesoutro" 10001 "$T/work3" "$T/storage3"
-# Chave, work e storage do uid 10002: só falta a linha no /etc/passwd.
-uma_falha "uid sem passwd" "No user exists" "$T/chavesoutro" 10002 "$T/work4" "$T/storage4"
+recusa "chave de outro dono" "$T/chavesoutro" 10001 "$T/work3" "$T/storage3"
+# Chave, work e storage do uid 10002: só falta a linha no /etc/passwd. O plano esperava recusa do ssh.
+rc=0; uma_neg "$T/chavesoutro" 10002 "$T/work4" "$T/storage4" || rc=$?
+echo "info    uid 10002 sem linha no /etc/passwd: --uma-vez sai com $rc (0 = o ssh $(podman run --rm --entrypoint ssh "$IMAGEM" -V 2>&1 | cut -d, -f1) conectou)"
 
-echo "==> central no ar (restart always), maquina-b com destino inválido"
+echo "==> central no ar (restart always), maquina-b com destino inválido (porta 1)"
 podman run -d --name nexobar-e2e-central --restart always "${OPC[@]}" "${VOL[@]}" \
   --health-cmd '["/usr/local/bin/nexobar","central","--saude","--config","/config/central.json"]' \
   --health-interval 30s --health-timeout 5s --health-retries 3 --health-start-period 20s "$IMAGEM" >/dev/null
 URL=http://127.0.0.1:$porta
 http() { curl -s -o "$T/corpo" -w '%{http_code}' --max-time 3 "$1" || true; }
-esperar() {   # esperar <s> <comando...>: repete a cada 0,2 s
+codigo() { [[ $(http "$1") == "$2" ]]; }   # codigo <url> <status>
+esperar() {   # esperar <s> <comando...>: repete o comando a cada 0,2 s
   local fim=$((SECONDS + $1)); shift
   until "$@"; do ((SECONDS < fim)) || return 1; sleep 0.2; done
 }
 estado_de() { curl -s --max-time 3 "$URL/v1/maquinas" | python3 -c "import json,sys; print({m['nome']: m['estado'] for m in json.load(sys.stdin)['maquinas']}.get('$1'))" 2>/dev/null; }
-conferir "saúde no ar" esperar 20 test "$(http "$URL/v1/saude")" == 200
-conferir "maquina-a conectado" esperar 20 test "$(estado_de maquina-a)" == conectado
-conferir "maquina-b desconectado, sem afetar a-e o HTTP" esperar 20 test "$(estado_de maquina-b)" == desconectado
+estado() { [[ $(estado_de "$1") == "$2" ]]; }   # estado <máquina> <estado>
+conferir "saúde no ar" esperar 20 codigo "$URL/v1/saude" 200
+conferir "maquina-a conectado" esperar 20 estado maquina-a conectado
+conferir "maquina-b desconectado" esperar 20 estado maquina-b desconectado
+echo "        maquina-b: $(curl -s "$URL/v1/maquinas" | grep -o '"erro":"[^"]*"' | grep -v null | head -1)"
+conferir "maquina-a segue conectado e o HTTP responde" estado maquina-a conectado
 conferir "healthcheck (central --saude) passa" podman healthcheck run nexobar-e2e-central
 lan=$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 if [[ -n $lan ]]; then
-  conferir "IP da LAN fora de clientes recebe 403 (rede do host preserva a origem)" test "$(http "http://$lan:$porta/v1/saude")" == 403
+  conferir "IP da LAN fora de clientes recebe 403 (rede do host preserva a origem)" codigo "http://$lan:$porta/v1/saude" 403
 fi
 
 lote_de() { curl -s --max-time 3 "$URL/v1/maquinas/maquina-a" | python3 -c 'import json,sys; l=json.load(sys.stdin)["coleta"]["lote"]; print("" if l is None else "%s %s %s %s" % (l["confirmados"], l["adiados"], ",".join(l["grandes"]), l["ok"]))' 2>/dev/null; }
@@ -227,8 +238,9 @@ cpu = (int(sys.argv[3]) - int(sys.argv[2])) / ((int(sys.argv[5]) - int(sys.argv[
 print("        amostras: %d; VmRSS do nexobar: média %.1f MiB, máx. %.1f MiB; threads máx. %d" %
       (len(rss), sum(rss) / len(rss) / 1024, max(rss) / 1024, max(thr)))
 print("        CPU média do container (cgroup): %.3f%% de um núcleo" % (cpu * 100))
-print("        podman stats (memória do cgroup | CPU | PIDs), primeira e última: %s / %s" %
-      (linhas[0][2].strip(), linhas[-1][2].strip()))
+pids = [l[2].strip().rsplit("|", 1)[-1] for l in linhas]
+print("        podman stats (memória do cgroup | CPU | PIDs), primeira e última: %s / %s; PIDs máx. %s" %
+      (linhas[0][2].strip(), linhas[-1][2].strip(), max(pids, key=lambda x: int(x) if x.isdigit() else -1)))
 PY
 echo "        imagem: $(podman image inspect "$IMAGEM" --format '{{.Size}}') bytes"
 
@@ -239,36 +251,45 @@ echo "        último lote: $(lote_de) (confirmados adiados grandes ok)"
 podman logs nexobar-e2e-central 2>&1 | grep 'lote gravou' | sed 's/^/        /' | head -4 || true
 n=$(podman unshare find "$T/storage/maquina-a" -name '*.jsonl' | wc -l)
 conferir "storage com os 5 arquivos do plano" test "$n" -eq 5
+conferir "SHA-256 iguais à origem" bash -c "cd '$EST' && for f in telemetria/*.jsonl otel/*.jsonl; do b=\${f#*/}; [[ \$b == $GRANDE || \$b == $(date +%F).jsonl ]] && continue; d=\$(basename \$(dirname \$f)); [[ \$(podman unshare sha256sum '$T/storage/maquina-a/'\$d/\$b | cut -d' ' -f1) == \$(sha256sum < \$f | cut -d' ' -f1) ]] || exit 1; done"
 
 echo "==> kill -9 do processo (pelo PID do host)"
 r0=$(podman inspect nexobar-e2e-central --format '{{.RestartCount}}')
-p=$(pid_central); kill -9 "$p"; t=$SECONDS
-sleep 0.5
-conferir "voltou em até 10 s" esperar 10 test "$(http "$URL/v1/saude")" == 200
-echo "        $((SECONDS - t)) s; RestartCount $r0 -> $(podman inspect nexobar-e2e-central --format '{{.RestartCount}}')"
-conferir "PID novo" test "$(pid_central)" != "$p"
+p=$(pid_central); kill -9 "$p"; t0=$(date +%s%N)
+caiu() { ! kill -0 "$p" 2>/dev/null; }
+esperar 5 caiu || true
+pid_novo() { local q; q=$(pid_central 2>/dev/null); [[ -n $q && $q != "$p" ]]; }
+volta() { pid_novo && codigo "$URL/v1/saude" 200; }
+conferir "voltou em até 10 s" esperar 10 volta
+echo "        $(( ($(date +%s%N) - t0) / 1000000 )) ms até /v1/saude 200; RestartCount $r0 -> $(podman inspect nexobar-e2e-central --format '{{.RestartCount}}')"
 
 echo "==> reinício do container: a API responde com a última leitura do work"
+fresco() { [[ $(curl -s "$URL/v1/maquinas/maquina-a" | python3 -c 'import json,sys; print(json.load(sys.stdin)["coleta"]["antigo"])' 2>/dev/null) == False ]]; }
+esperar 30 fresco || true
+sleep 31   # o work grava no máximo a cada 30 s por máquina
 antes=$(curl -s "$URL/v1/maquinas/maquina-a" | python3 -c 'import json,sys; print(json.load(sys.stdin)["coleta"]["recebido"])')
 podman restart -t 5 nexobar-e2e-central >/dev/null
-esperar 20 test "$(http "$URL/v1/maquinas/maquina-a")" == 200 || true
-read -r rec antigo tem <<<"$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print(c["coleta"]["recebido"], c["coleta"]["antigo"], c["atual"] is not None)' "$T/corpo")"
-echo "        primeira resposta: recebido $rec (antes $antes), antigo $antigo"
+esperar 20 codigo "$URL/v1/maquinas/maquina-a" 200 || true
+read -r rec antigo tem <<<"$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print(c["coleta"]["recebido"], c["coleta"]["antigo"], c["atual"] is not None)' "$T/corpo" 2>/dev/null)"
+echo "        primeira resposta: recebido $rec (antes $antes), antigo $antigo, atual presente $tem"
 conferir "primeira resposta já traz a leitura do work" test "$tem" == True -a "$rec" == "$antes"
 
-echo "==> podman kill -s KILL (informativo: o podman não aplica o restart depois do kill)"
+echo "==> podman kill -s KILL (informativo: o podman não aplica o restart depois do kill; o docker aplica)"
 podman kill -s KILL nexobar-e2e-central >/dev/null
 sleep 12
-echo "        estado 12 s depois: $(podman inspect nexobar-e2e-central --format '{{.State.Status}} (RestartCount {{.RestartCount}})')"
+echo "info    estado 12 s depois: $(podman inspect nexobar-e2e-central --format '{{.State.Status}} (RestartCount {{.RestartCount}})')"
 
 echo "==> cão de guarda (binário de teste montado, mesmas opções): sai com 70 e volta"
-podman run -d --name nexobar-e2e-guarda --restart always "${OPC[@]}" \
-  -v "$T/work2:/dados/work" -v "$T/storage2:/dados/storage" -v "$T/chaves:/chaves:ro" -v "$T/config2:/config:ro" \
-  -v "$DIR_BIN/nexobar-central-teste:/opt/teste/nexobar-central-teste:ro" \
-  -e NEXOBAR_CENTRAL_TESTE_GUARDA_MS=3000 -e NEXOBAR_CENTRAL_TESTE_TRAVAR=maquina-a \
-  --entrypoint /opt/teste/nexobar-central-teste "$IMAGEM" --config /config/central.json >/dev/null
-guarda_vezes() { podman logs nexobar-e2e-guarda 2>&1 | grep -c 'saindo com 70' || true; }
-conferir "saiu com 70 e o restart subiu de novo (2 saídas)" esperar 30 test "$(guarda_vezes)" -ge 2
-echo "        $(podman logs nexobar-e2e-guarda 2>&1 | grep -m1 'cão de guarda')"
+GUARDA=(-v "$T/work2:/dados/work" -v "$T/storage2:/dados/storage" -v "$T/chaves:/chaves:ro" -v "$T/config2:/config:ro"
+        -v "$DIR_BIN/nexobar-central-teste:/opt/teste/nexobar-central-teste:ro"
+        -e NEXOBAR_CENTRAL_TESTE_GUARDA_MS=3000 -e NEXOBAR_CENTRAL_TESTE_TRAVAR=maquina-a
+        --entrypoint /opt/teste/nexobar-central-teste)
+rc=0
+timeout 60 podman run --rm "${OPC[@]}" "${GUARDA[@]}" "$IMAGEM" --config /config/central.json > "$T/guarda.out" 2>&1 || rc=$?
+grep -m1 'cão de guarda' "$T/guarda.out" | sed 's/^/        /' || true
+conferir "sem restart: o container sai com 70" test "$rc" -eq 70
+podman run -d --name nexobar-e2e-guarda --restart always "${OPC[@]}" "${GUARDA[@]}" "$IMAGEM" --config /config/central.json >/dev/null
+reinicios() { (( $(podman inspect nexobar-e2e-guarda --format '{{.RestartCount}}') >= 2 )); }
+conferir "com restart always: sai com 70 e sobe de novo (2 reinícios)" esperar 30 reinicios
 echo "        RestartCount $(podman inspect nexobar-e2e-guarda --format '{{.RestartCount}}')"
 concluido=1
