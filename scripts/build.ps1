@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $shortVersion = '0.4.0'
-$bundleVersion = '17'
+$bundleVersion = '18'
 Push-Location $projectRoot
 try {
     # Build outside cloud-backed Documents: File Provider FinderInfo breaks codesign.
@@ -73,6 +73,8 @@ try {
         --metadata-file-list (Join-Path $widgetBuild 'metadata.txt') --static-metadata-file-list (Join-Path $widgetBuild 'metadata.txt') `
         --deployment-aware-processing --no-app-shortcuts-localization --force
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$appex/Contents/Resources/Metadata.appintents/extract.actionsdata")) { throw 'Metadados App Intents do widget não foram gerados.' }
+    # O parâmetro das máquinas é array de String: AppEntity não funciona com assinatura ad-hoc (sem Team ID).
+    & (Join-Path $PSScriptRoot 'macos/check-widget-intent.ps1') -ActionsData "$appex/Contents/Resources/Metadata.appintents/extract.actionsdata"
     @"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

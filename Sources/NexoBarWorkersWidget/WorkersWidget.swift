@@ -25,7 +25,7 @@ struct WorkersProvider: AppIntentTimelineProvider {
     func timeline(for configuration: WorkersWidgetIntent, in context: Context) async -> Timeline<WorkersEntry> {
         let now = Date()
         let workers = Self.read(configuration, family: context.family)
-        log.info("timeline: \(workers.count) workers")
+        log.info("timeline: \(workers.count) workers, escolha \(configuration.chosenIDs.joined(separator: ","), privacy: .public), exibidas \(workers.map(\.id).joined(separator: ","), privacy: .public)")
         let next = WorkersTelemetry.transitionDates(workers, after: now).first ?? now.addingTimeInterval(WorkersTelemetry.staleAfter)
         return Timeline(entries: [WorkersEntry(date: now, workers: workers)], policy: .after(next))
     }

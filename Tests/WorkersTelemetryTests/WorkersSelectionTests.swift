@@ -53,6 +53,23 @@ final class WorkersSelectionTests: XCTestCase {
         XCTAssertEqual(ids(WorkersSelection.resolve(workers, config: WidgetLayoutConfig(), choice: choice, size: .extraLargePortrait)), ["mac", "worker-a", "worker-b", "worker-c"])
     }
 
+    /// Escolha gravada pelo editor do widget em produção (ids em texto, sem `AppEntity`): a extensão a recebe como veio.
+    func testStringIDsFromTheEditorShowExactlyTheChosenMachinesInOrder() {
+        let fleet = ["mac", "vps-ci", "worker-latitude", "worker-promaxt2"].map { worker($0) }
+        for size in [WorkersWidgetSize.large, .extraLarge, .extraLargePortrait] {
+            XCTAssertEqual(ids(WorkersSelection.resolve(fleet, config: WidgetLayoutConfig(), choice: ["mac", "vps-ci"], size: size)), ["mac", "vps-ci"], "\(size)")
+        }
+        XCTAssertEqual(ids(WorkersSelection.resolve(fleet, config: WidgetLayoutConfig(), choice: ["vps-ci", "mac"], size: .large)), ["vps-ci", "mac"], "a ordem é a da escolha, não a da pasta")
+        XCTAssertEqual(ids(WorkersSelection.resolve(fleet, config: WidgetLayoutConfig(), choice: ["mac", "vps-ci"], size: .medium)), ["mac", "vps-ci"], "o médio comporta as duas")
+    }
+
+    func testTheMediumCapacityCutsALongerEditorChoiceToTwo() {
+        let fleet = ["mac", "vps-ci", "worker-latitude", "worker-promaxt2"].map { worker($0) }
+        let choice = ["mac", "vps-ci", "worker-latitude", "worker-promaxt2"]
+        XCTAssertEqual(ids(WorkersSelection.resolve(fleet, config: WidgetLayoutConfig(), choice: choice, size: .medium)), ["mac", "vps-ci"], "o editor não limita; o médio mostra as 2 primeiras")
+        XCTAssertEqual(ids(WorkersSelection.resolve(fleet, config: WidgetLayoutConfig(), choice: choice, size: .large)), choice)
+    }
+
     func testAMachineThatLeftTheFolderIsOmittedAndDoesNotTakeASlot() {
         let result = WorkersSelection.resolve(workers, config: WidgetLayoutConfig(), choice: ["worker-z", "worker-a", "worker-b", "worker-c"], size: .medium)
         XCTAssertEqual(ids(result), ["worker-a", "worker-b"], "worker-z saiu da pasta: a vaga vai para a próxima escolhida")

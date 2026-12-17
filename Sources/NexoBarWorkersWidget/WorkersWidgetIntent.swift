@@ -1,31 +1,17 @@
 import AppIntents
 import WorkersTelemetry
+import os
 
-/// Máquina oferecida no "Editar widget". O `id` é o nome do worker na pasta do coletor (o mesmo de `posicoes.json`).
-struct WorkerEntity: AppEntity {
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Máquina"
-    static let defaultQuery = WorkerQuery()
-    var id: String
-    var name: String
-    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
-}
+private let log = Logger(subsystem: "com.carlosbezerralopes.nexobar.preview.workers", category: "options")
 
-struct WorkerQuery: EntityQuery {
-    /// Devolve uma entidade para cada nome guardado, mesmo se a máquina saiu da pasta: a escolha do widget não se perde, e
-    /// a máquina volta ao cartão quando o PC voltar (regras em `WorkersSelection.resolve`).
-    func entities(for identifiers: [String]) async throws -> [WorkerEntity] {
-        let options = Self.options()
-        return identifiers.map { id in
-            WorkerEntity(id: id, name: options.first { $0.id == id }?.name ?? WorkerSnapshot.defaultName(id: id, host: nil))
-        }
-    }
-
-    func suggestedEntities() async throws -> [WorkerEntity] {
-        Self.options().map { WorkerEntity(id: $0.id, name: $0.name) }
-    }
-
-    private static func options() -> [(id: String, name: String)] {
-        WorkersSelection.options(WorkersTelemetry.loadAll(), config: WidgetLayoutConfig.load())
+/// Máquinas oferecidas no "Editar widget". O valor guardado é o nome do worker na pasta do coletor (o mesmo de
+/// `posicoes.json`). Não é `AppEntity`: o app tem assinatura ad-hoc, sem Team ID, e o `linkd` recusa reidratar a entidade
+/// (`is not a registered AppEntity identifier`), o que esvaziava a escolha na extensão. O nome em texto não depende disso.
+struct MachineOptions: DynamicOptionsProvider {
+    func results() async throws -> ItemCollection<String> {
+        let options = WorkersSelection.options(WorkersTelemetry.loadAll(), config: WidgetLayoutConfig.load())
+        log.info("opções: \(options.map(\.id).joined(separator: ","), privacy: .public)")
+        return ItemCollection(sections: [ItemSection(items: options.map { Item($0.id, title: "\($0.name)") })])
     }
 }
 
@@ -35,13 +21,12 @@ struct WorkersWidgetIntent: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "Workers"
     static let description = IntentDescription("Escolha as máquinas deste widget. Sem escolha, vale a ordem definida no NexoBar.")
 
-    /// De 1 até a capacidade do tamanho (2 no médio, 4 nos outros). O extragrande vertical (macOS 27) não entra no literal, que
-    /// não aceita `#available`; o corte na capacidade é feito também em `WorkersSelection.resolve`.
-    @Parameter(title: "Máquinas", size: [.systemMedium: IntentCollectionSize(min: 1, max: 2),
-                                         .systemLarge: IntentCollectionSize(min: 1, max: 4),
-                                         .systemExtraLarge: IntentCollectionSize(min: 1, max: 4)])
-    var machines: [WorkerEntity]?
+    /// O editor não limita a quantidade (`size:` por família não combina com `optionsProvider:`): o widget mostra só as
+    /// primeiras N máquinas, 2 no médio e 4 nos outros (`WorkersSelection.resolve` corta em `WorkersWidgetSize.capacity`).
+    /// O nome é novo (`machineIDs`): a configuração antiga (`machines`, de entidades) chega nula e vale a ordem do app.
+    @Parameter(title: "Máquinas", optionsProvider: MachineOptions())
+    var machineIDs: [String]?
 
     /// Nomes escolhidos, na ordem; vazio quando o widget não tem escolha própria.
-    var chosenIDs: [String] { (machines ?? []).map(\.id) }
+    var chosenIDs: [String] { machineIDs ?? [] }
 }
