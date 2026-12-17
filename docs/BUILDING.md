@@ -35,17 +35,69 @@ Requisitos de compilação: PowerShell 7, .NET SDK 10 e acesso ao NuGet oficial.
 pwsh -NoProfile -File windows/scripts/build.ps1
 ```
 
-O build executa os testes do núcleo e de pipe, compila WPF e publica `win-x64 --self-contained` em `dist/NexoBar-Windows-x64-preview.zip` por padrão; `-OutputZip` permite um nome versionado, como `NexoBar-Windows-x64-0.6.1-preview.zip`. O harness sintético ConPTY só é executado em Windows. Compilação cruzada não valida interface, sensores, CLIs autenticadas ou ciclo de processos no Windows.
+O build executa os testes do núcleo e de pipe, compila WPF e publica `win-x64 --self-contained` em `dist/NexoBar-Windows-x64-preview.zip` por padrão; `-OutputZip` permite um nome versionado, como `NexoBar-Windows-x64-0.7.3-preview.zip`. O harness sintético ConPTY só é executado em Windows. Compilação cruzada não valida interface, sensores, CLIs autenticadas ou ciclo de processos no Windows.
 
 O ZIP inclui app portátil para faixa/bandeja e kit-fonte WidBar. O construtor do companion restaura e localiza as ferramentas Windows do NuGet para gerar o MSIX; assinatura e implantação são etapas separadas. Visual Studio e Windows SDK completos não foram necessários no build nativo verificado. Veja [compilar WidBar](../windows/widbar/README.md#compilar).
 
-Na validação anterior 0.5, em Windows 11 x64, .NET SDK 10.0.402, passaram 226 checks de núcleo, 60 de ponte/configuração/vetores e 63 de ConPTY com processos sintéticos. O WPF 0.5 foi publicado localmente e empacotado em ZIP; WinUI/XAML e MSIX 0.5 compilaram, a assinatura de teste foi verificada e o companion foi instalado. O preset 2+3 foi aplicado com cinco IDs e largura preservada; o host reabriu em execução e as opções de largura herdada/própria foram exercitadas. Taskbar real, rotação, cliques e auditoria final de distribuição são etapas separadas. O diagnóstico leu CPU/RAM reais; consultas nativas Codex e Kiro retornaram uma janela cada. Claude interrompeu em setup/trust e Copilot estava ausente. Veja a [matriz Windows](../windows/docs/VALIDATION.md).
+Com os slots do WidBar (14/12/2026, Windows 11 x64, .NET SDK 10), passaram 482 checks do núcleo, 168 de ponte, instância e frames, 83 de ConPTY sintético e 108 do instalador. Rode-os por `dotnet run --project windows/tests/NexoBar.Core.Tests.csproj -c Release -- <pasta temporária existente>` e `dotnet run --project windows/widbar/tests/Bridge.Tests.csproj -c Release`. O build do app, do MSIX e do instalador, e a validação visual da janela e do host, são etapas separadas. Na validação anterior 0.5, em Windows 11 x64, .NET SDK 10.0.402, passaram 226 checks de núcleo, 60 de ponte/configuração/vetores e 63 de ConPTY com processos sintéticos. O WPF 0.5 foi publicado localmente e empacotado em ZIP; WinUI/XAML e MSIX 0.5 compilaram, a assinatura de teste foi verificada e o companion foi instalado. O preset 2+3 foi aplicado com cinco IDs e largura preservada; o host reabriu em execução e as opções de largura herdada/própria foram exercitadas. Taskbar real, rotação, cliques e auditoria final de distribuição são etapas separadas. O diagnóstico leu CPU/RAM reais; consultas nativas Codex e Kiro retornaram uma janela cada. Claude interrompeu em setup/trust e Copilot estava ausente. Veja a [matriz Windows](../windows/docs/VALIDATION.md).
 
 O [instalador Windows](../windows/setup/README.md#compilar) tem build separado que incorpora o portátil, o companion assinado e, quando necessário, o certificado público. Produz `publish/NexoBar-Setup-x64.exe`, autocontido e de arquivo único; não exige ferramentas de desenvolvimento no destino. Autostart é opt-in. Na versão 0.5 passaram 81 checks, build e verificação de integridade/confiança do payload; o candidato foi assinado e verificado com SignTool. A UI abriu, preservou as opções existentes e bloqueou a revisão com o NexoBar em execução. A instalação física 0.5 foi confirmada no [registro nativo](../windows/docs/INSTALLATION-VALIDATION.md); a 0.6 tem validação separada. A assinatura local de teste não comprova reputação pública do preview. Esses resultados anteriores não comprovam build, UI ou instalação da 0.6; os recursos e limites atuais estão na [matriz 0.6](../windows/docs/PARITY-0.6.md).
 
+Linha de comando, protocolo `nexobar:` e clique do WidBar estão em [linha de comando e protocolo](../windows/README.md#linha-de-comando-e-protocolo). Para assinar o companion, use a mesma `-ArtifactsDirectory` em `windows/widbar/build.ps1` e em `windows/widbar/sign.ps1`; veja [Assinar](../windows/widbar/README.md#assinar). O build cria a pasta de fixtures do core sozinho.
+
 Após extrair no Windows, `pwsh -NoProfile -File smoke-windows.ps1 -OpenUI` diagnostica sensores e abre a GUI com preferências isoladas. `-TestConPty` executa clientes sintéticos; a consulta real `-QueryClaude` é opt-in e exige `-ClaudeFolder` já confiável. Leia os [parâmetros e verificações completas](../windows/README.md#compilar-e-verificar) antes da execução. O smoke padrão não consulta Claude.
 
+## Núcleo Rust (workspace)
+
+O workspace Cargo fica na raiz. Os crates `nexobar-contrato`, `nexobar-armazem` e `nexobar-motor` formam o serviço de telemetria do [contrato](SERVICO-TELEMETRIA.md); o binário `nexobar` (`crates/nexobar`) o executa. O binário `nexobar` tem estes comandos:
+
+- `servico`: o serviço, com sensores e provedores de IA sintéticos (os reais chegam por unidade).
+- `--linha`, `--conky` e `--json`: leitores que só leem `atual.json`. Sem arquivo válido e fresco, mostram `indisponível`; nunca medem o hardware.
+- `estado`: situação do serviço (pela trava `servico.lock`) e o resumo de `estado.json` (da pasta que o `servico.json` indica).
+- `config get [chave]` e `config set <chave> <valor>`: as chaves do menu (`publicar`, `maquina_s`, `ia_s`, `retencao_dias`, `historico_s` e `provedores.<cliente>`). `remotos` e `acordar` ficam de fora: só o `~/.agents` os grava.
+- `pedir <claude|codex|kiro|antigravity|copilot|todos>`: cria o pedido de consulta em `pedidos/`.
+
+O `--linha` e o `--conky` seguem o `telemetria.sh` para a mesma leitura, com as larguras em bytes do bash. Diferenças: valor ausente vira `—` (o script imprimia vazio ou `null`), e `--json` devolve o `atual.json` como está, sem medir o hardware de novo (o `telemetria.sh --json` mede). Para comparar a sombra com o coletor antigo, `python3 scripts/sombra-telemetria.py --nova <pasta> --antiga <pasta> --saida <pasta>` grava um relatório Markdown (ver o cabeçalho do script). A sombra roda o serviço novo com a IA desligada, então ela não compara o `ia.json`; `--com-ia` o inclui. Em build de release, defina `NEXOBAR_VERSAO` (por exemplo `NEXOBAR_VERSAO=0.8.0 cargo build --release`) para o `produtor` levar a versão do app; sem ela, vale `0.0.0`.
+
+O crate `nexobar-pty` abre o `/usage` do Claude Code num terminal temporário: no Windows, ConPTY com o processo suspenso num Job que mata a árvore ao fechar (porta de `windows/app/ClaudeConPty.cs`); no Unix, ainda indisponível. Ele só envia o pedido fixo `/usage`. O teste `cargo test -p nexobar-pty --test ciclo` porta o `windows/native-tests`: clientes e descendentes sintéticos, descoberta do `claude.exe`, contagem de handles, 50 consultas sem órfão e um provedor de teste do motor. Nenhum cliente de IA real roda nele. Fora do Windows, ele sai com SKIP.
+
+Requisitos: `rustup` e Python 3 (`python3` ou `python`) para o conferidor do contrato. A raiz fixa a toolchain em `rust-toolchain.toml`; o `rustup` a instala sozinho. No Windows, o linker MSVC vem do Visual Studio 2022 Build Tools (carga de trabalho C++ e Windows SDK).
+
+```powershell
+cargo build --locked
+cargo xtask conferir
+```
+
+`cargo xtask conferir` roda, nesta ordem e parando na primeira falha: `cargo fmt --all --check`, `clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check` e `python3 scripts/conferir-telemetria.py --teste`. Ele precisa do `cargo-deny` instalado (`cargo install cargo-deny --locked`) e de rede para atualizar a base de avisos.
+
+`nexobar servico [--uma-vez] [--sintetico]`:
+
+| Opção | Efeito |
+|---|---|
+| `--uma-vez` | Roda um passo (consultas vencidas, tique, histórico, retenção, `estado.json`) e sai. |
+| `--sintetico` | Usa sensores e provedores fictícios. Exige `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` com pastas de teste: sem as duas, o serviço recusa e nada é gravado. Sem `--sintetico`, o serviço recusa até existirem os sensores reais. |
+
+Códigos de saída: `0` ok, `1` falha de gravação ou de pasta, `2` uso, `3` serviço já em execução (`serviço já em execução (pid N)`). Para conferir o que o serviço grava, use pastas novas e rode o conferidor do contrato:
+
+```powershell
+$env:TELEMETRIA_DIR = "<pasta de teste>/tel"
+$env:NEXOBAR_CONFIG = "<pasta de teste>/cfg"
+cargo run --locked -p nexobar -- servico --uma-vez --sintetico
+python3 scripts/conferir-telemetria.py --pasta $env:TELEMETRIA_DIR --config "$env:NEXOBAR_CONFIG/servico.json"
+```
+
+Deixe o serviço criar `tel` e `cfg`: ele grava `0700` nas pastas e `0600` nos arquivos, e o conferidor exige isso no POSIX. Rode o serviço duas vezes seguidas para ver que a segunda execução, dentro de `proximo`, não consulta de novo.
+
+Regras do workspace:
+
+- `Cargo.lock` é versionado. Use `--locked` em toda compilação e teste.
+- Código novo fica sem `unsafe`. O lint `unsafe_code` é `deny`. Um módulo `sys` que precise de FFI declara o próprio `allow` e documenta a razão.
+- Crates puros declaram `#![forbid(unsafe_code)]` na raiz.
+- `deny.toml` aceita só as licenças listadas. Licença GPL fica fora da política.
+
 ## Preferências e interação
+
+No Mac, a barra do Antigravity mostra o percentual usado das janelas retornadas por `agy --print /usage`. O layout de duas linhas se aplica quando há exatamente duas janelas. Ative **Mostrar tempo até renovar** para ver a contagem regressiva nas janelas que trazem uma data de renovação. O detalhe mostra a data fornecida pela CLI.
 
 | Plataforma | Preferências |
 |---|---|
@@ -54,7 +106,7 @@ Após extrair no Windows, `pwsh -NoProfile -File smoke-windows.ps1 -OpenUI` diag
 
 As gravações são atômicas. `--data-directory` permite separar testes do uso normal, incluindo pastas das CLIs. Fechar a janela de configuração mantém a coleta; **Sair** encerra o aplicativo.
 
-No Mac, o clique esquerdo abre o detalhe do indicador e o direito abre as opções. As setas alteram a ordem dentro do grupo NexoBar. Os estilos Sistema, Instrumentos, Contorno, Preenchido e Siglas são selecionáveis; a atualização preserva preferências. Temperaturas são opções filhas de CPU/GPU, sem ícone extra. Todos os indicadores ocultos mantêm acesso às opções; excedentes ficam em **+N**.
+No Mac, o clique esquerdo abre o detalhe do indicador e o direito abre as opções. As setas alteram a ordem dentro do grupo NexoBar. Os estilos Sistema, Instrumentos, Contorno, Preenchido e Siglas são selecionáveis; a atualização preserva preferências. Nomes e ordem padrão seguem o Windows: CPU · GPU · SSD · RAM, depois Claude · Codex · Kiro; o botão ↺ ao lado do nome alterna entre o nome curto e o do hardware (modelo da CPU/GPU/SSD) ou restaura o nome oficial. Temperaturas são opções filhas de CPU/GPU/SSD, sem ícone extra; o SSD tem ainda leitura/escrita e espaço livre, que começam desligados para a barra caber ao lado do notch (orçamento de 480 pt). Mostrar o tempo até renovar é opcional e independe dos nomes. O plano do Claude, lido do cabeçalho da mesma sessão `/usage` ("Opus 5.5 · Claude Max"), aparece ao lado do ícone (opção "Mostrar plano"); sem cabeçalho, nada é mostrado. Na barra a temperatura aparece como "67°"; o detalhe mantém °C. Preferências salvas antes do indicador de SSD migram uma vez: "Memória" vira "RAM" e a ordem padrão antiga passa à nova; nomes e ordens personalizados ficam como estavam, e os indicadores novos (SSD e temperatura do SSD) entram desligados. Numa instalação nova valem os padrões. Todos os indicadores ocultos mantêm acesso às opções; excedentes ficam em **+N**.
 
 **Interação nos monitores**, no macOS, permite cliques no principal ou em todos; a duplicação da barra é controlada pelo sistema. Métricas não ativam o aplicativo; detalhes fecham ao trocar de Space. Essas escolhas não alteram a configuração de ocultação da barra do macOS.
 
@@ -65,10 +117,11 @@ No Mac, o clique esquerdo abre o detalhe do indicador e o direito abre as opçõ
 | CPU | Delta de ticks user + system + nice sobre total. | Delta de `GetSystemTimes`. |
 | Memória | Páginas ativas + wired + compressor, sobre RAM física; exclui cache inativo e pode diferir do Monitor de Atividade. | Total físico menos disponível de `GlobalMemoryStatusEx`. |
 | GPU | Maior percentual publicado pelo driver entre aceleradores; não soma GPUs. | Cada GPU do LibreHardwareMonitor tem leitura e identidade próprias. |
-| Temperatura | Máximo entre sensores válidos CPU/GPU; média e quantidade no detalhe. | Somente leituras fornecidas pelo backend e permitidas pelo driver. |
+| SSD | Tempo ativo e leitura/escrita pelo delta das estatísticas `IOBlockStorageDriver` do disco interno de estado sólido (o leitor SD interno é ignorado); espaço livre do volume de inicialização em unidades decimais, como o Finder. A atividade aparece a partir da segunda amostra. | Contadores `IOCTL_DISK_PERFORMANCE` por disco físico. |
+| Temperatura | Máximo entre sensores válidos CPU/GPU/SSD (NAND); média e quantidade no detalhe. | Somente leituras fornecidas pelo backend e permitidas pelo driver. |
 
 A primeira amostra de CPU é desconhecida. Memória é exibida em GB (base 1.073.741.824 bytes), em uso/total por padrão; percentual é uma opção. Sensores atualizam a cada três segundos. Gráficos mantêm até cinco minutos em RAM e expiram mesmo se o sensor parar de responder. Não há controle de ventoinha, tensão, frequência ou potência.
 
 Os mapas AppleSMC contemplam gerações documentadas, mas somente Apple M5 Pro teve teste físico nesta entrega. Outros chips e Intel exigem validação. Leia [fontes e restrições dos sensores](HARDWARE-NOTICES.md).
 
-Cotas mostram somente janelas informadas pela fonte. Layout horizontal é padrão; duas linhas e tempo restante detalhado são opções. No Windows 0.6, mostrar tempo até a renovação é uma opção independente dos nomes; duas linhas exigem duas janelas reais e uma semanal Codex aparece sozinha. O WidBar permite 1–8 indicadores no total por página, distribuições como 2+3 ou 1+4 e espaço de 0–12 px entre linhas (padrão 4). Altura/largura dependem da taskbar e do host. Um reset vencido não confirma renovação. O aviso opcional exige uma nova leitura que confirme mudança, conforme a política do provedor. Não há associação entre consumo físico da máquina e consumo de uma tarefa de IA.
+Cotas mostram somente janelas informadas pela fonte. Layout horizontal é padrão; duas linhas e tempo restante detalhado são opções. No Windows 0.6, mostrar tempo até a renovação é uma opção independente dos nomes; duas linhas exigem duas janelas reais e uma semanal Codex aparece sozinha. O WidBar tem três slots de até 12 indicadores, em 1 ou 2 linhas, sem páginas nem rotação, e espaço de 0–12 px entre linhas (padrão 4). Altura/largura dependem da taskbar e do host. Um reset vencido não confirma renovação. O aviso opcional exige uma nova leitura que confirme mudança, conforme a política do provedor. Não há associação entre consumo físico da máquina e consumo de uma tarefa de IA.

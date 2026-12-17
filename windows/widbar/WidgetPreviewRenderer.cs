@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using NexoBar.Core;
 using Windows.Foundation;
@@ -10,7 +11,14 @@ namespace NexoBar.Widget;
 internal sealed class WidgetPreviewRenderer
 {
     internal const double IconHeight = 16, LineHeight = 12, FontSize = 11;
-    private sealed record Block(DisplayIndicator Item, Grid Cell, StackPanel Values, TextBlock[] Texts, TextBlock? Name);
+    // Target carries the tooltip and automation data: the click button when the cell is interactive, else the cell itself.
+    private sealed record Block(DisplayIndicator Item, Grid Cell, FrameworkElement Target, StackPanel Values, TextBlock[] Texts, TextBlock? Name);
+    // Bare template: the button keeps the cell's look in every visual state (no pointer-over or pressed colors).
+    private static readonly Lazy<ControlTemplate> BareTemplate = new(() => (ControlTemplate)XamlReader.Load(
+        "<ControlTemplate xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" TargetType=\"Button\">" +
+        "<ContentPresenter Background=\"{TemplateBinding Background}\" Padding=\"{TemplateBinding Padding}\" " +
+        "HorizontalContentAlignment=\"{TemplateBinding HorizontalContentAlignment}\" VerticalContentAlignment=\"{TemplateBinding VerticalContentAlignment}\"/></ControlTemplate>"));
+    private string slotId = "1";
     private readonly List<Block> blocks = [];
     private readonly List<Grid> rows = [];
     internal IReadOnlyList<IReadOnlyList<int>> LineCounts { get; private set; } = [];
@@ -21,9 +29,11 @@ internal sealed class WidgetPreviewRenderer
         blocks.Clear(); rows.Clear(); LineCounts = [];
     }
     internal void Build(Grid root, IReadOnlyList<WidgetCell<DisplayIndicator>> cells, WidgetInstanceSettings instance,
-        DisplaySnapshot options, DateTimeOffset now, Action<string>? tapped = null, bool demonstration = false)
+        DisplaySnapshot options, DateTimeOffset now, Action<AppCommand>? activate = null, string slot = "1", bool demonstration = false, string? highlight = null)
     {
         Clear();
+        slotId = slot;
+        bool showNames = instance.ShowNamesFor(options.WidgetOptions.ShowNames);
         root.Children.Clear(); root.RowDefinitions.Clear(); root.ColumnDefinitions.Clear();
         RowGap = Math.Clamp(options.WidgetOptions.RowGap, 0, 12);
         List<IReadOnlyList<int>> counts = [];
@@ -44,8 +54,8 @@ internal sealed class WidgetPreviewRenderer
                 var values = new StackPanel { Orientation = Orientation.Vertical, Spacing = 0,
                     Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
                 // Stacked quotas: the name gets its own column, centered beside the session (top) and weekly (bottom) lines.
-                bool stacked = lines.Count > 1 && instance.ShowNames;
-                var texts = lines.Select((line, i) => new TextBlock { Text = Prefix(line, i, item, instance, stacked), FontSize = FontSize,
+                bool stacked = lines.Count > 1 && showNames;
+                var texts = lines.Select((line, i) => new TextBlock { Text = Prefix(line, i, item, showNames, stacked), FontSize = FontSize,
                     LineHeight = LineHeight, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
                     TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center }).ToArray();
                 foreach (var text in texts) values.Children.Add(text);
@@ -58,29 +68,87 @@ internal sealed class WidgetPreviewRenderer
                     VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis } : null;
                 cell.Children.Add(icon); if (name is not null) { Grid.SetColumn(name, 1); cell.Children.Add(name); }
                 Grid.SetColumn(values, 2); cell.Children.Add(values);
-                if (tapped is not null) cell.Tapped += (_, _) => tapped(item.Id);
-                SetDescription(cell, item, options, now, demonstration);
-                Grid.SetColumn(cell, entry.Column); row.Children.Add(cell);
-                blocks.Add(new(item, cell, values, texts, name)); rowCounts.Add(texts.Length);
+                FrameworkElement target = cell, placed = cell;
+                if (activate is not null)
+                {
+                    // The cell margin moves to the button, so the 1:1 layout and the measured height do not change.
+                    var margin = cell.Margin; cell.Margin = new Thickness(0);
+                    var button = CreateButton(cell, margin, item, slot, activate);
+                    target = button; placed = button;
+                }
+                SetDescription(target, item, options, now, demonstration);
+                Grid.SetColumn(placed, entry.Column); row.Children.Add(placed);
+                blocks.Add(new(item, cell, target, values, texts, name)); rowCounts.Add(texts.Length);
             }
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             Grid.SetRow(row, root.RowDefinitions.Count - 1); root.Children.Add(row); rows.Add(row); counts.Add(rowCounts);
         }
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         LineCounts = counts;
+        if (highlight is not null) AddHighlight(root, highlight);
+    }
+    private static Button CreateButton(Grid cell, Thickness margin, DisplayIndicator item, string slot, Action<AppCommand> activate)
+    {
+        var button = new Button { Content = cell, Template = BareTemplate.Value, Padding = new Thickness(0), BorderThickness = new Thickness(0),
+            Margin = margin, MinWidth = 0, MinHeight = 0, UseSystemFocusVisuals = true, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center };
+        button.Click += (_, _) => activate(new AppCommand(AppCommand.Settings, "widgets", slot, item.Id));
+        var menu = new MenuFlyout();
+        void Add(string text, AppCommand command)
+        {
+            var entry = new MenuFlyoutItem { Text = text };
+            entry.Click += (_, _) => activate(command);
+            menu.Items.Add(entry);
+        }
+        Add("Detalhe de " + item.Label, new AppCommand(AppCommand.Detail, null, null, item.Id));
+        Add("Personalizar este slot…", new AppCommand(AppCommand.Settings, "widgets", slot));
+        Add("Abrir o NexoBar", new AppCommand(AppCommand.Settings));
+        button.ContextFlyout = menu;
+        // The host reacts to PointerPressed and PointerReleased, so the right button is consumed there and the menu opens from the press.
+        button.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
+        {
+            if (!e.GetCurrentPoint(button).Properties.IsRightButtonPressed) return;
+            e.Handled = true;
+            menu.ShowAt(button, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetCurrentPoint(button).Position });
+        }), true);
+        button.AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
+        {
+            if (e.GetCurrentPoint(button).Properties.PointerUpdateKind == Microsoft.UI.Input.PointerUpdateKind.RightButtonReleased) e.Handled = true;
+        }), true);
+        button.RightTapped += (_, e) => e.Handled = true;
+        return button;
+    }
+    // Overlay only: it adds no row or border to the preview, so the measured height is unchanged.
+    private static void AddHighlight(Grid root, string label)
+    {
+        Windows.UI.Color color;
+        try { color = new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Accent); }
+        catch (Exception) { color = Microsoft.UI.Colors.DodgerBlue; }
+        var brush = new SolidColorBrush(color);
+        int span = Math.Max(root.RowDefinitions.Count, 1);
+        var frame = new Border { BorderBrush = brush, BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(4), IsHitTestVisible = false };
+        var tag = new Border { Background = brush, Padding = new Thickness(4, 0, 4, 0), HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false,
+            Child = new TextBlock { Text = label, FontSize = 9, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), TextTrimming = TextTrimming.CharacterEllipsis } };
+        foreach (var element in new FrameworkElement[] { frame, tag })
+        {
+            Grid.SetRow(element, 0); Grid.SetRowSpan(element, span); Canvas.SetZIndex(element, 10); root.Children.Add(element);
+        }
     }
     internal void UpdateText(WidgetInstanceSettings instance, DisplaySnapshot options, DateTimeOffset now)
     {
+        bool showNames = instance.ShowNamesFor(options.WidgetOptions.ShowNames);
         foreach (var block in blocks)
         {
             var lines = Lines(block.Item, instance, options, now);
             for (int i = 0; i < block.Texts.Length && i < lines.Count; i++)
             {
-                string value = Prefix(lines[i], i, block.Item, instance, block.Name is not null);
+                string value = Prefix(lines[i], i, block.Item, showNames, block.Name is not null);
                 if (block.Texts[i].Text != value) block.Texts[i].Text = value;
             }
             if (block.Name is not null && block.Name.Text != block.Item.Label) block.Name.Text = block.Item.Label;
-            SetDescription(block.Cell, block.Item, options, now, false);
+            SetDescription(block.Target, block.Item, options, now, false);
         }
     }
     internal (double Top, double Bottom, bool Compressed) Bounds(Grid root)
@@ -109,26 +177,33 @@ internal sealed class WidgetPreviewRenderer
         }
         return (rows.Count == 0 ? 0 : top, rows.Count == 0 ? 0 : bottom, compressed);
     }
-    private static string Prefix(string line, int index, DisplayIndicator item, WidgetInstanceSettings instance, bool separateName) =>
-        (index == 0 && instance.ShowNames && !separateName ? item.Label + Presentation.Separator : "") + line;
+    private static string Prefix(string line, int index, DisplayIndicator item, bool showNames, bool separateName) =>
+        (index == 0 && showNames && !separateName ? item.Label + Presentation.Separator : "") + line;
     private static IReadOnlyList<string> Lines(DisplayIndicator item, WidgetInstanceSettings instance, DisplaySnapshot options, DateTimeOffset now)
     {
-        if (item.Reading.Unavailable is not null) return ["indisponível"];
+        if (item.Reading.Unavailable is not null) return [ProviderSetup.UnavailableText(item.Id)];
         return item.Reading.Windows is not null ? instance.PreviewQuotaLines(item.Reading, now,
             options.DetailedCountdown, options.StackedQuotas, options.ShowQuotaReset) :
             Presentation.MetricLines(item.Reading, new(item.Id, item.Label, true, item.ShowTemperature, item.ShowFreeSpace, item.ShowRates),
-                new() { MemoryNominal = options.MemoryNominal });
+                new() { MemoryNominal = options.MemoryNominal, GpuMemory = options.GpuMemory });
     }
-    private static void SetDescription(Grid cell, DisplayIndicator item, DisplaySnapshot options, DateTimeOffset now, bool demo)
+    private void SetDescription(FrameworkElement cell, DisplayIndicator item, DisplaySnapshot options, DateTimeOffset now, bool demo)
     {
         var lines = item.Reading.Windows is not null ? Presentation.QuotaDisplayLines(item.Reading, now, true,
             true, options.ShowQuotaReset, options.DetailedCountdown) :
-            Presentation.MetricLines(item.Reading, new(item.Id, item.Label, true, item.ShowTemperature, item.ShowFreeSpace, item.ShowRates), new() { MemoryNominal = options.MemoryNominal });
+            Presentation.MetricLines(item.Reading, new(item.Id, item.Label, true, item.ShowTemperature, item.ShowFreeSpace, item.ShowRates), new() { MemoryNominal = options.MemoryNominal, GpuMemory = options.GpuMemory });
         string label = item.Label;
         if (item.Id.StartsWith("gpu:", StringComparison.Ordinal) && GpuBrand.Wordmark(item.Reading.Vendor) is { } brand) label += " · " + brand;
         string description = label + " · " + string.Join(" | ", lines) + (demo ? " · demonstrativo" : "");
         if (ToolTipService.GetToolTip(cell) as string != description) ToolTipService.SetToolTip(cell, description);
-        if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(cell) != description)
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cell, description);
+        var automation = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(cell);
+        if (cell is Button)
+        {
+            string name = AppActivation.CellName(slotId, item.Label);
+            if (automation != name) Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cell, name);
+            if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(cell) != description)
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(cell, description);
+        }
+        else if (automation != description) Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cell, description);
     }
 }

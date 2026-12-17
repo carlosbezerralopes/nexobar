@@ -8,8 +8,10 @@ O projeto prioriza **não acessar credenciais, não iniciar login e não procura
 | Codex | CLI `account/rateLimits/read` | Sem leitura direta de auth.json ou fallback de snapshot em falhas. |
 | Kiro | Mac e Windows: ACP v3 `_kiro/account/getUsage`, fallback para `/usage` v2 não interativo. No Windows, o ACP ainda não teve validação nativa | Sem token SQLite, chamada própria a GetUsageLimits ou recuperação por outra credencial. O ACP nunca abre sessão nem envia prompt. Autenticação, limite de consultas e timeout não acionam o fallback. |
 | Copilot | `gh api` pela sessão da CLI | Sem exportar token nem ler hosts.yml. |
-| Antigravity | CLI `/usage` não interativa | Sem bridge do IDE/captura de CSRF ou outra identidade. |
-| Cursor, Grok, OpenCode Go, GLM | Indisponíveis neste modo | Leitores de tokens/configurações removidos. Não se presume que estejam deslogados. |
+| Antigravity | CLI `agy --print /usage` não interativa (Mac e Windows, 0.7.2) | Sem bridge do IDE/captura de CSRF ou outra identidade. |
+| Cursor, Grok, OpenCode Go, GLM | Indisponíveis neste modo | Leitores e parsers removidos do código. Os indicadores ficam na lista, desligados, sem fonte. Não se presume que estejam deslogados. |
+
+Contas extras do Claude (Rust): o C# só aceita a pasta candidata com `.credentials.json`; o Rust aceita qualquer pasta cujo `.claude.json` traga a identidade, porque a política acima proíbe tocar em credenciais. Uma pasta deslogada entra na lista e a consulta dela falha como indisponível. Registradas e descobertas somam no máximo 8, como no C#.
 
 Os parsers puros preservam percentuais utilizados, janelas, renovação e quantidades explicitamente informadas. Não se transforma percentual arredondado em créditos/tokens. Falha não restaura a cota anterior; o arquivo de estado guarda apenas contagem de falhas e pausa de consultas.
 

@@ -1,6 +1,6 @@
 # Ícones nativos da barra
 
-As duas novas famílias usam SF Symbols do macOS, com peso regular e desenho compacto. A preferência salva é mantida, inclusive **Siglas**; a mudança só ocorre ao escolher uma opção em **Personalizar barra → Ícones da barra**.
+As duas novas famílias usam SF Symbols do macOS, com peso regular e desenho compacto. A preferência salva é mantida, inclusive **Siglas**; a mudança só ocorre ao escolher uma opção em **Personalizar… → Ícones da barra**.
 
 | Família | CPU | Memória | GPU | Leitura visual |
 |---|---|---|---|---|

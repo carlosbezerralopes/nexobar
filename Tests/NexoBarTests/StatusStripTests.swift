@@ -119,13 +119,13 @@ final class StatusStripTests: XCTestCase {
                 XCTAssertFalse(value.contains("Sessão"))
                 XCTAssertTrue(value.contains("96%"))
                 XCTAssertTrue(value.contains("leitura antiga"))
-                if layout != .primary { XCTAssertTrue(value.contains("Semanal: 96%")) }
+                XCTAssertTrue(value.contains("Semanal: 96%"))
             }
             XCTAssertEqual(widths[.inline]!, widths[.stacked]!)
             let memory = IndicatorConfiguration(id: .memory, enabled: true, label: "Memória", memoryDisplay: .usedTotal)
             let bytes = IndicatorReading(id: .memory, value: "50%", detail: "", sampledAt: Date(), usedBytes: 8 * 1_073_741_824, totalBytes: 16 * 1_073_741_824)
             strip.update(items: [memory], readings: [.memory: bytes], appearance: BarAppearance())
-            XCTAssertEqual(strip.subviews[0].accessibilityValue() as? String, "8/16 GiB")
+            XCTAssertEqual(strip.subviews[0].accessibilityValue() as? String, "8/16 GB")
         }
     }
 
@@ -170,15 +170,49 @@ final class StatusStripTests: XCTestCase {
         }
     }
 
+    func testAntigravityBarUsesReportedWindowsAndResetPreference() async throws {
+        try await MainActor.run {
+            _ = NSApplication.shared
+            let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-15T14:00:00Z"))
+            let panel = """
+            Quota:
+            Gemini Models Five Hour Limit Remaining 80% 2026-12-15T16:13:10Z
+            Gemini Models Weekly Limit Remaining 60% 2026-12-18T18:00:00Z
+            """
+            let reading = try AIProviderIntegrations.antigravityCLI(panel, now: now)
+            let strip = StatusStrip(frame: NSRect(x: 0, y: 0, width: 0, height: 24))
+            let item = IndicatorConfiguration(id: .antigravity, enabled: true, label: "Antigravity", showLabel: false)
+            var appearance = BarAppearance()
+            let compact = strip.update(items: [item], readings: [.antigravity: reading], appearance: appearance, now: now)
+            let detailed = strip.update(items: [item], readings: [.antigravity: reading], appearance: appearance, now: now, detailedTime: true)
+            let accessible = strip.subviews.first?.accessibilityValue() as? String ?? ""
+            XCTAssertTrue(accessible.contains("20% · renova em 2h13m"))
+            XCTAssertTrue(accessible.contains("40% · renova em 3d4h"))
+            let stacked = strip.update(items: [item], readings: [.antigravity: reading], appearance: appearance, layout: .stacked, now: now)
+            XCTAssertGreaterThan(compact, stacked)
+
+            var threeWindows = reading
+            threeWindows.windows.append(.init(name: "Claude and GPT models Weekly Limit", usedPercent: 10, resetsAt: nil))
+            let threeInline = strip.update(items: [item], readings: [.antigravity: threeWindows], appearance: appearance, now: now)
+            let threeStacked = strip.update(items: [item], readings: [.antigravity: threeWindows], appearance: appearance, layout: .stacked, now: now)
+            XCTAssertEqual(threeInline, threeStacked)
+
+            appearance.showQuotaReset = false
+            let hidden = strip.update(items: [item], readings: [.antigravity: reading], appearance: appearance, now: now)
+            XCTAssertGreaterThan(compact, hidden)
+            XCTAssertGreaterThan(detailed, compact)
+        }
+    }
+
     func testWidthBudgetKeepsAnOrderedPrefixAndStableOverflowAnchor() async {
         await MainActor.run {
             _ = NSApplication.shared
             let strip = StatusStrip(frame: NSRect(x: 0, y: 0, width: 0, height: 24))
             let items = IndicatorID.allCases.filter { !$0.isNested }.prefix(5).map { IndicatorConfiguration(id: $0, enabled: true, label: $0.name) }
-            strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .primary)
+            strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .inline)
             let initial = strip.subviews.sorted { $0.frame.minX < $1.frame.minX }
             let budget = initial.prefix(2).reduce(CGFloat.zero) { $0 + $1.frame.width } + 45
-            let width = strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .primary, maxWidth: budget)
+            let width = strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .inline, maxWidth: budget)
             XCTAssertLessThanOrEqual(width, budget)
             XCTAssertEqual(strip.hiddenIDs, Array(items.dropFirst(2).map(\.id)))
             let visible = strip.subviews.sorted { $0.frame.minX < $1.frame.minX }
@@ -188,11 +222,11 @@ final class StatusStripTests: XCTestCase {
             strip.onOverflow = { clicked = $0 }
             overflow.performClick(nil)
             XCTAssertTrue(clicked === overflow)
-            strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .primary)
+            strip.update(items: items, readings: [:], appearance: BarAppearance(), layout: .inline)
             XCTAssertTrue(strip.hiddenIDs.isEmpty)
             XCTAssertNil(overflow.superview)
             let reordered = Array(items.reversed())
-            strip.update(items: reordered, readings: [:], appearance: BarAppearance(), layout: .primary, maxWidth: budget)
+            strip.update(items: reordered, readings: [:], appearance: BarAppearance(), layout: .inline, maxWidth: budget)
             XCTAssertEqual(strip.hiddenIDs, Array(reordered.dropFirst(2).map(\.id)))
             XCTAssertTrue(overflow.superview === strip)
             XCTAssertTrue(initial[0] === strip.subviews.first { $0.identifier?.rawValue == items[0].id.rawValue } || initial[0].superview == nil)
@@ -293,8 +327,8 @@ final class StatusStripTests: XCTestCase {
             strip.update(items: items, readings: readings, appearance: BarAppearance())
             let buttons = strip.subviews.sorted { $0.frame.minX < $1.frame.minX }
             XCTAssertEqual(buttons.map { $0.identifier?.rawValue }, ["cpu", "memory", "gpu"])
-            XCTAssertEqual(buttons[0].accessibilityValue() as? String, "42% · 65°C")
-            XCTAssertEqual(buttons[2].accessibilityValue() as? String, "18% · —")
+            XCTAssertEqual(buttons[0].accessibilityValue() as? String, "42%\u{2009}·\u{2009}65°")
+            XCTAssertEqual(buttons[2].accessibilityValue() as? String, "18%\u{2009}·\u{2009}—")
             XCTAssertTrue(buttons[2].toolTip?.contains("Sensor GPU indisponível") == true)
             var clicked: IndicatorID?
             strip.onSelect = { id, _ in clicked = id }

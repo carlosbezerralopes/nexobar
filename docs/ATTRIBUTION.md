@@ -21,8 +21,6 @@ A [licença da revisão usada](https://github.com/carlosbezerralopes/codenotch/b
 
 O escopo MPL é o código coberto por essa licença e suas modificações. A combinação com arquivos novos sob MIT não os relicencia automaticamente. Quem redistribui bibliotecas MPL precisa manter os avisos e informar como obter o código-fonte correspondente; os links por revisão estão no inventário Windows. Se houver modificações nesses arquivos, o código coberto modificado também deve ser disponibilizado nos termos da MPL. Referências: [MPL 2.0](https://www.mozilla.org/en-US/MPL/2.0/) e [FAQ da Mozilla, questões 8–11](https://www.mozilla.org/en-US/MPL/2.0/FAQ/).
 
-O leitor zstd opcional do código macOS procura uma biblioteca Homebrew existente. Este preview não distribui fonte nem binário zstd.
-
 ## Licença do NexoBar
 
 As contribuições próprias são publicadas sob [MIT](../LICENSE), com `Copyright (c) 2026 Carlos Bezerra Lopes`. Essa licença permite usar, copiar, modificar, publicar, distribuir, sublicenciar e comercializar o código, desde que os avisos exigidos sejam preservados. O texto completo prevalece sobre este resumo. Referência: [MIT na Open Source Initiative](https://opensource.org/license/mit).

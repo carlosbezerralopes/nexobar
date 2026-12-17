@@ -2,10 +2,9 @@ import Foundation
 import Darwin
 import CoreFoundation
 
-// Usage parsing and Claude cache layout adapted from Codenotch (MIT); see THIRD_PARTY_NOTICES.md.
+// Usage parsing adapted from Codenotch (MIT); see THIRD_PARTY_NOTICES.md.
 enum AIReadError: Error {
-    case unavailable, malformed, timedOut, excessiveOutput, rateLimited, authentication, passiveCacheUnavailable, passiveCacheExpired
-    case claudeStatusLineUnavailable, claudeStatusLineExpired
+    case unavailable, malformed, timedOut, excessiveOutput, rateLimited, authentication
     var message: String {
         switch self {
         case .unavailable: return "Fonte local indisponível"
@@ -14,10 +13,6 @@ enum AIReadError: Error {
         case .excessiveOutput: return "Consulta excedeu o limite de saída"
         case .rateLimited: return "Provedor limitou consultas; aguardando"
         case .authentication: return "Sessão da CLI indisponível"
-        case .passiveCacheUnavailable: return "Cache passivo Claude sem cota recente verificável; a atualização depende do cliente Claude"
-        case .passiveCacheExpired: return "Cache passivo Claude antigo; a atualização depende do cliente Claude"
-        case .claudeStatusLineUnavailable: return "Status line Claude sem cotas; aguarde uma entrega do Claude Code"
-        case .claudeStatusLineExpired: return "Entrega da status line Claude antiga ou com data futura"
         }
     }
 }
@@ -458,124 +453,4 @@ enum UsageCommand {
 
 enum ClaudeUsageCache {
     static let maximumAge: TimeInterval = 1800
-    typealias Decoder = (Data) -> (data: Data, frameLength: Int)?
-
-    struct Inspection {
-        var matchingEntries = 0
-        var decodedEntries = 0
-        var datedEntries = 0
-        var latest: IndicatorReading?
-
-        func reading() throws -> IndicatorReading {
-            guard let latest else { throw AIReadError.passiveCacheUnavailable }
-            guard !latest.isStale else { throw AIReadError.passiveCacheExpired }
-            return latest
-        }
-
-        func diagnostic(now: Date) -> String {
-            let state = latest.map { $0.isStale ? "antigo" : "recente" } ?? "indisponível"
-            let age = latest?.sampledAt.map { String(format: "%.0f", now.timeIntervalSince($0)) } ?? "ausente"
-            let stamp = latest?.sampledAt.map { String(format: "%.0f", $0.timeIntervalSince1970) } ?? "ausente"
-            let percentages = latest?.windows.map { window in
-                window.usedPercent.map { String(format: "%.2f", $0) } ?? "ausente"
-            }.joined(separator: ",") ?? "ausente"
-            return "claude: cache=\(state) | entradas=\(matchingEntries) | decodificadas=\(decodedEntries) | datadas=\(datedEntries) | idade_s=\(age) | sampledAt_epoch=\(stamp) | janelas=\(latest?.windows.count ?? 0) | uso_percent=\(percentages)"
-        }
-    }
-
-    static func read(now: Date) throws -> IndicatorReading {
-        try inspect(now: now).reading()
-    }
-
-    // Output is deliberately restricted to quota numbers and freshness metadata.
-    // No paths, account IDs, headers, raw cache bytes or arbitrary provider text escape.
-    static func diagnose(now: Date) -> String {
-        (try? inspect(now: now))?.diagnostic(now: now) ?? Inspection().diagnostic(now: now)
-    }
-
-    static func inspect(now: Date) throws -> Inspection {
-        try inspect(home: FileManager.default.homeDirectoryForCurrentUser, now: now, decode: decompress)
-    }
-
-    static func inspect(home: URL, now: Date, decode: Decoder) throws -> Inspection {
-        let config = home.appendingPathComponent(".claude.json")
-        guard let data = boundedRead(config, cap: 2 * 1024 * 1024),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let account = object["oauthAccount"] as? [String: Any], let organization = account["organizationUuid"] as? String,
-              UUID(uuidString: organization) != nil else { throw AIReadError.passiveCacheUnavailable }
-        let directory = home.appendingPathComponent("Library/Application Support/Claude/Cache/Cache_Data")
-        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
-        let entries = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])) ?? []
-        let candidates = entries.compactMap { url -> (URL, Date)? in
-            guard url.lastPathComponent.hasSuffix("_0"), let values = try? url.resourceValues(forKeys: keys),
-                  values.isRegularFile == true, let size = values.fileSize, size <= 512 * 1024,
-                  let date = values.contentModificationDate else { return nil }
-            return (url, date)
-        }.sorted { $0.1 > $1.1 }.prefix(400)
-        var inspection = Inspection()
-        for (url, _) in candidates {
-            guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
-            defer { try? handle.close() }
-            guard let prefix = try? handle.read(upToCount: 8216), let key = cacheKey(prefix),
-                  let start = key.range(of: "https://"), let endpoint = URL(string: String(key[start.lowerBound...])),
-                  endpoint.host == "claude.ai", endpoint.path == "/api/organizations/\(organization)/usage" else { continue }
-            inspection.matchingEntries += 1
-            try? handle.seek(toOffset: 0)
-            guard let bytes = try? handle.read(upToCount: 512 * 1024 + 1), bytes.count <= 512 * 1024,
-                  cacheKey(bytes) == key, bytes.count > 24 + key.utf8.count else { continue }
-            let payload = Data(bytes.dropFirst(24 + key.utf8.count))
-            guard let decoded = decode(payload), decoded.frameLength > 0, decoded.frameLength <= payload.count else { continue }
-            inspection.decodedEntries += 1
-            let trailer = String(decoding: payload.dropFirst(decoded.frameLength), as: UTF8.self)
-            // Cache mtime changes on local writes/revalidation and cannot date the quota.
-            guard let captured = responseDate(trailer), captured <= now else { continue }
-            inspection.datedEntries += 1
-            guard let reading = try? AIUsageParser.claude(decoded.data, capturedAt: captured, now: now) else { continue }
-            if inspection.latest?.sampledAt.map({ captured > $0 }) ?? true { inspection.latest = reading }
-        }
-        return inspection
-    }
-
-    static func responseDate(_ trailer: String) -> Date? {
-        guard let stamp = AIUsageParser.captures(trailer, pattern: "(?i)\u{0000}date:([^\u{0000}]+)").first else { return nil }
-        let format = DateFormatter(); format.locale = Locale(identifier: "en_US_POSIX")
-        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"; format.timeZone = TimeZone(secondsFromGMT: 0)
-        format.isLenient = false
-        return format.date(from: stamp.trimmingCharacters(in: .whitespaces))
-    }
-    private static func boundedRead(_ url: URL, cap: Int) -> Data? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: cap + 1), data.count <= cap else { return nil }
-        return data
-    }
-    static func cacheKey(_ data: Data) -> String? {
-        let bytes = [UInt8](data)
-        guard bytes.count > 24 else { return nil }
-        func uint(_ offset: Int, _ count: Int) -> UInt64 { (0..<count).reduce(0) { $0 | UInt64(bytes[offset + $1]) << (8 * $1) } }
-        guard uint(0, 8) == 0xfcfb6d1ba7725c30 else { return nil }
-        let length = Int(uint(12, 4))
-        guard length > 0, length <= 8192, bytes.count >= 24 + length else { return nil }
-        return String(bytes: bytes[24..<24 + length], encoding: .utf8)
-    }
-    private static func decompress(_ data: Data) -> (data: Data, frameLength: Int)? {
-        // No library is downloaded or copied from another app; absent zstd is unavailable data.
-        let paths = ["/opt/homebrew/opt/zstd/lib/libzstd.dylib", "/usr/local/opt/zstd/lib/libzstd.dylib"]
-        guard let library = paths.lazy.compactMap({ dlopen($0, RTLD_LOCAL | RTLD_NOW) }).first else { return nil }
-        defer { dlclose(library) }
-        typealias FrameSize = @convention(c) (UnsafeRawPointer?, Int) -> Int
-        typealias Decode = @convention(c) (UnsafeMutableRawPointer?, Int, UnsafeRawPointer?, Int) -> Int
-        typealias IsError = @convention(c) (Int) -> UInt32
-        guard let f = dlsym(library, "ZSTD_findFrameCompressedSize"), let d = dlsym(library, "ZSTD_decompress"), let e = dlsym(library, "ZSTD_isError") else { return nil }
-        let size = unsafeBitCast(f, to: FrameSize.self), decode = unsafeBitCast(d, to: Decode.self), isError = unsafeBitCast(e, to: IsError.self)
-        return data.withUnsafeBytes { input in
-            let frame = size(input.baseAddress, input.count)
-            guard isError(frame) == 0, frame > 0, frame <= input.count else { return nil }
-            var output = Data(count: 256 * 1024)
-            let written = output.withUnsafeMutableBytes { decode($0.baseAddress, $0.count, input.baseAddress, frame) }
-            guard isError(written) == 0, written > 0, written <= output.count else { return nil }
-            output.count = written
-            return (output, frame)
-        }
-    }
 }

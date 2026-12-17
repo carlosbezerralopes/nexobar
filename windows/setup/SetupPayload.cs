@@ -14,6 +14,14 @@ public sealed class SetupPayload : IDisposable
     static Stream Resource(string name) => Assembly.GetExecutingAssembly().GetManifestResourceStream(name) ??
         throw new InvalidDataException("Build de desenvolvimento sem payload. Gere o instalador com build.ps1 e um companion assinado.");
     public static Stream OpenArchive() => Resource("NexoBar.Setup.Payload.zip");
+    // Manifest and its hash only: /check does not extract the payload.
+    public static (InstallManifest Manifest, string Hash) ReadManifestOnly()
+    {
+        using var raw = Resource("NexoBar.Setup.Manifest.json"); using var bytes = new MemoryStream(); raw.CopyTo(bytes);
+        string hash = InstallManifest.Hash(bytes.ToArray()); bytes.Position = 0; var manifest = InstallManifest.Read(bytes);
+        InstallManifest.CompanionTarget = Version.Parse(manifest.CompanionVersion);
+        return (manifest, hash);
+    }
     public SetupPayload(CancellationToken cancellationToken = default)
     {
         using var raw = Resource("NexoBar.Setup.Manifest.json"); using var bytes = new MemoryStream(); raw.CopyTo(bytes);

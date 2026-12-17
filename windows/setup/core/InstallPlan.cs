@@ -1,6 +1,7 @@
 namespace NexoBar.Setup.Core;
 
-public sealed record InstallOptions(bool? BarEnabled = null, bool? TrayEnabled = null, bool? WidgetEnabled = null, bool? AutoStart = null);
+// Service: true creates or updates the "NexoBar Serviço" task; false only updates one that already exists; null leaves it alone.
+public sealed record InstallOptions(bool? BarEnabled = null, bool? TrayEnabled = null, bool? WidgetEnabled = null, bool? AutoStart = null, bool? Service = null);
 public enum InstallKind { New, Upgrade, Reuse, Repair, RefuseDowngrade, UnknownCollision, Replace }
 public sealed record InstallState(string Product, string Version, string Executable, string ManifestHash);
 public sealed record InstallPlan(InstallKind Kind, string Target, string Message)
@@ -20,8 +21,8 @@ public sealed record InstallPlan(InstallKind Kind, string Target, string Message
             return current is not null && current.Version == manifest.Version && current.ManifestHash == manifestHash &&
                 string.Equals(Path.GetFullPath(current.Executable), Path.Combine(target, "NexoBar.exe"), StringComparison.OrdinalIgnoreCase) && manifest.VerifyInstalled(target) ?
                 new(InstallKind.Reuse, target, "Versão íntegra: reutilizar arquivos existentes.") :
-                new(InstallKind.Replace, target, "Substituir a pasta existente da versão " + manifest.Version + "; versões anteriores serão removidas.");
-        return new(current is null ? InstallKind.New : InstallKind.Upgrade, target, "Instalar aplicativo por usuário; versões anteriores serão removidas.");
+                new(InstallKind.Replace, target, "Substituir a pasta existente da versão " + manifest.Version + "; a versão anterior mais recente fica por 14 dias e as demais são removidas.");
+        return new(current is null ? InstallKind.New : InstallKind.Upgrade, target, "Instalar aplicativo por usuário; a versão anterior mais recente fica por 14 dias e as demais são removidas.");
     }
 }
 
@@ -31,7 +32,11 @@ public interface IInstallServices
     bool IsAppRunning();
     byte[] CreateShortcut(string executable);
     bool OwnsShortcut(byte[] content, string root);
+    string? ReadProtocolCommand();
+    void WriteProtocol(string executable);
+    void RemoveProtocol();
     Task<ComponentResult> EnsureWidgetAsync(string package, CancellationToken cancellationToken, IProgress<string>? progress);
+    IServiceController? Service => null;
 }
 public sealed record InstallEnvironment(string Root, string Preferences, string StartMenuShortcut, string StartupShortcut, IInstallServices Services)
 {

@@ -70,11 +70,13 @@ public static class TelemetryExport
     }
 
     // Temp file in the same folder, then atomic replacement; the next tick retries when the target is locked.
+    // Never replaces a file another producer wrote (the NexoBar service writes the same path).
     public static bool Write(string path, string json)
     {
         string temporary = path + ".new";
         try
         {
+            if (File.Exists(path) && !IsOwn(path)) return false;
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             File.WriteAllText(temporary, json, new UTF8Encoding(false));
             File.Move(temporary, path, true);
@@ -92,12 +94,21 @@ public static class TelemetryExport
     {
         try
         {
-            if (!File.Exists(path) || new FileInfo(path).Length > MaxBytes) return false;
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
-            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("produtor", out var producer) ||
-                producer.ValueKind != JsonValueKind.String || producer.GetString() is not { } text || !text.StartsWith("nexobar-windows/", StringComparison.Ordinal)) return false;
+            if (!IsOwn(path)) return false;
             File.Delete(path);
             return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    static bool IsOwn(string path)
+    {
+        try
+        {
+            if (!File.Exists(path) || new FileInfo(path).Length > MaxBytes) return false;
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("produtor", out var producer) &&
+                producer.ValueKind == JsonValueKind.String && producer.GetString() is { } text && text.StartsWith("nexobar-windows/", StringComparison.Ordinal);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return false; }
     }

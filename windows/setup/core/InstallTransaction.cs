@@ -48,6 +48,25 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
             byte[] shortcut = environment.Services.CreateShortcut(exe);
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report(plan.Message);
+            // 5.4: the service stops after the payload is verified and before any folder moves; the task is retargeted after the commit.
+            var service = environment.Services.Service; var taskBefore = service?.ReadTask() ?? TaskInfo.Missing;
+            // A task of that name that belongs to another Windows user is neither read nor stopped nor overwritten: this user's service stays pending.
+            bool otherUserTask = taskBefore.OtherUser;
+            if (otherUserTask) { taskBefore = TaskInfo.Missing; if (options.Service is true) messages.Add("Serviço de telemetria pendente: a tarefa \"" + service!.TaskName + "\" pertence a outro usuário do Windows e não foi alterada."); }
+            bool manageService = service is not null && !otherUserTask && (options.Service is true || (options.Service is false && taskBefore.Exists));
+            // Only an explicit request turns a task on: a task the user disabled stays disabled, and is started only if it was running.
+            bool enableTask = options.Service is true || !taskBefore.Exists || taskBefore.Enabled;
+            bool serviceCurrent = manageService && plan.Kind == InstallKind.Reuse && taskBefore.Exists && taskBefore.Enabled == enableTask &&
+                taskBefore.Definition == ServiceLayout.Definition(plan.Target);
+            // Run on a disabled task fails, so a disabled task is never started.
+            bool startTask = enableTask && (options.Service is true ? !serviceCurrent || !taskBefore.Running : taskBefore.Running);
+            if (manageService && !serviceCurrent)
+            {
+                progress?.Report("Parando o serviço de telemetria…");
+                try { service!.StopService(environment.Root); }
+                catch { RestoreTask(service!, taskBefore); throw; }
+                rollback.Push(() => RestoreTask(service!, taskBefore));
+            }
             if (plan.Kind == InstallKind.Replace)
             {
                 // Moved aside, not deleted, until the new version commits; rollback moves it back.
@@ -64,6 +83,7 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
             WriteTracked(environment.StartMenuShortcut, shortcut, shortcutBefore, rollback);
             byte[] stateAfter = JsonSerializer.SerializeToUtf8Bytes(new InstallState("NexoBar", manifest.Version, exe, manifestHash));
             WriteTracked(environment.StatePath, stateAfter, stateBefore, rollback);
+            bool protocolPending = WriteProtocolTracked(exe, rollback, messages);
             if (options.AutoStart is true) WriteTracked(environment.StartupShortcut, shortcut, startupBefore, rollback);
             else if (options.AutoStart is false && startupBefore is not null)
             {
@@ -73,18 +93,48 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
             if (PreferencesPatch.Write(environment.Preferences, prefs)) rollback.Push(() => RestoreIfUnchanged(environment.Preferences, prefs.After!, prefs.Before));
             appCommitted = true; rollback.Clear();
             progress?.Report("Aplicativo instalado.");
-            if (RemovePrevious(plan.Target, replaced) is { } leftover) messages.Add(leftover);
+            bool serviceFailed = false, startFailed = otherUserTask && options.Service is true;
+            if (manageService)
+            {
+                bool registered = serviceCurrent, started = false;
+                if (!serviceCurrent)
+                {
+                    try { progress?.Report("Apontando a tarefa do serviço para a versão nova…"); service!.RegisterTask(ServiceLayout.Definition(plan.Target), enableTask); registered = true; }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        serviceFailed = true; messages.Add("Serviço de telemetria pendente: " + e.Message);
+                        try { RestoreTask(service!, taskBefore); } catch (Exception) { /* the message above already tells the service is pending */ }
+                    }
+                }
+                if (registered && startTask)
+                {
+                    // The new definition stays even when Run fails: the task still starts the service at the next logon.
+                    try { service!.StartTask(); started = true; }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    { startFailed = true; messages.Add("Serviço de telemetria pendente: a tarefa foi registrada, mas não iniciou (" + e.Message + "). Ela sobe o serviço no próximo logon."); }
+                }
+                if (registered && !startFailed)
+                {
+                    bool active = enableTask && (started || serviceCurrent && taskBefore.Running);
+                    messages.Add(active ? "Serviço de telemetria ativo pela tarefa \"" + service!.TaskName + "\"."
+                        : "Tarefa \"" + service!.TaskName + "\" atualizada para a versão nova; continua " + (enableTask ? "parada." : "desabilitada e parada."));
+                }
+            }
+            // A task that could not be moved still points at the previous version: that folder stays.
+            if (RemovePrevious(plan.Target, replaced, keepPrevious: serviceFailed) is { } leftover) messages.Add(leftover);
+            // A failed service step does not skip the companion: each pending item is reported and the run is incomplete.
+            bool complete = !serviceFailed && !startFailed;
             if (options.WidgetEnabled is true)
             {
                 try
                 {
                     var result = await environment.Services.EnsureWidgetAsync(Path.Combine(staging, "companion", "NexoBar.Widget.msix"), cancellationToken, progress);
                     messages.Add(result.Message);
-                    if (!result.Success) return new(true, false, exe, messages);
+                    complete &= result.Success;
                 }
-                catch (Exception e) { messages.Add("WidBar/companion pendente: " + e.Message); return new(true, false, exe, messages); }
+                catch (Exception e) { messages.Add("WidBar/companion pendente: " + e.Message); complete = false; }
             }
-            return new(true, prefs.Warning is null, exe, messages);
+            return new(true, complete && prefs.Warning is null && !protocolPending, exe, messages);
         }
         catch (Exception failure)
         {
@@ -100,12 +150,19 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
         }
         finally { DeleteOwnedTree(staging); }
     }
-    // After commit, older version folders and the replaced copy are deleted; a locked leftover is reported, not fatal.
-    string? RemovePrevious(string target, string? replaced)
+    // After commit the replaced copy goes away. The newest older version stays for RetentionDays (rollback and a task that
+    // still points at it); everything else is deleted. A locked leftover is reported, not fatal.
+    public const int RetentionDays = 14;
+    string? RemovePrevious(string target, string? replaced, bool keepPrevious = false)
     {
         var failed = new List<string>();
-        var folders = Directory.EnumerateDirectories(Path.Combine(environment.Root, "versions"))
+        var others = Directory.EnumerateDirectories(Path.Combine(environment.Root, "versions"))
             .Where(d => !string.Equals(Path.GetFullPath(d), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase)).ToList();
+        string? keep = others.Where(d => Version.TryParse(Path.GetFileName(d), out _)).OrderByDescending(d => Version.Parse(Path.GetFileName(d))).FirstOrDefault();
+        // The 14 days count from when the version was replaced, not from when it was installed: the first run that finds it
+        // as the previous version writes the marker; only a later run past the deadline removes it.
+        if (keep is not null && !keepPrevious && ReplacedLongAgo(keep)) keep = null;
+        var folders = others.Where(d => keepPrevious ? false : !string.Equals(d, keep, StringComparison.OrdinalIgnoreCase)).ToList();
         if (replaced is not null) folders.Add(replaced);
         foreach (string folder in folders)
         {
@@ -113,6 +170,56 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { failed.Add(Path.GetFileName(folder)); }
         }
         return failed.Count == 0 ? null : "Versões anteriores não removidas (em uso): " + string.Join(", ", failed);
+    }
+    public const string ReplacedMarker = ".substituida-em";
+    static bool ReplacedLongAgo(string folder)
+    {
+        string marker = Path.Combine(folder, ReplacedMarker);
+        try
+        {
+            if (File.Exists(marker) && DateTime.TryParse(File.ReadAllText(marker).Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var when))
+                return DateTime.UtcNow - when.ToUniversalTime() > TimeSpan.FromDays(RetentionDays);
+            File.WriteAllText(marker, DateTime.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return false;
+    }
+    // Puts the task back as it was and restarts it when it was running.
+    static void RestoreTask(IServiceController service, TaskInfo before)
+    {
+        if (!before.Exists) { service.DeleteTask(); return; }
+        if (before.Definition is not null) service.RegisterTask(before.Definition, before.Enabled);
+        if (before.Running) service.StartTask();
+    }
+    // nexobar: in HKCU. A key of another application is kept; a write failure is a pending item, not a failed install.
+    bool WriteProtocolTracked(string exe, Stack<Action> rollback, List<string> messages)
+    {
+        var services = environment.Services;
+        try
+        {
+            string? current = services.ReadProtocolCommand();
+            if (current is not null && !NexoBar.Core.AppProtocol.IsOwned(current, environment.Root))
+            {
+                messages.Add("Protocolo nexobar: de outro aplicativo foi preservado; o clique no widget só abre o NexoBar quando ele está aberto.");
+                return false;
+            }
+            if (current == NexoBar.Core.AppProtocol.CommandFor(exe)) return false;
+            services.WriteProtocol(exe);
+            string? previous = current is not null && NexoBar.Core.AppProtocol.TryExecutable(current, out string old) ? old : null;
+            rollback.Push(() => { if (previous is null) services.RemoveProtocol(); else services.WriteProtocol(previous); });
+            return false;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            messages.Add("Protocolo nexobar pendente: " + e.Message);
+            return true;
+        }
+    }
+    // For the future uninstall flow: removes the key only when it belongs to NexoBar under this root.
+    public static bool RemoveProtocolIfOwned(InstallEnvironment environment)
+    {
+        if (!NexoBar.Core.AppProtocol.IsOwned(environment.Services.ReadProtocolCommand(), environment.Root)) return false;
+        environment.Services.RemoveProtocol(); return true;
     }
     void CheckShortcut(byte[]? before)
     { if (before is not null && !environment.Services.OwnsShortcut(before, environment.Root)) throw new IOException("Atalho existente desconhecido foi preservado."); }

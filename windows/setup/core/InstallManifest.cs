@@ -8,7 +8,7 @@ public sealed record PayloadFile(string Path, long Bytes, string Sha256);
 public sealed record InstallManifest(int SchemaVersion, string Version, string Architecture,
     string CompanionName, string CompanionPublisher, string CompanionVersion, List<PayloadFile> Files)
 {
-    public const string AppVersion = "0.7.1";
+    public const string AppVersion = "0.7.3";
     // Each companion build carries its own revision (AppVersion.<revision>); the payload's exact version is the target,
     // so a rebuilt widget with the same app version still replaces the installed one.
     public static System.Version CompanionTarget { get; set; } = System.Version.Parse(AppVersion + ".0");
@@ -31,7 +31,8 @@ public sealed record InstallManifest(int SchemaVersion, string Version, string A
             if (!seen.Add(f.Path) || f.Bytes < 0 || f.Bytes > 1024L * 1024 * 1024 || f.Sha256.Length != 64 || !f.Sha256.All(Uri.IsHexDigit))
                 throw new InvalidDataException("Entrada inválida ou duplicada no manifesto.");
         }
-        if (!Files.Any(f => f.Path == "app/NexoBar.exe") || !Files.Any(f => f.Path == "companion/NexoBar.Widget.msix"))
+        if (!Files.Any(f => f.Path == "app/NexoBar.exe") || !Files.Any(f => f.Path == "companion/NexoBar.Widget.msix") ||
+            !Files.Any(f => f.Path == "app/nucleo/nexobar.exe") || !Files.Any(f => f.Path == "app/nucleo/nexobar-servico.exe"))
             throw new InvalidDataException("Componentes obrigatórios ausentes.");
     }
     public static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));

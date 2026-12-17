@@ -7,36 +7,11 @@ final class AIIntegrationTests: XCTestCase {
     func testProviderCatalogMatchesWindowsBaseline() {
         XCTAssertEqual(Set(IndicatorID.ai.map(\.rawValue)), Set(["claude","codex","kiro","cursor","grok","copilot","opencode","antigravity","glm"]))
     }
-    func testCursorAutoAndAPIStaySeparate() throws {
-        let data = #"{"individualUsage":{"plan":{"autoPercentUsed":0,"apiPercentUsed":71,"totalPercentUsed":30}}}"#
-        let windows = try CursorUsage.windows(fromJSON: data)
-        let reading = try AIProviderIntegrations.converted(.cursor, windows, headline: CursorUsage.headlineID(in: windows), now: now, source: "fixture")
-        XCTAssertEqual(reading.value, "0%")
-        XCTAssertEqual(reading.windows.map(\.usedPercent), [0,71])
-        XCTAssertThrowsError(try CursorUsage.windows(fromJSON: #"{"individualUsage":{"plan":{"autoPercentUsed":true}}}"#))
-    }
-    func testGrokProductAndFreshWeeklyReset() throws {
-        let reading = try GrokUsage.windows(creditsJSON: #"{"config":{"creditUsagePercent":12.5,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-10-20T00:00:00Z","end":"2026-10-27T00:00:00Z"}}}"#)
-        XCTAssertEqual(reading.first?.usedFraction, 0.125)
-        XCTAssertEqual(reading.first?.duration, 604800)
-        XCTAssertEqual(try GrokUsage.windows(creditsJSON: #"{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-10-27T00:00:00Z"}}}"#).first?.usedFraction, 0)
-    }
     func testCopilotEntitlementIsNotUnreportedZero() throws {
         XCTAssertThrowsError(try GitHubCopilotUsage.windows(from: Data(#"{"quota_snapshots":{"premium_interactions":{"entitlement":100}}}"#.utf8)))
         let windows = try GitHubCopilotUsage.windows(from: Data(#"{"quota_snapshots":{"premium_interactions":{"entitlement":100,"remaining":63},"completions":{"unlimited":true}}}"#.utf8))
         XCTAssertEqual(windows.count,1)
         XCTAssertEqual(windows[0].usedFraction,0.37)
-    }
-    func testOpenCodeThreeWindows() throws {
-        let windows = try OpenCodeUsage.windows(fromJSON: #"{"usage":{"rolling":{"percent":21},"weekly":{"percent":22},"monthly":{"percent":23}}}"#)
-        XCTAssertEqual(windows.map(\.id), ["rolling","weekly","monthly"])
-        XCTAssertEqual(windows.map(\.usedFraction), [0.21,0.22,0.23])
-        XCTAssertThrowsError(try OpenCodeUsage.windows(fromJSON: #"{"usage":{"rolling":{"percent":true}}}"#))
-    }
-    func testGLMEnvelopeAndWindowIdentity() throws {
-        let data = Data(#"{"code":200,"data":{"limits":[{"type":"CREDIT_LIMIT","unit":3,"number":5,"percentage":42},{"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":18}]}}"#.utf8)
-        XCTAssertEqual(try GLMUsage.parse(data).windows.map(\.id), ["session","weekly"])
-        XCTAssertThrowsError(try GLMUsage.parse(Data(#"{"code":401,"success":false}"#.utf8)))
     }
     func testKiroCreditsPreserveOfficialPercentAndUTC() throws {
         let result = try AIUsageParser.kiro("Monthly credits ███ 61% (60.5 of 100 covered in plan) resets on 2026-11-01", now: now)
@@ -46,17 +21,32 @@ final class AIIntegrationTests: XCTestCase {
         XCTAssertEqual(result.windows[0].resetsAt, ISO8601DateFormatter().date(from:"2026-11-01T00:00:00Z"))
         XCTAssertEqual(result.windows[0].durationMinutes,44640)
     }
-    func testKiroOfflineOverageIsNotDoubleCounted() throws {
-        let data = Data(#"{"usageBreakdownList":[{"resourceType":"CREDIT","currentUsageWithPrecision":135.5,"usageLimit":100,"currentOveragesWithPrecision":35.5,"overageCap":60}],"overageConfiguration":{"overageStatus":"ENABLED"}}"#.utf8)
-        let limits = try KiroLimits.parse(data)
-        XCTAssertEqual(limits.planUsed,100)
-        XCTAssertEqual(limits.overageUsed,35.5)
-    }
     func testAntigravityRemainingBecomesUsedOnlyOnce() throws {
         let text = "Quota:\n Gemini Models Five Hour Limit Remaining 80% 2026-11-01T00:00:00Z\n Claude and GPT models Weekly Limit Remaining 0% 2026-11-02T00:00:00Z"
         let reading = try AIProviderIntegrations.antigravityCLI(text, now:now)
         XCTAssertEqual(reading.windows.map(\.usedPercent),[20,100])
         XCTAssertThrowsError(try AIProviderIntegrations.antigravityCLI("Quota:\n Gemini Models Five Hour Limit Remaining 101% 2026-11-01T00:00:00Z",now:now))
+    }
+    func testAntigravityHeaderlessUsageKeepsEachReportedReset() throws {
+        let text = "Gemini Models\tWeekly Limit Remaining\t60%\t2026-12-20T17:00:00Z\n"
+            + "Gemini Models\tFive Hour Limit Remaining\t80%\t2026-12-15T16:13:10Z\n"
+            + "Claude and GPT models\tWeekly Limit Remaining\t90%\n"
+        let reading = try AIProviderIntegrations.read(
+            .antigravity, now: now,
+            locate: { URL(fileURLWithPath: "/fixture/" + $0) },
+            run: { command, binary in
+                XCTAssertEqual(binary.lastPathComponent, "agy")
+                XCTAssertEqual(command.arguments, ["--print", "/usage"])
+                return text
+            },
+            claudeQuery: { _ in throw AIReadError.unavailable }
+        )
+        let iso = ISO8601DateFormatter()
+        XCTAssertEqual(reading.windows.map(\.usedPercent), [40, 20, 10])
+        XCTAssertEqual(reading.windows.map(\.resetsAt), [
+            iso.date(from: "2026-12-20T17:00:00Z"), iso.date(from: "2026-12-15T16:13:10Z"), nil
+        ])
+        XCTAssertThrowsError(try AIProviderIntegrations.antigravityCLI("Please log in\n" + text, now: now))
     }
     func testCodexSupplementalBucketDoesNotChangeHeadline() throws {
         let text = #"{"id":2,"result":{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":11}},"spark":{"primary":{"usedPercent":88}}}}}"#

@@ -88,6 +88,25 @@ public static partial class QuotaParsers
         if (windows.Count == 0) throw new FormatException("Copilot não informou cotas mensuráveis");
         return new("copilot", "Copilot", now, Windows: windows, Percent: windows[0].UsedPercent, Source: "GitHub CLI · copilot_internal/user · utilizado");
     }
+    /// Parses `agy --print /usage`: one tab-separated line per limit, "<group>\t<name> Remaining\t<n>%\t<ISO reset>".
+    /// The CLI reports what is left; the indicator shows what was used. The Mac "Quota:" header is optional.
+    public static Reading Antigravity(string raw, DateTimeOffset now)
+    {
+        string text = Ansi().Replace(raw, "");
+        if (Regex.IsMatch(text, "not logged in|login required|please log in|sign in", RegexOptions.IgnoreCase)) throw new FormatException("Sessão Antigravity indisponível");
+        List<QuotaWindow> windows = [];
+        foreach (var line in text.Split('\n'))
+        {
+            var match = Regex.Match(line.TrimEnd('\r'), @"^\s*(?:(?<group>[^\t]+?)\t+)?(?<name>[^\t]*?Limit) Remaining\s+(?<pct>\d+(?:\.\d+)?)%\s+(?<reset>\S+)\s*$");
+            if (!match.Success || !double.TryParse(match.Groups["pct"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double remaining) || remaining is < 0 or > 100) continue;
+            if (!DateTimeOffset.TryParse(match.Groups["reset"].Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var reset)) continue;
+            string name = match.Groups["name"].Value.Trim(), group = match.Groups["group"].Value.Trim();
+            string label = name.Contains("Weekly", StringComparison.OrdinalIgnoreCase) ? "Semana" : name.Contains("Five Hour", StringComparison.OrdinalIgnoreCase) ? "5h" : name;
+            windows.Add(new(group + "|" + name, label, 100 - remaining, reset));
+        }
+        if (windows.Count == 0) throw new FormatException("Resposta Antigravity sem cotas reconhecidas");
+        return new("antigravity", "Antigravity", now, Windows: windows, Percent: windows[0].UsedPercent, Source: "Antigravity CLI · agy --print /usage · utilizado");
+    }
     public static Reading Kiro(string raw, DateTimeOffset now)
     {
         string text = Ansi().Replace(raw, "");

@@ -60,6 +60,9 @@ final class Dashboard: ObservableObject {
     var onQuotaReset: ((AIQuotaResetEvent) -> Void)?
     private let resetWatcher = AIQuotaResetWatcher()
     private let monitor = MachineMonitor()
+    private let ssd = SSDMonitor()
+    /// Last hardware model seen per indicator; kept when a later reading is unavailable.
+    private(set) var hardwareNames: [IndicatorID: String] = [:]
     private let providers: AIProviders
     private let hardware = HardwareSampler()
     private let activity = ActivitySampler()
@@ -69,11 +72,14 @@ final class Dashboard: ObservableObject {
     private var timer: Timer?
     private var quotaTimer: Timer?
     private var activityTimer: Timer?
+    /// Pasta de dados em uso (padrão ou `--data-directory`).
+    let directory: URL
     private let settingsURL: URL
     private let appearanceURL: URL
     private let cliDirectoriesURL: URL
 
     init(directory: URL) {
+        self.directory = directory
         settingsURL = directory.appendingPathComponent("indicators.json")
         let cliURL = directory.appendingPathComponent("cli-directories.json")
         cliDirectoriesURL = cliURL
@@ -87,7 +93,7 @@ final class Dashboard: ObservableObject {
         appearance = (try? JSONDecoder().decode(BarAppearance.self, from: Data(contentsOf: appearanceURL))) ?? BarAppearance()
         if let data = try? Data(contentsOf: settingsURL),
            let saved = try? JSONDecoder().decode([IndicatorConfiguration].self, from: data) {
-            items = IndicatorConfiguration.normalized(saved)
+            items = IndicatorConfiguration.migrated(saved)
         } else {
             items = IndicatorConfiguration.defaults
         }
@@ -128,6 +134,7 @@ final class Dashboard: ObservableObject {
             if let previous = history[id] { history[id] = MetricHistory.updated(previous, now: now) }
         }
         for reading in monitor.sample() where reading.id == .cpu || reading.id == .memory { applyMetric(reading) }
+        if items.contains(where: { $0.id == .ssd && $0.enabled }) { applyMetric(ssd.sample()) }
         onChange?()
         guard !hardwareBusy else { return }
         hardwareBusy = true
@@ -141,6 +148,7 @@ final class Dashboard: ObservableObject {
 
     private func applyMetric(_ reading: IndicatorReading) {
         readings[reading.id] = reading
+        if let name = reading.hardwareName { hardwareNames[reading.id] = name }
         history[reading.id] = MetricHistory.updated(history[reading.id] ?? [], reading: reading, now: Date())
     }
 
@@ -189,7 +197,7 @@ final class Dashboard: ObservableObject {
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
         let becameVisible = item.enabled && !items[index].enabled
         var replacement = item
-        replacement.label = String(replacement.label.prefix(24))
+        replacement.label = String(replacement.label.prefix(IndicatorConfiguration.maximumLabelLength))
         items[index] = replacement
         save()
         if becameVisible && item.id.isAI { refreshAI(id: item.id) }
@@ -200,6 +208,22 @@ final class Dashboard: ObservableObject {
         guard let index = visibleOrder.firstIndex(where: { $0.element.id == id }), visibleOrder.indices.contains(index + offset) else { return }
         items.swapAt(visibleOrder[index].offset, visibleOrder[index + offset].offset)
         save()
+    }
+
+    /// ↺ next to the name: hardware indicators alternate between the short name and the model the
+    /// hardware reports; others return to the official name.
+    func alternateLabel(for id: IndicatorID) -> String? {
+        guard let item = items.first(where: { $0.id == id }) else { return nil }
+        if let hardware = hardwareNames[id], item.label != hardware { return String(hardware.prefix(IndicatorConfiguration.maximumLabelLength)) }
+        return item.label == id.name ? nil : id.name
+    }
+    func restoreLabel(_ id: IndicatorID) {
+        guard var item = items.first(where: { $0.id == id }), let label = alternateLabel(for: id) else { return }
+        item.label = label; update(item)
+    }
+    func toggleSSDOption(_ keyPath: WritableKeyPath<IndicatorConfiguration, Bool>) {
+        guard var item = items.first(where: { $0.id == .ssd }) else { return }
+        item[keyPath: keyPath].toggle(); update(item)
     }
 
     func toggleTemperature(_ owner: IndicatorID) {
@@ -224,12 +248,12 @@ final class Dashboard: ObservableObject {
 @MainActor
 final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var status: NSStatusItem?
-    private var dashboard: Dashboard!
+    var dashboard: Dashboard!
     private let workersWidget = WorkersWidgetReloader()
     private let queueWidget = QueueWidgetReloader()
     private var popover = NSPopover()
     private var settingsWindow: NSWindow?
-    private var workerWindow: NSWindow?
+    private let settingsNavigation = SettingsNavigation()
     private let strip = StatusStrip(frame: .zero)
     private var selectedID: IndicatorID?
     private var contextID: IndicatorID?
@@ -296,7 +320,12 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         queueWidget.start()
         WorkerWaker.shared.onFinish = { [weak self] in self?.workersWidget.reload() }
         renderBar()
-        if arguments.contains("--settings") { openSettings() }
+        // `--settings-page <id>` abre numa página; `--appearance light|dark` força o tema da janela (capturas).
+        let startPage = arguments.firstIndex(of: "--settings-page").flatMap { i in arguments.indices.contains(i + 1) ? SettingsPage(argument: arguments[i + 1]) : nil }
+        let forcedAppearance = arguments.firstIndex(of: "--appearance").flatMap { i in arguments.indices.contains(i + 1) ? arguments[i + 1] : nil }
+            .flatMap { NSAppearance(named: $0 == "dark" ? .darkAqua : .aqua) }
+        func openSettingsForLaunch() { openSettings(page: startPage); settingsWindow?.appearance = forcedAppearance }
+        if arguments.contains("--settings") { openSettingsForLaunch() }
         if let index = arguments.firstIndex(of: "--capture-window"), arguments.indices.contains(index + 1) {
             let destination = URL(fileURLWithPath: arguments[index + 1])
             let detailID = arguments.firstIndex(of: "--capture-detail").flatMap { i in arguments.indices.contains(i + 1) ? IndicatorID(rawValue: arguments[i + 1]) : nil }
@@ -306,13 +335,39 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
                     if let anchor { self?.showDetail(id: detailID, anchor: anchor) }
                 }
             }
-            else { openSettings() }
+            else { openSettingsForLaunch() }
             DispatchQueue.main.asyncAfter(deadline: .now() + min(max(delay, 1), 60)) { [weak self] in
+                // cacheDisplay não desenha o material de seleção da barra lateral (sai preta): a janela das
+                // configurações é capturada como o sistema a mostra, e o bitmap abaixo fica só para o detalhe.
+                if detailID == nil, let window = self?.settingsWindow {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                    process.arguments = ["-x", "-o", "-l", String(window.windowNumber), destination.path]
+                    if (try? process.run()) != nil {
+                        process.waitUntilExit()
+                        if process.terminationStatus == 0 { print("Capture OK: settings, \(Int(window.frame.width))x\(Int(window.frame.height)), popover=false"); return }
+                    }
+                }
                 guard let view = detailID == nil ? self?.settingsWindow?.contentView : self?.popover.contentViewController?.view else { print("Capture failed: view unavailable"); return }
                 view.layoutSubtreeIfNeeded()
                 guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { print("Capture failed: empty bitmap bounds \(view.bounds)"); return }
                 view.cacheDisplay(in: view.bounds, to: bitmap)
-                if let png = bitmap.representation(using: .png, properties: [:]) {
+                // O fundo da janela é transparente no bitmap: compõe sobre a cor da janela no tema em uso.
+                var output = bitmap
+                if detailID == nil, let window = self?.settingsWindow,
+                   let flat = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: bitmap.pixelsWide, pixelsHigh: bitmap.pixelsHigh, bitsPerSample: 8,
+                                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                   let context = NSGraphicsContext(bitmapImageRep: flat) {
+                    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
+                    window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                        NSColor.windowBackgroundColor.setFill()
+                        NSRect(x: 0, y: 0, width: flat.pixelsWide, height: flat.pixelsHigh).fill()
+                    }
+                    bitmap.draw(in: NSRect(x: 0, y: 0, width: flat.pixelsWide, height: flat.pixelsHigh))
+                    NSGraphicsContext.restoreGraphicsState()
+                    output = flat
+                }
+                if let png = output.representation(using: .png, properties: [:]) {
                     do {
                         try png.write(to: destination)
                         print("Capture OK: \(detailID?.rawValue ?? "settings"), \(Int(view.bounds.width))x\(Int(view.bounds.height)), popover=\(self?.popover.isShown ?? false)")
@@ -377,7 +432,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private func showDetail(id: IndicatorID, anchor: NSView) {
         if popover.isShown && selectedID == id { popover.performClose(nil); return }
         selectedID = id
-        let controller = NSHostingController(rootView: IndicatorDetailView(model: dashboard, id: id, customize: { [weak self] in self?.openSettings() }))
+        let controller = NSHostingController(rootView: IndicatorDetailView(model: dashboard, id: id, customize: { [weak self] in self?.openSettings(page: .indicators) }))
         let detailSize = NSSize(width: 420, height: id.isAI ? 560 : 430)
         controller.view.frame = NSRect(origin: .zero, size: detailSize)
         popover.contentViewController = controller
@@ -435,7 +490,16 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             renderBar()
         }
         contextID = id
+        let menu = contextMenu(for: id)
+        if let event { NSMenu.popUpContextMenu(menu, with: event, for: view) }
+        else { menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY), in: view) }
+    }
+
+    /// Itens do menu de `id` (nil: clique fora de um indicador). `autoenablesItems` fica falso:
+    /// cada `isEnabled` é explícito, porque com ele ligado o AppKit ignora o `isEnabled` de item com ação.
+    func contextMenu(for id: IndicatorID?) -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         func add(_ title: String, _ action: Selector) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self; menu.addItem(item); return item
@@ -443,39 +507,54 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         if !strip.hiddenIDs.isEmpty {
             for hiddenID in strip.hiddenIDs {
                 let config = dashboard.items.first(where: { $0.id == hiddenID })
-                let value = dashboard.readings[hiddenID]?.displayValue(memory: config?.memoryDisplay ?? .usedTotal) ?? "—"
+                let value = config.flatMap { item in dashboard.readings[hiddenID]?.barValue(item: item, temperature: nil) } ?? "—"
                 let item = add("\(config?.label ?? hiddenID.name) · \(value)", #selector(openOverflowDetail(_:)))
                 item.representedObject = hiddenID.rawValue
             }
             menu.addItem(.separator())
         }
-        _ = add("Personalizar barra…", #selector(contextSettings))
-        for owner in [IndicatorID.cpu, .gpu] {
-            let parent = NSMenuItem(title: owner.name, action: nil, keyEquivalent: "")
+        for owner in [IndicatorID.cpu, .gpu, .ssd] {
+            let parent = NSMenuItem(title: dashboard.items.first(where: { $0.id == owner })?.label ?? owner.name, action: nil, keyEquivalent: "")
             let submenu = NSMenu()
             let temperature = NSMenuItem(title: "Mostrar temperatura", action: #selector(toggleTemperature(_:)), keyEquivalent: "")
             temperature.target = self; temperature.representedObject = owner.rawValue
             temperature.state = dashboard.items.first(where: { $0.id == owner.temperatureChild })?.enabled == true ? .on : .off
-            submenu.addItem(temperature); parent.submenu = submenu; menu.addItem(parent)
+            submenu.addItem(temperature)
+            if owner == .ssd, let ssd = dashboard.items.first(where: { $0.id == .ssd }) {
+                let rates = NSMenuItem(title: "Mostrar leitura/escrita", action: #selector(toggleSSDRates), keyEquivalent: "")
+                rates.target = self; rates.state = ssd.showRates ? .on : .off; submenu.addItem(rates)
+                let free = NSMenuItem(title: "Mostrar espaço livre", action: #selector(toggleSSDFreeSpace), keyEquivalent: "")
+                free.target = self; free.state = ssd.showFreeSpace ? .on : .off; submenu.addItem(free)
+            }
+            parent.submenu = submenu; menu.addItem(parent)
         }
         let horizontal = add("Limites de IA: horizontal", #selector(useHorizontal))
         horizontal.state = dashboard.appearance.quotaLayout == .inline ? .on : .off
         let stacked = add("Limites de IA: duas linhas", #selector(useStacked))
         stacked.state = dashboard.appearance.quotaLayout == .stacked ? .on : .off
+        let plan = add("Mostrar plano", #selector(togglePlan))
+        plan.state = dashboard.appearance.showPlan ? .on : .off
+        let reset = add("Mostrar tempo até renovar", #selector(toggleQuotaReset))
+        reset.state = dashboard.appearance.showQuotaReset ? .on : .off
         let detail = add("Detalhar tempo restante", #selector(toggleDetailedTime))
         detail.state = dashboard.appearance.detailedTime ? .on : .off
+        detail.isEnabled = dashboard.appearance.showQuotaReset
         let notify = add("Avisar quando a cota renovar", #selector(toggleResetNotices))
         notify.state = dashboard.appearance.notifyResets ? .on : .off
         menu.addItem(.separator())
         if let id {
-            if id.isAI { _ = add("Atualizar \(id.name)", #selector(refreshContext)) }
+            // "Atualizar Claude" é item comum (abaixo); para o Claude, o contextual sairia repetido.
+            if id.isAI, id != .claude { _ = add("Atualizar \(id.name)", #selector(refreshContext)) }
             _ = add("Ocultar \(id.name)", #selector(hideContext))
         }
-        _ = add("Atualizar todas as cotas", #selector(refreshAll))
+        _ = add("Personalizar…", #selector(contextSettings))
+        // Estado explícito: o menu não usa autoenable, então o item segue o Claude ligado, sem depender de action nil.
+        let claude = add("Atualizar Claude", #selector(refreshClaude))
+        claude.isEnabled = dashboard.items.first(where: { $0.id == .claude })?.enabled == true
+        _ = add("Reler cotas", #selector(refreshAll))
         menu.addItem(.separator())
-        _ = add("Sair do NexoBar", #selector(quit))
-        if let event { NSMenu.popUpContextMenu(menu, with: event, for: view) }
-        else { menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY), in: view) }
+        _ = add("Sair", #selector(quit))
+        return menu
     }
 
     @objc private func openOverflowDetail(_ sender: NSMenuItem) {
@@ -489,10 +568,15 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
     @objc private func useHorizontal() { var value = dashboard.appearance; value.quotaLayout = .inline; dashboard.updateAppearance(value) }
     @objc private func useStacked() { var value = dashboard.appearance; value.quotaLayout = .stacked; dashboard.updateAppearance(value) }
+    @objc private func toggleSSDRates() { dashboard.toggleSSDOption(\.showRates) }
+    @objc private func toggleSSDFreeSpace() { dashboard.toggleSSDOption(\.showFreeSpace) }
+    @objc private func togglePlan() { var value = dashboard.appearance; value.showPlan.toggle(); dashboard.updateAppearance(value) }
+    @objc private func toggleQuotaReset() { var value = dashboard.appearance; value.showQuotaReset.toggle(); dashboard.updateAppearance(value) }
     @objc private func toggleDetailedTime() { var value = dashboard.appearance; value.detailedTime.toggle(); dashboard.updateAppearance(value) }
     @objc private func toggleResetNotices() { var value = dashboard.appearance; value.notifyResets.toggle(); dashboard.updateAppearance(value) }
     @objc private func refreshContext() { if let contextID { dashboard.refreshAI(id: contextID) } }
     @objc private func refreshAll() { dashboard.refreshAI() }
+    @objc private func refreshClaude() { dashboard.refreshAI(id: .claude) }
     @objc private func hideContext() {
         if var item = dashboard.items.first(where: { $0.id == contextID }) { item.enabled = false; dashboard.update(item) }
     }
@@ -538,51 +622,24 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         for url in urls where url.scheme == "nexobar" && url.host == "workers" {
             let parts = url.pathComponents.filter { $0 != "/" }
             if parts.count == 2, parts[0] == "posicao", let position = Int(parts[1]), (0..<WidgetLayoutConfig.positions).contains(position) {
-                openWorkerPosition(position)
+                // A posição clicada abre a página Widgets das configurações (plano, seção 5).
+                settingsNavigation.openWidget(position: position)
+                openSettings(page: .widgets)
             }
         }
     }
 
-    private func openWorkerPosition(_ position: Int) {
-        workerWindow?.close()
-        let config = WidgetLayoutConfig.load()
-        let shown = WorkersLayout.arrange(WorkersTelemetry.loadAll(), config: config)
-        let currentWorker = shown.first { $0.position == position }
-        let current = currentWorker?.id
-        let sleeping = currentWorker.flatMap { w -> (id: String, name: String)? in
-            w.isStale(at: Date()) && WorkerWaker.canWake(w.id) ? (w.id, w.displayName) : nil
-        }
-        let options = WorkersLayout.pickerOptions(shown)
-        let selected = WorkersLayout.pickerSelection(config: config, position: position, present: Set(options.map(\.id)))
-        // No automático, a janela mostra (desabilitados) o apelido e as contas do PC que está no cartão.
-        let shownID = selected.isEmpty ? (current ?? "") : selected
-        let present = Dictionary(shown.map { w in (w.id, Set((w.reading?.ia?.contas ?? []).compactMap(\.cliente))) }, uniquingKeysWith: { a, _ in a })
-        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Posição \(position + 1) do widget"
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: WorkerPositionView(
-            position: position, sleeping: sleeping, options: options, selected: selected,
-            nickname: config.apelidos[shownID] ?? "",
-            hidden: config.hiddenAccounts(of: shownID), shownID: shownID, presentAccounts: present, config: config,
-            onSave: { [weak self, weak window] value in
-                try? value.save()
-                self?.workersWidget.reload()
-                window?.close()
-            },
-            onCancel: { [weak window] in window?.close() }))
-        window.center()
-        workerWindow = window
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    private func openSettings() {
+    /// Abre a configuração; `page` escolhe a página, e sem ela mantém a que estava aberta.
+    private func openSettings(page: SettingsPage? = nil) {
         dismissExpandedInterface()
+        if let page { settingsNavigation.page = page }
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 740), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.title = "Personalizar NexoBar"
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: SettingsView(model: dashboard))
+            window.contentView = NSHostingView(rootView: SettingsView(model: dashboard, navigation: settingsNavigation,
+                                                                      onWorkersChanged: { [weak self] in self?.workersWidget.reload() }))
+            window.setContentSize(SettingsView.size)
             window.center()
             settingsWindow = window
         }
@@ -642,9 +699,10 @@ enum NexoBarMain {
         if CommandLine.arguments.contains("--diagnose") {
             let monitor = MachineMonitor()
             let hardware = HardwareSensors()
-            _ = monitor.sample()
+            let ssd = SSDMonitor()
+            _ = monitor.sample(); _ = ssd.sample()
             try? await Task.sleep(nanoseconds: 1_000_000_000)
-            for reading in monitor.sample().filter({ $0.id == .cpu || $0.id == .memory }) + hardware.sample() {
+            for reading in monitor.sample().filter({ $0.id == .cpu || $0.id == .memory }) + [ssd.sample()] + hardware.sample() {
                 print("\(reading.id.rawValue): \(reading.value) | \(reading.detail)")
             }
             return

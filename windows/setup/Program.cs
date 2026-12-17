@@ -10,6 +10,13 @@ public static class Program
 {
     [STAThread] public static int Main(string[] args)
     {
+        // /silent and /check never open a window or a MessageBox: errors go to the console and to /log.
+        if (args.Length != 0 && args[0].StartsWith('/') || args.Any(a => a is "--silent" or "--check"))
+        {
+            var parsed = SilentArguments.Parse(args);
+            if (parsed.Error is not null) return SilentRunner.Usage(parsed, parsed.Error + " Uso: /silent [/config <servico.json>] [/sem-widbar] [/sem-autostart] [/sem-servico] [/sem-sensores] [/log <arquivo>] | /check [/log <arquivo>]");
+            return SilentRunner.Run(parsed);
+        }
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) || System.Runtime.InteropServices.RuntimeInformation.OSArchitecture != System.Runtime.InteropServices.Architecture.X64)
         { MessageBox.Show("O instalador exige Windows 11 x64.", "NexoBar"); return 1; }
         if (args.SequenceEqual(new[] { "--trust-embedded-certificate" })) return TrustEmbeddedCertificate();
@@ -27,7 +34,7 @@ public static class Program
         if (args.Length != 0) { MessageBox.Show("Argumentos não reconhecidos.", "NexoBar"); return 1; }
         var app = new Application(); app.Run(new SetupWindow()); return 0;
     }
-    static int TrustEmbeddedCertificate()
+    internal static int TrustEmbeddedCertificate()
     {
         // No caller-controlled path, store, subject or destination is accepted by the elevated helper.
         try

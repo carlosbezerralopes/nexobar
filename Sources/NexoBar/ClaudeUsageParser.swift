@@ -146,6 +146,15 @@ enum ClaudeUsageParser {
         var lines: [String] = []
     }
 
+    /// The startup header names the plan ("Opus 5.5 · Claude Max"); /usage itself does not repeat it.
+    /// "· Claude Code" is the product name, never a plan.
+    static func plan(_ screen: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #"·\s*Claude\s+(?!Code\s*$)([A-Za-z][A-Za-z ]{0,30}?)\s*$"#, options: [.anchorsMatchLines, .caseInsensitive]),
+              let match = regex.firstMatch(in: screen, range: NSRange(screen.startIndex..., in: screen)),
+              let range = Range(match.range(at: 1), in: screen) else { return nil }
+        return BarText.plan(String(screen[range]))
+    }
+
     static func parse(_ screen: String, now: Date) throws -> IndicatorReading {
         guard screen.utf8.count <= 256 * 1024 else { throw AIReadError.excessiveOutput }
         let lower = screen.lowercased()
@@ -223,8 +232,8 @@ enum ClaudeUsageParser {
     }
 
     private static func resetDate(_ line: String, weekly: Bool, now: Date) -> Date? {
-        guard let parts = capture(#"^Resets (.+) \(([^()]+)\)$"#, line), parts.count == 2,
-              TimeZone.knownTimeZoneIdentifiers.contains(parts[1]) || parts[1] == "UTC",
+        // Foundation resolves IANA aliases that are absent from knownTimeZoneIdentifiers.
+        guard let parts = capture(#"^Resets (.+?) \(([^()]+)\)(?: · .+)?$"#, line), parts.count == 2,
               let timezone = TimeZone(identifier: parts[1]) else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timezone
