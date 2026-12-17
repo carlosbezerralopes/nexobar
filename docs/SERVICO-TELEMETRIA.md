@@ -232,11 +232,13 @@ Regra para todo leitor, nas três plataformas:
 
 ## 11. Modo central (NAS)
 
-`nexobar central [--config <arquivo>] [--uma-vez]` roda no NAS (container, fase N5 do [plano](PLANO-TELEMETRIA-NAS.md)). Ele busca a telemetria de cada máquina pelo perfil SSH `telemetria` e serve uma API HTTP só de leitura. Nenhuma máquina busca outra; os visualizadores leem a API.
+`nexobar central [--config <arquivo>] [--uma-vez]` roda no NAS (container, fase N5 do [plano](PLANO-TELEMETRIA-NAS.md); imagem e publicação em [NAS-CONTAINER.md](NAS-CONTAINER.md)). Ele busca a telemetria de cada máquina pelo perfil SSH `telemetria` e serve uma API HTTP só de leitura. Nenhuma máquina busca outra; os visualizadores leem a API.
 
 - Sem `--config`, o arquivo é `<pasta de configuração>/central.json` (`~/.config/nexobar/central.json`; `NEXOBAR_CONFIG` troca a pasta).
 - `--uma-vez`: um `atual` e um `lote` por máquina, em paralelo, com a última leitura gravada no `work`. Imprime o corpo de `GET /v1/maquinas` e sai.
-- Códigos de saída: `0` ok (no `--uma-vez`, todas as máquinas responderam); `1` falha de E/S, porta ocupada ou, no `--uma-vez`, máquina sem resposta; `2` uso ou configuração inválida; `70` cão de guarda. Panic aborta o processo (`SIGABRT`).
+- `--saude`: o `healthcheck` do container (a imagem não tem cliente HTTP). Lê só a `escuta` da configuração e pede `GET /v1/saude` ao central no ar, com prazo total de 3 s. Escuta `0.0.0.0` ou `[::]` vira o loopback da mesma família (loopback sempre passa no `403`); outro IP é usado como está e precisa estar em `clientes`. Não cria pasta nem sobe thread. Imprime o corpo e sai com `0` só com `200` e `"ok":true`; senão, `1` com o motivo no stderr.
+- `--versao`: imprime `nexobar <versão>` (a de `NEXOBAR_VERSAO` no build; a tag da imagem do NAS é a mesma).
+- Códigos de saída: `0` ok (no `--uma-vez`, todas as máquinas responderam); `1` falha de E/S, porta ocupada, no `--uma-vez` máquina sem resposta ou, no `--saude`, central sem saúde; `2` uso ou configuração inválida; `70` cão de guarda. Panic aborta o processo (`SIGABRT`).
 
 ### Configuração (`central.json`, `v: 1`)
 

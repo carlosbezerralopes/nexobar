@@ -1047,3 +1047,90 @@ fn conexoes_ociosas_de_fora_das_faixas_nao_causam_503_a_quem_pode() {
     );
     central.parar();
 }
+
+#[test]
+fn saude_responde_com_o_central_no_ar_e_falha_sem_ele() {
+    let c = Cenario::novo("saude");
+    c.atual("a", ATUAL);
+    let central = Central::iniciar(c.config(&["a"]), ajustes()).unwrap();
+    let porta = central.endereco().port();
+    // Outra configuração, com a escuta "qualquer" (o --saude conecta no loopback) e um work que
+    // ainda não existe: o --saude não cria pasta.
+    let outro = Cenario::novo("saude-cfg");
+    let p = outro.raiz.join("central.json");
+    fs::write(
+        &p,
+        outro
+            .json(&["a"], RSYNC, &["10.0.0.0/8"])
+            .replace("127.0.0.1:0", &format!("0.0.0.0:{porta}")),
+    )
+    .unwrap();
+    let saude = |extra: &[&str]| {
+        Command::new(BIN_PRODUCAO)
+            .args(["--saude", "--config", p.to_str().unwrap()])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let o = saude(&[]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["maquinas"], 1);
+    assert!(!outro.work().exists() && !outro.storage().exists());
+    // Com --uma-vez junto: uso.
+    assert_eq!(saude(&["--uma-vez"]).status.code(), Some(2));
+    central.parar();
+    // Ninguém na porta: 1, com o motivo no stderr.
+    let o = saude(&[]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--saude"));
+    // Configuração inválida: 2.
+    fs::write(&p, b"{\"v\":1}").unwrap();
+    assert_eq!(saude(&[]).status.code(), Some(2));
+}
+
+#[test]
+fn saude_recusa_resposta_que_nao_e_200() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let porta = l.local_addr().unwrap().port();
+    let servidor = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let mut b = [0u8; 1024];
+        let _ = s.read(&mut b);
+        let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 11\r\n\r\n{\"ok\":true}");
+    });
+    let c = Cenario::novo("saude-403");
+    let p = c.raiz.join("central.json");
+    fs::write(
+        &p,
+        c.json(&["a"], RSYNC, &["10.0.0.0/8"])
+            .replace("127.0.0.1:0", &format!("127.0.0.1:{porta}")),
+    )
+    .unwrap();
+    let o = Command::new(BIN_PRODUCAO)
+        .args(["--saude", "--config", p.to_str().unwrap()])
+        .output()
+        .unwrap();
+    servidor.join().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("403"));
+}
+
+#[test]
+fn versao_imprime_a_versao_do_binario() {
+    let o = Command::new(BIN_PRODUCAO).arg("--versao").output().unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    let s = String::from_utf8(o.stdout).unwrap();
+    assert_eq!(s, format!("nexobar {}\n", nexobar_central::VERSAO));
+    let o = Command::new(BIN_PRODUCAO)
+        .args(["--versao", "--uma-vez"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+}
