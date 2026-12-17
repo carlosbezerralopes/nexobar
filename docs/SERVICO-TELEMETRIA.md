@@ -98,7 +98,7 @@ Exemplo normativo: `servico-padrao.json`.
 - `gpu` e `ssd` trazem o primeiro dispositivo; `gpus[]` e `discos[]` trazem todos, com o `id` do indicador.
 - Windows, primeira entrega: o que o coletor já lê, mais `uptime_s` e `claude_sessoes`. `top_cpu` e `ventoinhas_rpm` ficam ausentes.
 - Linux: `load1`, `swap_gb`, `top_cpu`, `gpu.processos`, `ventoinhas_rpm` e `claude_sessoes` vêm do serviço. Os blocos `fila`, `zscaler`, `ltx` e `perfil` são da infraestrutura do `~/.agents` e chegam por complementos.
-- `discos[].nome` no Windows é a letra com dois-pontos, sem barra (`C:`). `gpu.processos[].nome` leva só o nome base do executável, nunca o caminho. `top_cpu[].cmd` não leva caminho pessoal.
+- `discos[].nome` no Windows é a letra com dois-pontos, sem barra (`C:`), no serviço previsto. O exportador opt-in do NexoBar Windows (`windows/core/TelemetryExport.cs`) grava o nome do indicador (`SSD`, `HD`) e não exporta `claude_sessoes`. `gpu.processos[].nome` leva só o nome base do executável, nunca o caminho. `top_cpu[].cmd` não leva caminho pessoal.
 - Windows: o encoder padrão do `System.Text.Json` escreve ASCII com `\uXXXX`. O texto passa íntegro pelo SSH com `pwsh`.
 
 ## 6. `ia.json`

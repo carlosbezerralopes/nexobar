@@ -493,6 +493,8 @@ using (var doc = JsonDocument.Parse(exported))
     foreach (string forbidden in new[] { "ia", "claude", "top_cpu", "ventoinhas_rpm", "claude_sessoes", "windows", "Plan" })
         Check(!root.TryGetProperty(forbidden, out _), "export never carries " + forbidden);
 }
+string shuffled = TelemetryExport.Build(exportReadings.Reverse().Append(exportReadings[0]).Take(exportReadings.Length).ToArray(), "host-exemplo-win", exportNow, 86400.9, "nexobar-windows/0.7.1");
+Check(shuffled == exported, "export is identical whatever the order of the readings (ssd, gpu:N ids stable)");
 Check(!exported.Contains("Max") && !exported.Contains("Sessão"), "export never carries AI quota or plan text");
 var edge = TelemetryExport.Build([new("cpu", "CPU", exportNow, double.NaN, double.PositiveInfinity), new("memory", "RAM", exportNow.AddSeconds(-16), 10, UsedBytes: 1, TotalBytes: 2),
     new("gpu:/gpu-amd/0", "GPU", exportNow, Unavailable: "sensores inacessíveis"), new("disk:0", "SSD", exportNow, null, null, 10, 5)], "h", exportNow, null, "p");
@@ -507,6 +509,14 @@ string exportDirectory = Path.Combine(directory, "export-state", ".local", "stat
 string exportFile = Path.Combine(exportDirectory, "atual.json");
 Check(TelemetryExport.Write(exportFile, exported) && File.ReadAllText(exportFile) == exported && !File.Exists(exportFile + ".new"), "export write creates the folder and leaves no temporary file");
 Check(TelemetryExport.Write(exportFile, edge) && File.ReadAllText(exportFile) == edge && Directory.GetFiles(exportDirectory).Length == 1, "export write replaces the file in place");
+Check(!TelemetryExport.RemoveOwn(Path.Combine(exportDirectory, "inexistente.json")), "removing a missing export file is a no-op");
+string foreignFile = Path.Combine(exportDirectory, "alheio.json");
+File.WriteAllText(foreignFile, "{\"v\":1,\"produtor\":\"telemetria.sh\"}\n");
+Check(!TelemetryExport.RemoveOwn(foreignFile) && File.Exists(foreignFile), "export cleanup never deletes a file written by another producer");
+File.WriteAllText(Path.Combine(exportDirectory, "lixo.json"), "nao e json");
+Check(!TelemetryExport.RemoveOwn(Path.Combine(exportDirectory, "lixo.json")), "export cleanup ignores a non-JSON file");
+Check(TelemetryExport.Write(exportFile, exported) && TelemetryExport.RemoveOwn(exportFile) && !File.Exists(exportFile), "export cleanup removes the file this exporter wrote");
+Check(TelemetryExport.Write(exportFile, exported), "export write after cleanup");
 File.WriteAllBytes(exportFile + ".new", []);
 using (var lockHandle = new FileStream(exportFile, FileMode.Open, FileAccess.Read, FileShare.None))
 {

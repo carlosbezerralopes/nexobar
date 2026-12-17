@@ -40,7 +40,6 @@ internal sealed class BarWindow : Window, IDisposable
     private readonly string? exportOverride;
     private readonly string exportDefault;
     private readonly DispatcherTimer exportTimer;
-    private string? exportedPath;
     internal BarWindow(string directory, bool isolated = false, string? exportTelemetryPath = null)
     {
         this.isolated = isolated;
@@ -82,6 +81,8 @@ internal sealed class BarWindow : Window, IDisposable
     {
         // Create the message hooks without briefly showing a disabled bar.
         new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
+        // A file left by a previous run would look live on the Mac: with the option off, remove the one this exporter wrote.
+        if (exportOverride is null && !preferences.ExportTelemetry) _ = Task.Run(() => StopExport(exportDefault));
         if (preferences.Displays.BarEnabled) Show(); else Tick();
     }
     private void Tick()
@@ -104,7 +105,11 @@ internal sealed class BarWindow : Window, IDisposable
         Render();
         detail?.Refresh();
     }
-    // Opt-in: only the latest physical readings, no history; turning it off removes the file this process wrote.
+    // Opt-in: only the latest physical readings, no history. Writes and deletes share one lock and one flag, so a slow
+    // write never recreates the file after it was removed; a leftover file would look live on the Mac, so Quit and
+    // turning the option off delete it (only if this exporter wrote it).
+    private readonly object exportLock = new();
+    private bool exportActive;
     private void ExportTelemetry()
     {
         if (disposed) return;
@@ -112,7 +117,7 @@ internal sealed class BarWindow : Window, IDisposable
         string path = exportOverride ?? exportDefault;
         if (!enabled)
         {
-            if (exportedPath is { } old) { exportedPath = null; _ = Task.Run(() => { try { File.Delete(old); } catch (Exception) { } }); }
+            if (exportActive) _ = Task.Run(() => StopExport(path));
             return;
         }
         string json;
@@ -123,9 +128,9 @@ internal sealed class BarWindow : Window, IDisposable
                 "nexobar-windows/" + (version is null ? "0" : $"{version.Major}.{version.Minor}.{version.Build}"));
         }
         catch (Exception) { return; }
-        exportedPath = path;
-        _ = Task.Run(() => TelemetryExport.Write(path, json));
+        _ = Task.Run(() => { lock (exportLock) { exportActive = true; TelemetryExport.Write(path, json); } });
     }
+    private void StopExport(string path) { lock (exportLock) { exportActive = false; TelemetryExport.RemoveOwn(path); } }
     private async Task ReadSensors()
     {
         try
@@ -363,7 +368,7 @@ internal sealed class BarWindow : Window, IDisposable
     public void Dispose()
     {
         if (disposed) return;
-        disposed = true; refresh.Stop(); exportTimer.Stop(); lifetime.Cancel(); ai.Dispose(); docking?.Dispose(); displayBridge.Dispose(); indicatorTray.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
+        disposed = true; refresh.Stop(); exportTimer.Stop(); StopExport(exportOverride ?? exportDefault); lifetime.Cancel(); ai.Dispose(); docking?.Dispose(); displayBridge.Dispose(); indicatorTray.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
         // Sensor update owns the hardware lock; disposal runs off-dispatcher and cannot freeze shutdown.
         _ = Task.Run(hardware.Dispose);
         detail?.Close(); settings?.Close();

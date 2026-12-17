@@ -19,8 +19,10 @@ public static class TelemetryExport
         var fresh = readings.Where(r => r.Unavailable is null && (now - r.CapturedAt).Duration() <= MaxAge).ToArray();
         var cpu = fresh.FirstOrDefault(r => r.Id == "cpu");
         var memory = fresh.FirstOrDefault(r => r.Id == "memory");
-        var disks = fresh.Where(r => r.Id.StartsWith("disk:", StringComparison.Ordinal)).ToArray();
-        var gpus = fresh.Where(r => r.Id.StartsWith("gpu:", StringComparison.Ordinal)).ToArray();
+        // Stable order whatever the enumeration order of the caller: disks by disk number, GPUs by backend id.
+        var disks = fresh.Where(r => r.Id.StartsWith("disk:", StringComparison.Ordinal))
+            .OrderBy(r => int.TryParse(r.Id.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : int.MaxValue).ThenBy(r => r.Id, StringComparer.Ordinal).ToArray();
+        var gpus = fresh.Where(r => r.Id.StartsWith("gpu:", StringComparison.Ordinal)).OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
         // The first GPU of the contract is the dedicated one when there is one; ids follow the enumeration order.
         var mainGpu = gpus.FirstOrDefault(g => !g.Id.Contains("integrated", StringComparison.OrdinalIgnoreCase)) ?? gpus.FirstOrDefault();
         using var stream = new MemoryStream();
@@ -83,6 +85,21 @@ public static class TelemetryExport
             try { File.Delete(temporary); } catch (Exception) { }
             return false;
         }
+    }
+
+    // Deletes the file only when this exporter wrote it (produtor nexobar-windows/...): a stale file would look live to the Mac.
+    public static bool RemoveOwn(string path)
+    {
+        try
+        {
+            if (!File.Exists(path) || new FileInfo(path).Length > MaxBytes) return false;
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("produtor", out var producer) ||
+                producer.ValueKind != JsonValueKind.String || producer.GetString() is not { } text || !text.StartsWith("nexobar-windows/", StringComparison.Ordinal)) return false;
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return false; }
     }
 
     static double? Gb(ulong? bytes) => bytes is { } b ? b / 1073741824d : null;
