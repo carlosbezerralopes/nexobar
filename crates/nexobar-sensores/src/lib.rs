@@ -43,7 +43,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::SensoresLinux;
 #[cfg(windows)]
-pub use windows::SensoresWindows;
+pub use windows::{SensoresWindows, discos_fisicos};
 
 #[cfg(target_os = "macos")]
 pub use macos::SensoresMacos;

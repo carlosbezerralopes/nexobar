@@ -238,6 +238,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexobar-sensores-cpu"
+version = "0.0.0"
+dependencies = [
+ "nexobar-sensores",
+ "serde",
+ "serde_json",
+ "windows-sys",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

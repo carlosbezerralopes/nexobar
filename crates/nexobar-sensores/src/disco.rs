@@ -107,6 +107,48 @@ pub fn temperatura_valida(t: f64) -> Option<f64> {
     (t.is_finite() && t > -20.0 && t < 150.0).then_some(t)
 }
 
+/// Disco físico (`PhysicalDrive<n>`) com modelo e temperatura, como o serviço elevado o publica
+/// no pipe `NexoBar.Sensors.v1`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiscoFisico {
+    /// Número do disco físico, entre 0 e 31.
+    pub numero: u32,
+    /// Modelo lido do `STORAGE_DEVICE_DESCRIPTOR`, se houver.
+    pub modelo: Option<String>,
+    /// Temperatura em °C, se válida.
+    pub temperatura: Option<f64>,
+}
+
+/// Modelo do disco a partir do `STORAGE_DEVICE_DESCRIPTOR` (propriedade 0): fabricante e
+/// produto, em ASCII terminado em NUL nos deslocamentos dos campos 12 e 16. O fabricante
+/// genérico `NVMe` (e o vazio) fica de fora; o produto já traz a marca nesses casos.
+pub fn modelo_do_descritor(b: &[u8]) -> Option<String> {
+    let texto = |campo: usize| -> Option<String> {
+        let inicio = u32::from_le_bytes(b.get(campo..campo + 4)?.try_into().ok()?) as usize;
+        if inicio == 0 || inicio >= b.len() {
+            return None;
+        }
+        let fim = b[inicio..]
+            .iter()
+            .position(|&c| c == 0)
+            .map_or(b.len(), |n| inicio + n);
+        let t: String = b[inicio..fim]
+            .iter()
+            .filter(|c| c.is_ascii_graphic() || **c == b' ')
+            .map(|&c| char::from(c))
+            .collect();
+        let t = t.trim().to_owned();
+        (!t.is_empty()).then_some(t)
+    };
+    let produto = texto(16)?;
+    match texto(12) {
+        Some(f) if !f.eq_ignore_ascii_case("nvme") && !produto.starts_with(&f) => {
+            Some(format!("{f} {produto}"))
+        }
+        _ => Some(produto),
+    }
+}
+
 fn medida(v: f64) -> Nulavel<Medida> {
     Nulavel::Valor(Medida((v * 10.0).round() / 10.0))
 }
@@ -179,6 +221,53 @@ pub fn montar(discos: &[DiscoLido]) -> (Nulavel<Ssd>, Option<Vec<Disco>>) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    fn descritor(fabricante: &[u8], produto: &[u8]) -> Vec<u8> {
+        let mut b = vec![0u8; 40];
+        let f = b.len();
+        b.extend_from_slice(fabricante);
+        b.push(0);
+        let p = b.len();
+        b.extend_from_slice(produto);
+        b.push(0);
+        if !fabricante.is_empty() {
+            b[12..16].copy_from_slice(&(f as u32).to_le_bytes());
+        }
+        b[16..20].copy_from_slice(&(p as u32).to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn modelo_do_descritor_junta_fabricante_e_produto() {
+        assert_eq!(
+            modelo_do_descritor(&descritor(b"NVMe", b"Samsung SSD 9100 PRO 2TB   ")).as_deref(),
+            Some("Samsung SSD 9100 PRO 2TB")
+        );
+        assert_eq!(
+            modelo_do_descritor(&descritor(b"", b"ADATA SM2P41D3")).as_deref(),
+            Some("ADATA SM2P41D3")
+        );
+        assert_eq!(
+            modelo_do_descritor(&descritor(b"SanDisk ", b"Ultra")).as_deref(),
+            Some("SanDisk Ultra")
+        );
+        assert_eq!(
+            modelo_do_descritor(&descritor(b"WDC", b"WDC WD10EZEX")).as_deref(),
+            Some("WDC WD10EZEX")
+        );
+    }
+
+    #[test]
+    fn modelo_do_descritor_recusa_deslocamento_invalido_e_controle() {
+        let mut b = descritor(b"", b"X");
+        b[16..20].copy_from_slice(&9999u32.to_le_bytes());
+        assert_eq!(modelo_do_descritor(&b), None);
+        assert_eq!(modelo_do_descritor(&[0u8; 8]), None);
+        assert_eq!(
+            modelo_do_descritor(&descritor(b"", b"\x07Disco\x1b")).as_deref(),
+            Some("Disco")
+        );
+    }
 
     fn c(lido: i64, escrito: i64, ocioso: i64, consulta: i64) -> Contadores {
         Contadores {
