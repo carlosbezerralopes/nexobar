@@ -1326,7 +1326,7 @@ mod testes {
         let unidade =
             |tel: &str| linux::unidade(Path::new("/b/x"), Some(Path::new(tel)), None).unwrap();
         let sem_opcoes = Opcoes::default();
-        let ler = linux::ambiente_da_unidade;
+        let ler: fn(&str) -> ParDePastas = |t| linux::ambiente_da_unidade(t, None);
         let herdar = |o: &Opcoes| escolher_pastas(o, &herdadas_de_arquivos(&[&nova, &antiga], ler));
         // Nada instalado: sem pastas.
         assert_eq!(herdar(&sem_opcoes), (None, None));
