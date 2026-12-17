@@ -76,6 +76,13 @@ internal static class Program
             }
             catch (Exception) { return 1; }
         }
+        string? exportPath = null;
+        int exportIndex = Array.IndexOf(args, "--export-telemetry");
+        if (exportIndex >= 0)
+        {
+            if (exportIndex + 1 >= args.Length || !Path.IsPathFullyQualified(args[exportIndex + 1])) return 2;
+            exportPath = args[exportIndex + 1];
+        }
         var parsed = AppCommand.FromArgs(args);
         if (parsed.Kind == AppCommandParseKind.Invalid) return 2;
         string? isolation = dataIndex >= 0 ? AppCommandChannel.IsolationKey(directory) : null;
@@ -92,7 +99,7 @@ internal static class Program
         // The server listens before the bar is built (a cold start can take seconds); queued commands run once app.Run() pumps the dispatcher, after bar exists.
         BarWindow? bar = null;
         using var server = new AppCommandServer(command => app.Dispatcher.BeginInvoke(() => bar?.Execute(command)), isolation);
-        using var window = new BarWindow(directory, dataIndex >= 0);
+        using var window = new BarWindow(directory, dataIndex >= 0, exportPath);
         bar = window;
         app.Exit += (_, _) => window.Dispose();
         window.Start();

@@ -34,7 +34,7 @@ public sealed class MainPlugin : WidgetPluginBase, IConfigurableWidgetPlugin, IW
     public override string Id => WidgetGroups.PluginId(group);
     // Catalog items are generic slots; the content comes from the NexoBar app.
     public override string Name => "NexoBar · Slot " + WidgetGroups.DefaultSlot(group);
-    public override string Version => "0.7.3";
+    public override string Version => "0.7.4";
     public override int PreviewLogicalWidth => instanceSettings.EffectiveWidth(snapshot?.WidgetOptions.Width ?? settingsVisualOptions?.WidgetOptions.Width);
     public override int FlyoutWidth => 390;
     public override int FlyoutHeight => 420;

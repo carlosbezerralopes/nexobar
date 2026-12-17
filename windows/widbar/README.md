@@ -1,4 +1,4 @@
-# NexoBar para WidBar — companion 0.7.3
+# NexoBar para WidBar — companion 0.7.4
 
 O patch permite a consulta inicial da ponte quando o host inicia com preview oculto e o estado habilitado ainda é desconhecido. Depois da primeira resposta, preserva a política de habilitação/visibilidade. Essa correção de bootstrap não comprova a causa de oclusão ou visibilidade na taskbar; seu aceite nativo é separado.
 
@@ -50,7 +50,7 @@ O certificado `CN=NexoBar` (autoassinado, assinatura de código, 10 anos) tem a 
 
 ```powershell
 pwsh -NoProfile -File windows/widbar/build.ps1 -ArtifactsDirectory <pasta>
-pwsh -NoProfile -File windows/widbar/sign.ps1 -ArtifactsDirectory <pasta> -Package <pasta>/NexoBar-WidBar-x64-unsigned.msix -Output <pasta>/NexoBar-WidBar-x64-0.7.3-signed.msix
+pwsh -NoProfile -File windows/widbar/sign.ps1 -ArtifactsDirectory <pasta> -Package <pasta>/NexoBar-WidBar-x64-unsigned.msix -Output <pasta>/NexoBar-WidBar-x64-0.7.4-signed.msix
 ```
 
 Use a mesma `-ArtifactsDirectory` nos dois comandos. O `sign.ps1` procura o `signtool.exe` x64 primeiro na pasta `nuget` dentro dela (o pacote restaurado pelo build), depois em `NUGET_PACKAGES`, em `~/.nuget/packages` e no Windows Kits. Sem o parâmetro, usa a pasta do `-Package` quando ela tem `nuget`; senão, `TEMP/NexoBar/widbar-build`. Se nenhum lugar tiver a ferramenta, a mensagem lista os lugares procurados. Para conferir só a ferramenta, sem ler o cofre, rode `sign.ps1 -ArtifactsDirectory <pasta> -ResolveToolOnly`: ele imprime `signTool` e `source` e sai.

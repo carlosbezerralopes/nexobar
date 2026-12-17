@@ -22,7 +22,7 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$CertificateThumbprint,
     [string]$ArtifactsDirectory,
-    [string]$Version = '0.7.3',
+    [string]$Version = '0.7.4',
     [string]$TimestampUrl = 'http://timestamp.digicert.com',
     [string]$SignToolPath,
     [switch]$SkipSigning
