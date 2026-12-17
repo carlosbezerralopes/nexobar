@@ -106,7 +106,7 @@ Só os recursos com código no Mac em `main`. "Sem tela" quer dizer que não é 
 | `QuotaBarLayout.primary` removido (DP13). O valor salvo `primary` migra para o layout horizontal; os demais campos de `appearance.json` ficam. | `StatusStrip.swift`, `Appearance.swift`, `PreferencesTests` |
 | `openSettings(page:)` abre numa página; `--settings-page <id>` e `--appearance light\|dark` servem às capturas. | `App.swift` |
 | Contas de IA mostra o que o app já faz: pastas das CLIs, aviso de renovação e estado de cada cliente. Várias contas ficam para o serviço. | `AccountsPage` |
-| Widgets é a página das posições do widget dos workers (`posicoes.json`). Clicar num cartão abre esta página na posição clicada, em vez da janela `WorkerPositionView`, que saiu. | `WidgetsPage` (`Settings/WidgetsPage.swift`), `SettingsNavigation.openWidget(position:)` |
+| Widgets é a página da ordem do app para os widgets dos workers sem escolha própria e do apelido e das contas de IA de cada PC, que valem em todos (`posicoes.json`). A escolha das máquinas é de cada widget, em Editar widget. Clicar num cartão abre esta página na posição ou na máquina clicada, em vez da janela `WorkerPositionView`, que saiu. | `WidgetsPage` (`Settings/WidgetsPage.swift`), `SettingsNavigation.openWidget(position:)` e `openWidget(machine:)` |
 
 ## 5. Pendências
 
@@ -119,7 +119,7 @@ Só os recursos com código no Mac em `main`. "Sem tela" quer dizer que não é 
 
 **Página Widgets.** Duas partes: o widget dos workers (posição de cada cartão, PC, apelido e contas de IA, e "Acordar" quando o PC está desligado) e o widget da fila, sem opções. A página não grava a cada tecla: o editor de posição tem **Salvar** (exceção à regra "sem Aplicar" da seção 1; sem ele, o apelido regravaria o arquivo e recarregaria o widget a cada letra). Salvar grava `posicoes.json` no formato de sempre e recarrega o widget dos workers. "Acordar" não fecha as configurações.
 
-**Clique num cartão.** `nexobar://workers/posicao/<n>` seleciona a posição e abre a página Widgets (`openSettings(page: .widgets)`). A URL, o `posicoes.json` e o widget não mudam.
+**Clique num cartão.** `nexobar://workers/posicao/<n>` seleciona a posição e abre a página Widgets (`openSettings(page: .widgets)`). `nexobar://workers/maquina/<nome>`, do cartão de um widget com escolha própria de máquinas, abre a mesma página com o apelido e as contas dessa máquina. A URL antiga, o `posicoes.json` e o widget sem escolha não mudam.
 
 **Menu de contexto (`showContext`, `App.swift`).** Itens comuns no fim, nesta ordem: "Personalizar…", "Atualizar Claude", "Reler cotas", "Sair".
 
