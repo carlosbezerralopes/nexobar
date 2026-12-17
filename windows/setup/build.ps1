@@ -108,7 +108,7 @@ try {
     $env:TELEMETRIA_DIR = Join-Path $smoke 'tel'; $env:NEXOBAR_CONFIG = Join-Path $smoke 'cfg'
     $run = Start-Process -FilePath (Join-Path $nucleoStage 'nexobar-servico.exe') -ArgumentList 'servico', '--uma-vez', '--sintetico' -Wait -PassThru -WindowStyle Hidden
     if ($run.ExitCode -ne 0) { throw "nexobar-servico.exe servico --uma-vez --sintetico saiu com $($run.ExitCode)." }
-    if ((Get-Content -LiteralPath (Join-Path $env:TELEMETRIA_DIR 'estado.json') -Raw | ConvertFrom-Json).produtor -ne 'nexobar/0.7.3 (windows)') { throw 'produtor do núcleo diferente de nexobar/0.7.3 (windows).' }
+    if ((Get-Content -LiteralPath (Join-Path $env:TELEMETRIA_DIR 'estado.json') -Raw | ConvertFrom-Json).produtor -ne 'nexobar/0.7.4 (windows)') { throw 'produtor do núcleo diferente de nexobar/0.7.4 (windows).' }
 }
 finally { $env:TELEMETRIA_DIR, $env:NEXOBAR_CONFIG = $savedTel, $savedCfg; Remove-Item -LiteralPath $smoke -Recurse -Force -ErrorAction SilentlyContinue }
 if (Test-Path -LiteralPath (Join-Path $NucleoDirectory 'LICENCAS-RUST.txt')) { Copy-Item -LiteralPath (Join-Path $NucleoDirectory 'LICENCAS-RUST.txt') -Destination $nucleoStage } else { throw 'LICENCAS-RUST.txt ausente do núcleo.' }
@@ -132,7 +132,7 @@ Get-ChildItem -LiteralPath (Join-Path $PortableDirectory 'licenses') -File | Whe
 $entries = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName | ForEach-Object {
     [ordered]@{ Path = [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\','/'); Bytes = $_.Length; Sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
-$manifest = [ordered]@{ SchemaVersion=1; Version='0.7.3'; Architecture='x64'; CompanionName='NexoBar.Widget'; CompanionPublisher='CN=NexoBar'; CompanionVersion=$companionVersion; Files=$entries }
+$manifest = [ordered]@{ SchemaVersion=1; Version='0.7.4'; Architecture='x64'; CompanionName='NexoBar.Widget'; CompanionPublisher='CN=NexoBar'; CompanionVersion=$companionVersion; Files=$entries }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $context 'manifest.json') -Encoding utf8NoBOM
 $output = [IO.Compression.ZipFile]::Open((Join-Path $context 'payload.zip'), [IO.Compression.ZipArchiveMode]::Create)
 try { foreach ($file in Get-ChildItem -LiteralPath $stage -Recurse -File) { [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($output, $file.FullName, [IO.Path]::GetRelativePath($stage,$file.FullName).Replace('\','/'), [IO.Compression.CompressionLevel]::Optimal) | Out-Null } }
@@ -149,4 +149,4 @@ $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = Join-Path $ArtifactsDirectory 'runtime-ext
 Write-Host 'Verificando payload e assinatura MSIX incorporados (sem instalação)…'
 $verification = Start-Process -FilePath $exe -ArgumentList '--verify-embedded-payload' -WindowStyle Hidden -PassThru -Wait -RedirectStandardOutput (Join-Path $ArtifactsDirectory 'embedded-verification.json') -RedirectStandardError (Join-Path $ArtifactsDirectory 'embedded-verification-error.txt')
 if ($verification.ExitCode -ne 0) { throw "Payload incorporado recusado: $($verification.ExitCode). Leia embedded-verification-error.txt." }
-[ordered]@{ exe=$exe; bytes=(Get-Item -LiteralPath $exe).Length; sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant(); version='0.7.3'; selfContained=$true; singleFile=$true; signedExe=$false; payloadContext=$context; embeddedVerification=(Get-Content -Raw (Join-Path $ArtifactsDirectory 'embedded-verification.json')); deployment='não executado; Store/MSIX/trust simulados no harness' } | ConvertTo-Json -Depth 6 | Tee-Object -FilePath (Join-Path $ArtifactsDirectory 'build-result.json')
+[ordered]@{ exe=$exe; bytes=(Get-Item -LiteralPath $exe).Length; sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant(); version='0.7.4'; selfContained=$true; singleFile=$true; signedExe=$false; payloadContext=$context; embeddedVerification=(Get-Content -Raw (Join-Path $ArtifactsDirectory 'embedded-verification.json')); deployment='não executado; Store/MSIX/trust simulados no harness' } | ConvertTo-Json -Depth 6 | Tee-Object -FilePath (Join-Path $ArtifactsDirectory 'build-result.json')
