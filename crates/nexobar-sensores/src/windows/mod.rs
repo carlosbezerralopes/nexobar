@@ -53,6 +53,22 @@ impl Default for SensoresWindows {
     }
 }
 
+/// Discos físicos `PhysicalDrive0` a `PhysicalDrive31` com modelo e temperatura
+/// (`StorageDeviceTemperatureProperty`), abertos com acesso 0. Os números ausentes ficam de fora.
+/// Serve ao serviço elevado `nexobar-sensores-cpu`, que publica os discos no pipe v1.
+pub fn discos_fisicos() -> Vec<crate::disco::DiscoFisico> {
+    (0..32)
+        .filter_map(|numero| {
+            let sonda = disco::Sonda::abrir(numero)?;
+            Some(crate::disco::DiscoFisico {
+                numero,
+                modelo: sonda.modelo(),
+                temperatura: sonda.temperatura(),
+            })
+        })
+        .collect()
+}
+
 impl SensoresWindows {
     /// Abre as fontes e toma a primeira amostra de CPU, PDH e discos. NVML e PDH são
     /// opcionais: sem eles, os campos que dependem deles ficam ausentes.
@@ -62,7 +78,7 @@ impl SensoresWindows {
             nome_cpu: sistema::nome_cpu(),
             temperatura_cpu: None,
             pdh: pdh::Pdh::abrir(),
-            nvml: nvml::Nvml::abrir(),
+            nvml: nvml::abrir(),
             tiques_sem_nvml: Some(0),
             processos: processos::Processos::default(),
             contadores: HashMap::new(),
@@ -192,7 +208,7 @@ impl SensoresWindows {
             *n += 1;
             if *n >= TIQUES_ENTRE_TENTATIVAS_NVML {
                 *n = 0;
-                self.nvml = nvml::Nvml::abrir();
+                self.nvml = nvml::abrir();
             }
         }
         let adaptadores = filtrar_e_ordenar(d3dkmt::enumerar());

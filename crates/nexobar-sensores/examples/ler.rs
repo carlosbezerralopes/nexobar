@@ -1,17 +1,27 @@
-//! Lê os sensores do Windows duas vezes e grava um `atual.json` (host fictício) na pasta dada,
-//! ou o imprime. Serve para conferir o formato com `scripts/conferir-telemetria.py`.
+//! Lê os sensores do Windows ou do macOS duas vezes e grava um `atual.json` (host fictício) na
+//! pasta dada, ou o imprime. Serve para conferir o formato com `scripts/conferir-telemetria.py`.
 //!
 //! `cargo run -p nexobar-sensores --example ler -- [pasta]`
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn main() {
     use nexobar_contrato::atual::Atual;
     use nexobar_contrato::nulavel::Nulavel;
     use nexobar_motor::Sensores;
-    use nexobar_sensores::SensoresWindows;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    let mut s = SensoresWindows::novo().com_servico_de_sensores();
+    #[cfg(windows)]
+    let (mut s, host, produtor) = (
+        nexobar_sensores::SensoresWindows::novo().com_servico_de_sensores(),
+        "host-exemplo-win",
+        "nexobar/0.0.0 (windows)",
+    );
+    #[cfg(target_os = "macos")]
+    let (mut s, host, produtor) = (
+        nexobar_sensores::SensoresMacos::novo(),
+        "host-exemplo-mac",
+        "nexobar/0.0.0 (macos)",
+    );
     std::thread::sleep(Duration::from_secs(2));
     let _descartada = s.ler();
     std::thread::sleep(Duration::from_secs(2));
@@ -22,10 +32,10 @@ fn main() {
     let atual = Atual {
         v: 1,
         rev: Some(2),
-        host: "host-exemplo-win".into(),
+        host: host.into(),
         ts,
         hora: Some("2026-12-14T16:00:00-03:00".into()),
-        produtor: Some("nexobar/0.0.0 (windows)".into()),
+        produtor: Some(produtor.into()),
         cadencia_s: Some(5),
         cpu: l.cpu,
         ram: l.ram,
@@ -33,6 +43,7 @@ fn main() {
         gpu: l.gpu,
         gpus: l.gpus,
         discos: l.discos,
+        ventoinhas_rpm: l.ventoinhas_rpm,
         top_cpu: l.top_cpu,
         uptime_s: l.uptime_s,
         ia: Nulavel::Ausente,
@@ -49,7 +60,7 @@ fn main() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
-    eprintln!("só no Windows");
+    eprintln!("só no Windows e no macOS");
 }

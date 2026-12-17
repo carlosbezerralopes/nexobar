@@ -6,11 +6,17 @@ mod windows;
 #[cfg(windows)]
 pub(crate) use windows::{Grupo, Trabalho, consultar};
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+#[allow(unsafe_code)]
+mod unix;
+#[cfg(unix)]
+pub(crate) use unix::{Grupo, Trabalho, consultar};
+
+#[cfg(not(any(windows, unix)))]
 mod outro {
     use crate::{Cancelamento, Consulta, ErroPty, Observador, Pty};
 
-    /// Sem terminal nesta plataforma até a unidade R2c.
+    /// Sem terminal nesta plataforma.
     #[derive(Debug)]
     pub(crate) struct Trabalho;
 
@@ -18,7 +24,6 @@ mod outro {
         pub(crate) fn matar(&self, _codigo: u32) {}
     }
 
-    /// Sem Job nesta plataforma: o `nexobar-ia` usa o grupo de processos do Unix.
     #[derive(Debug)]
     pub(crate) struct Grupo;
 
@@ -45,5 +50,5 @@ mod outro {
         Err(ErroPty::NaoSuportado)
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 pub(crate) use outro::{Grupo, Trabalho, consultar};

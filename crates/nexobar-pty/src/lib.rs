@@ -7,7 +7,10 @@
 //!
 //! - Windows: porta de `windows/app/ClaudeConPty.cs` (ConPTY, processo suspenso num Job com
 //!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, drenagem concorrente, ordem de encerramento).
-//! - Unix: unidade R2c. Até lá, [`Pty::consultar`] devolve [`ErroPty::NaoSuportado`].
+//! - Unix (Linux e macOS): pty do sistema (`posix_openpt`), cliente em sessão e grupo de processos
+//!   próprios (`setsid`), drenagem concorrente com `poll`, encerramento por `SIGKILL` ao grupo.
+//!   Sem `fork` manual: o `std::process::Command` faz o `fork` e o `exec`.
+//! - Outros sistemas: [`Pty::consultar`] devolve [`ErroPty::NaoSuportado`].
 //!
 //! A leitura da tela (emulador, telas bloqueadas, parser das cotas) é do `nexobar-ia`. Este crate
 //! só transporta bytes.
@@ -208,7 +211,7 @@ impl Cancelamento {
 pub struct Pty {
     registro: Mutex<Registro>,
     encerrado: AtomicBool,
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
     proximo: AtomicU64,
 }
 
@@ -260,13 +263,13 @@ impl Pty {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
     fn foi_encerrado(&self) -> bool {
         self.encerrado.load(Ordering::SeqCst)
     }
 
     /// Registra o trabalho. Falha se o registro já foi encerrado.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
     fn registrar(&self, trabalho: Arc<sys::Trabalho>) -> Result<u64, ErroPty> {
         let mut r = self.registro();
         if r.encerrado {
@@ -277,7 +280,7 @@ impl Pty {
         Ok(id)
     }
 
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
     fn remover(&self, id: u64) {
         let removido = self.registro().trabalhos.remove(&id);
         drop(removido);
@@ -292,30 +295,46 @@ impl Drop for Pty {
 
 /// Bloco de ambiente do cliente: o do processo atual, sem `CI` nem
 /// `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, com `CLAUDE_CONFIG_DIR` da conta (ou sem ela),
-/// `TERM`, `DISABLE_AUTOUPDATER`, `IA_CONTAS_COLETA` e um `BROWSER` que não abre navegador. Chaves sem distinção de
-/// maiúsculas, em ordem (exigência do bloco Unicode do Windows).
+/// `TERM`, `DISABLE_AUTOUPDATER`, `IA_CONTAS_COLETA` e um `BROWSER` que não abre navegador. No Windows, as chaves
+/// não distinguem maiúsculas e saem em ordem sem caixa (exigência do bloco Unicode); no Unix, a
+/// caixa conta (`ci` não é `CI`) e a ordem é a dos bytes.
 pub fn ambiente(
     herdado: impl IntoIterator<Item = (OsString, OsString)>,
     config_dir: Option<&std::path::Path>,
 ) -> Vec<(OsString, OsString)> {
+    ambiente_para(herdado, config_dir, cfg!(windows))
+}
+
+/// [`ambiente`] com a regra de maiúsculas explícita: o Windows ignora a caixa das chaves, o
+/// Unix a respeita. No Unix, o `BROWSER` é `false` (sai sem abrir nada).
+pub fn ambiente_para(
+    herdado: impl IntoIterator<Item = (OsString, OsString)>,
+    config_dir: Option<&std::path::Path>,
+    ignora_caixa: bool,
+) -> Vec<(OsString, OsString)> {
+    let norm = |c: &str| {
+        if ignora_caixa {
+            c.to_uppercase()
+        } else {
+            c.to_string()
+        }
+    };
     let mut mapa: Vec<(String, OsString, OsString)> = Vec::new();
-    let mut por = |chave: OsString, valor: OsString| {
-        let k = chave.to_string_lossy().to_uppercase();
+    for (chave, valor) in herdado {
+        let k = norm(&chave.to_string_lossy());
         mapa.retain(|(c, _, _)| *c != k);
         mapa.push((k, chave, valor));
-    };
-    for (chave, valor) in herdado {
-        por(chave, valor);
     }
     for remover in [
         "CI",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
         "CLAUDE_CONFIG_DIR",
     ] {
-        mapa.retain(|(c, _, _)| c != remover);
+        let k = norm(remover);
+        mapa.retain(|(c, _, _)| *c != k);
     }
     let mut por = |chave: &str, valor: OsString| {
-        let k = chave.to_uppercase();
+        let k = norm(chave);
         mapa.retain(|(c, _, _)| *c != k);
         mapa.push((k, chave.into(), valor));
     };
@@ -327,7 +346,15 @@ pub fn ambiente(
     // Marca da coleta de IA (contrato, seção 2): os leitores de sessão ignoram o processo.
     por("IA_CONTAS_COLETA", "1".into());
     // A sessão nunca abre navegador: comando fixo que sai sem fazer nada.
-    por("BROWSER", "cmd.exe /d /c exit 1".into());
+    por(
+        "BROWSER",
+        if ignora_caixa {
+            "cmd.exe /d /c exit 1"
+        } else {
+            "false"
+        }
+        .into(),
+    );
     mapa.sort_by(|a, b| a.0.cmp(&b.0));
     mapa.into_iter().map(|(_, k, v)| (k, v)).collect()
 }
@@ -389,9 +416,9 @@ mod testes {
         );
     }
 
-    #[test]
-    fn ambiente_limpa_e_ordena() {
-        let herdado = vec![
+    /// Entrada comum dos testes de [`ambiente`]: uma variável por regra de limpeza.
+    fn herdado_de_teste() -> Vec<(OsString, OsString)> {
+        vec![
             ("Path".into(), "x".into()),
             ("ci".into(), "1".into()),
             ("CLAUDE_CONFIG_DIR".into(), "herdado".into()),
@@ -401,11 +428,23 @@ mod testes {
             ),
             ("TERM".into(), "dumb".into()),
             ("aaa".into(), "1".into()),
-        ];
-        let sem = ambiente(herdado.clone(), None);
-        let chaves: Vec<_> = sem.iter().map(|(k, _)| k.to_string_lossy()).collect();
+        ]
+    }
+
+    fn chaves(bloco: &[(OsString, OsString)]) -> Vec<String> {
+        bloco
+            .iter()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Regra do Windows (ConPTY): chaves sem distinção de maiúsculas, em ordem sem caixa, e
+    /// `ci` sai junto com `CI`.
+    #[test]
+    fn ambiente_windows_limpa_e_ordena_sem_caixa() {
+        let sem = ambiente_para(herdado_de_teste(), None, true);
         assert_eq!(
-            chaves,
+            chaves(&sem),
             [
                 "aaa",
                 "BROWSER",
@@ -416,8 +455,67 @@ mod testes {
             ]
         );
         assert!(sem.contains(&("TERM".into(), "xterm-256color".into())));
-        let com = ambiente(herdado, Some(std::path::Path::new("conta")));
+        assert!(sem.contains(&("BROWSER".into(), "cmd.exe /d /c exit 1".into())));
+        let com = ambiente_para(
+            herdado_de_teste(),
+            Some(std::path::Path::new("conta")),
+            true,
+        );
         assert!(com.contains(&("CLAUDE_CONFIG_DIR".into(), "conta".into())));
+    }
+
+    /// No Windows, `ambiente` aplica a regra acima.
+    #[cfg(windows)]
+    #[test]
+    fn ambiente_limpa_e_ordena() {
+        assert_eq!(
+            ambiente(herdado_de_teste(), None),
+            ambiente_para(herdado_de_teste(), None, true)
+        );
+    }
+
+    /// No Unix, as chaves distinguem a caixa: `ci` minúsculo fica (só `CI` sai) e a ordem é a dos
+    /// bytes, com as maiúsculas antes das minúsculas.
+    #[cfg(not(windows))]
+    #[test]
+    fn ambiente_limpa_e_ordena() {
+        let sem = ambiente(herdado_de_teste(), None);
+        assert_eq!(
+            chaves(&sem),
+            [
+                "BROWSER",
+                "DISABLE_AUTOUPDATER",
+                "IA_CONTAS_COLETA",
+                "Path",
+                "TERM",
+                "aaa",
+                "ci"
+            ]
+        );
+        assert!(sem.contains(&("TERM".into(), "xterm-256color".into())));
+        assert!(sem.contains(&("BROWSER".into(), "false".into())));
+        assert!(sem.contains(&("ci".into(), "1".into())));
+        let com = ambiente(herdado_de_teste(), Some(std::path::Path::new("conta")));
+        assert!(com.contains(&("CLAUDE_CONFIG_DIR".into(), "conta".into())));
+        assert_eq!(com.len(), sem.len() + 1);
+    }
+
+    #[test]
+    fn ambiente_unix_respeita_a_caixa() {
+        let herdado = vec![
+            ("Path".into(), "x".into()),
+            ("PATH".into(), "y".into()),
+            ("ci".into(), "1".into()),
+            ("CI".into(), "1".into()),
+            ("CLAUDE_CONFIG_DIR".into(), "herdado".into()),
+        ];
+        let r = ambiente_para(herdado, Some(std::path::Path::new("conta")), false);
+        assert!(r.contains(&("Path".into(), "x".into())));
+        assert!(r.contains(&("PATH".into(), "y".into())));
+        assert!(r.contains(&("ci".into(), "1".into())));
+        assert!(!r.iter().any(|(k, _)| k == "CI"));
+        assert!(r.contains(&("CLAUDE_CONFIG_DIR".into(), "conta".into())));
+        assert!(r.contains(&("BROWSER".into(), "false".into())));
     }
 
     #[test]

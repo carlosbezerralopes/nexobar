@@ -92,6 +92,7 @@ Preferências são gravadas localmente. Gráficos de hardware ficam em RAM; cota
 ## Desenvolvimento e limites
 
 - [Compilar e diagnosticar](docs/BUILDING.md): requisitos, comandos, preferências e semântica das métricas.
+- [Plano da telemetria com coleta central no NAS](docs/PLANO-TELEMETRIA-NAS.md): decisões, fases N0 a N9 e requisitos de resiliência.
 - [Implementação Windows](windows/README.md) e [WidBar](windows/widbar/README.md): pacotes, modos e testes nativos pendentes.
 - [Sensores macOS](docs/HARDWARE-NOTICES.md): fontes, APIs e compatibilidade por geração.
 - [Claude no macOS](docs/CLAUDE-USAGE-MAC.md) e [ConPTY no Windows](windows/docs/CLAUDE-CONPTY.md): contrato de consulta temporária.

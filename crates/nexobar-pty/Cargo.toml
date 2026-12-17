@@ -1,7 +1,7 @@
 [package]
 name = "nexobar-pty"
 version = "0.0.0"
-description = "Terminal temporário (ConPTY no Windows) para o `/usage` do Claude Code: processo suspenso num Job com kill-on-close, drenagem concorrente e encerramento sem órfãos."
+description = "Terminal temporário (ConPTY no Windows, pty do sistema no Unix) para o `/usage` do Claude Code: processo suspenso num Job com kill-on-close, drenagem concorrente e encerramento sem órfãos."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 nexobar-contrato = { version = "0.0.0", path = "../nexobar-contrato" }
 nexobar-motor = { version = "0.0.0", path = "../nexobar-motor" }
@@ -33,6 +36,11 @@ windows-sys = { version = "0.61", features = [
 # paralelo do libtest.
 [[test]]
 name = "ciclo"
+harness = false
+
+# Ciclo do pty Unix: mesma estrutura, cliente sintético por re-exec do próprio teste.
+[[test]]
+name = "ciclo_unix"
 harness = false
 
 [lints]
