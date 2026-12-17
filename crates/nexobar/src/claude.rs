@@ -8,8 +8,10 @@
 use nexobar_contrato::Servico;
 use nexobar_ia::Leitura;
 use nexobar_ia::claude_atividade::atividade_da_conta;
-use nexobar_ia::claude_uso::{Protocolo, interpretar};
-use nexobar_ia::contas::{ContaRegistrada, descobrir, identidade_de, pasta_principal, sanear};
+use nexobar_ia::claude_uso::{Protocolo, interpretar, plano};
+use nexobar_ia::contas::{
+    ContaRegistrada, Identidade, descobrir, identidade_de, pasta_principal, sanear,
+};
 use nexobar_ia::erro::Erro;
 use nexobar_ia::janelas::janelas_do_contrato;
 use nexobar_ia::localizar::Localizador;
@@ -38,6 +40,8 @@ struct ObservadorUsage {
     bloqueio: Option<Erro>,
     /// Último motivo para a tela estável ainda não valer como leitura.
     pendente: Option<Erro>,
+    /// Plano do cabeçalho de partida: o `/usage` apaga a tela e não o repete.
+    plano_abertura: Option<String>,
 }
 
 impl ObservadorUsage {
@@ -48,6 +52,7 @@ impl ObservadorUsage {
             agora,
             bloqueio: None,
             pendente: None,
+            plano_abertura: None,
         }
     }
 }
@@ -66,6 +71,7 @@ impl Observador for ObservadorUsage {
             }
             Ok(true) => {
                 // A cota que já estava na tela antes do pedido nunca vale como resposta.
+                self.plano_abertura = plano(&quadro);
                 self.tela.apagar();
                 return Acao::PedirUsage;
             }
@@ -81,6 +87,12 @@ impl Observador for ObservadorUsage {
         }
         Acao::Esperar
     }
+}
+
+/// Plano da conta: o do cabeçalho da CLI vale primeiro, porque é o plano vigente. A organização
+/// (`organizationType`) só responde quando o cabeçalho não traz plano, e ela mente para Ultra.
+fn plano_da_conta(cabecalho: Option<String>, identidade: Option<&Identidade>) -> Option<String> {
+    cabecalho.or_else(|| identidade.and_then(|i| i.plano.clone()))
 }
 
 /// Falha de consulta em texto fixo de até 120 caracteres: nada do terminal, do sistema, de
@@ -296,12 +308,11 @@ impl Provedor for ProvedorClaude {
             return Err(Falha::indisponivel("Cliente sem janelas de cota"));
         }
         let identidade = identidade_de(config_dir.as_deref(), &self.home);
+        let cabecalho = leitura.plano.clone().or(observador.plano_abertura.clone());
         Ok(LeituraIa {
             chave: identidade.as_ref().map(|i| i.chave.clone()),
             conta: identidade.as_ref().and_then(|i| i.mascara.clone()),
-            plano: identidade
-                .and_then(|i| i.plano)
-                .or_else(|| leitura.plano.clone()),
+            plano: plano_da_conta(cabecalho, identidade.as_ref()),
             origem: Some("cli".to_string()),
             janelas,
         })
@@ -320,6 +331,7 @@ impl Provedor for ProvedorClaude {
 mod testes {
     use super::*;
     use nexobar_contrato::leitura::ler_valor;
+    use nexobar_ia::contas::identidade_do_json;
     use nexobar_ia::localizar::LocalizadorFixo;
     use nexobar_ia::sessoes::ProcessosFixos;
     use std::fs;
@@ -379,6 +391,30 @@ mod testes {
         format!(
             r#"{{"oauthAccount":{{"accountUuid":"{uuid}","emailAddress":"{email}","organizationType":"claude_max"}}}}"#
         )
+    }
+
+    #[test]
+    fn plano_do_cabecalho_vence_a_organizacao() {
+        let conta = identidade_do_json(conta_json("u-ultra", "a@example.com").as_bytes());
+        let ultra = plano("Opus 5.5 \u{b7} Claude Ultra");
+        assert_eq!(
+            plano_da_conta(ultra, conta.as_ref()),
+            Some("Ultra".to_string())
+        );
+        assert_eq!(
+            plano_da_conta(None, conta.as_ref()),
+            Some("Max".to_string()),
+            "sem cabeçalho, vale a organização"
+        );
+    }
+
+    #[test]
+    fn observador_guarda_o_plano_do_cabecalho_da_abertura() {
+        let abertura = "Claude Code v2\r\nOpus 5.5 \u{b7} Claude Ultra\r\n\u{276f}\r\n";
+        let mut o = ObservadorUsage::novo(AGORA);
+        assert_eq!(o.observar(abertura.as_bytes(), s(1)), Acao::PedirUsage);
+        assert_eq!(o.plano_abertura.as_deref(), Some("Ultra"));
+        assert_eq!(o.tela.texto(), "", "o pedido apaga a tela, não o plano");
     }
 
     #[test]
