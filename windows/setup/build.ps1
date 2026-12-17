@@ -30,7 +30,7 @@ $SignedCompanion = (Resolve-Path -LiteralPath $SignedCompanion).Path
 Write-Host 'Conferindo versão, identidade e assinatura das entradas…'
 if (!(Test-Path -LiteralPath (Join-Path $PortableDirectory 'NexoBar.exe'))) { throw 'Portátil não contém NexoBar.exe.' }
 $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PortableDirectory 'NexoBar.exe')).ProductVersion
-if ($version -notmatch '^0\.7\.3([+.-]|$)') { throw "Versão portátil incompatível: $version" }
+if ($version -notmatch '^0\.7\.4([+.-]|$)') { throw "Versão portátil incompatível: $version" }
 if ((Get-Item -LiteralPath $SignedCompanion).Extension -ne '.msix') { throw 'Companion deve ser MSIX.' }
 $signature = Get-AuthenticodeSignature -LiteralPath $SignedCompanion
 if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate) { throw "Companion sem assinatura válida/confiável no ambiente de build: $($signature.Status). Não aceitar erro de cadeia como prova de integridade. Se o certificado é o publisher.cer deste repositório, confie nele em Cert:\LocalMachine\TrustedPeople, com PowerShell elevado (Import-Certificate -FilePath windows/setup/publisher.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople; em CurrentUser a assinatura continua UnknownError) e repita." }
@@ -50,7 +50,7 @@ try {
     $reader = [IO.StreamReader]::new($archive.GetEntry('AppxManifest.xml').Open())
     try { [xml]$appx = $reader.ReadToEnd() } finally { $reader.Dispose() }
     $identity = $appx.Package.Identity
-    if ($identity.Name -ne 'NexoBar.Widget' -or $identity.Publisher -ne 'CN=NexoBar' -or $identity.Version -notmatch '^0\.7\.3\.\d+$' -or $identity.ProcessorArchitecture -ne 'x64') { throw 'Identidade/versão/arquitetura do companion incompatível.' }
+    if ($identity.Name -ne 'NexoBar.Widget' -or $identity.Publisher -ne 'CN=NexoBar' -or $identity.Version -notmatch '^0\.7\.4\.\d+$' -or $identity.ProcessorArchitecture -ne 'x64') { throw 'Identidade/versão/arquitetura do companion incompatível.' }
     $companionVersion = [string]$identity.Version
     # The companion offers three catalog widgets: each AppExtension needs its plugin.json (same id, same executable) in its public folder.
     $expected = @{ 'com.nexobar.indicators'='Public'; 'com.nexobar.hardware'='PublicHardware'; 'com.nexobar.ai'='PublicAi' }
