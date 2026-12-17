@@ -51,9 +51,10 @@ ak_antes=$(sha256sum < "$AK")
 
 T=$(mktemp -d /tmp/nexobar-e2e.XXXXXX)
 CTRS=(nexobar-e2e-uma nexobar-e2e-central nexobar-e2e-guarda)
-LINHA=
+LINHA=; concluido=0
 limpar() {
   set +e
+  ((concluido)) || { echo "FALHOU  o teste parou antes do fim"; falhas=$((falhas + 1)); }
   for c in "${CTRS[@]}"; do podman rm -f -t 0 "$c" >/dev/null 2>&1; done
   if [[ -n $LINHA ]]; then
     local tmp=$HOME/.ssh/.authorized_keys.e2e.$$
@@ -164,7 +165,8 @@ uma_falha() {   # uma_falha <descrição> <texto esperado no erro> <pasta das ch
   local d=$1 esperado=$2 rc=0
   podman run --rm "${OPC[@]}" --user "$4:$4" -v "$5:/dados/work" -v "$6:/dados/storage" -v "$3:/chaves:ro" \
     -v "$T/config:/config:ro" "$IMAGEM" central --config /config/uma.json --uma-vez > "$T/neg.out" 2>&1 || rc=$?
-  local erro; erro=$(grep -o '"erro":"[^"]*"' "$T/neg.out" | head -1)
+  local erro; erro=$(grep -o '"erro":"[^"]*"' "$T/neg.out" | head -1 || true)
+  [[ -n $erro ]] || erro=$(tail -n 3 "$T/neg.out")
   echo "        $erro"
   conferir "$d: --uma-vez sai com 1" test "$rc" -eq 1
   conferir "$d: o ssh recusou ($esperado)" grep -q "$esperado" <<<"$erro"
@@ -234,7 +236,7 @@ echo "==> lote nas rodadas seguintes (lote_s 60)"
 sem_adiados() { [[ $(lote_de) =~ ^[0-9]+\ 0\ $GRANDE\ False$ ]]; }
 conferir "fila do lote andou até o fim, só o grande ficou (adiados 0)" esperar 150 sem_adiados
 echo "        último lote: $(lote_de) (confirmados adiados grandes ok)"
-podman logs nexobar-e2e-central 2>&1 | grep 'lote gravou' | sed 's/^/        /' | head -4
+podman logs nexobar-e2e-central 2>&1 | grep 'lote gravou' | sed 's/^/        /' | head -4 || true
 n=$(podman unshare find "$T/storage/maquina-a" -name '*.jsonl' | wc -l)
 conferir "storage com os 5 arquivos do plano" test "$n" -eq 5
 
@@ -269,3 +271,4 @@ guarda_vezes() { podman logs nexobar-e2e-guarda 2>&1 | grep -c 'saindo com 70' |
 conferir "saiu com 70 e o restart subiu de novo (2 saídas)" esperar 30 test "$(guarda_vezes)" -ge 2
 echo "        $(podman logs nexobar-e2e-guarda 2>&1 | grep -m1 'cão de guarda')"
 echo "        RestartCount $(podman inspect nexobar-e2e-guarda --format '{{.RestartCount}}')"
+concluido=1
