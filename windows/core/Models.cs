@@ -38,6 +38,8 @@ public sealed class Preferences
     public bool DetailedCountdown { get; set; } = true;
     public bool ShowQuotaReset { get; set; } = true;
     public bool ResetAlerts { get; set; } = true;
+    // Opt-in, off by default: writes only the current physical reading to atual.json every 5 s (see TelemetryExport).
+    public bool ExportTelemetry { get; set; }
     // Theme of the options window only: "dark" (factory) or "system". Strip, tray and detail follow the system as before.
     public string SettingsTheme { get; set; } = "dark";
     public static string NormalizeSettingsTheme(string? theme) => theme == "system" ? "system" : "dark";

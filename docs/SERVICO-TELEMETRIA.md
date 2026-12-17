@@ -18,7 +18,7 @@ As fixtures de `fixtures/telemetria/` são o exemplo normativo de cada arquivo. 
 | | macOS | Windows | Linux |
 |---|---|---|---|
 | Binário | `NexoBar.app/Contents/MacOS/nexobar-servico` (binário Rust; link `~/.local/bin/nexobar` para o mesmo arquivo) | `versions\<v>\nucleo\nexobar-servico.exe` (binário Rust sem janela) e `nucleo\nexobar.exe` (CLI) | `~/.local/bin/nexobar servico` (binário Rust, glibc) |
-| Quem inicia | LaunchAgent do usuário `com.nexobar.servico` (`KeepAlive`) | Tarefa agendada do usuário "NexoBar Serviço": no logon, sem janela, com reinício em falha. O app inicia o serviço se ele não responde. | Unidade `systemd --user` `nexobar.service` (`Restart=always`), gravada por `nexobar instalar-servico` |
+| Quem inicia | LaunchAgent do usuário `com.nexobar.servico` (`KeepAlive`) | Tarefa agendada do usuário "NexoBar Serviço": no logon, sem janela, com reinício em falha. O app inicia o serviço se ele não responde. | Unidade `systemd --user` `nexobar.service` (`Restart=always`), gravada por `nexobar instalar-servico` e removida por `nexobar desinstalar-servico` |
 | Sensores | IOKit (SMC, IOReport, `IOBlockStorageDriver`) | `GetSystemTimes`, `GlobalMemoryStatusEx`, PDH, D3DKMT, NVML e IOCTL de disco, sem elevação; temperatura da CPU pelo pipe `NexoBar.Sensors.v1` do helper elevado (só leitura) | `/proc`, `/sys/class/hwmon`, `/sys/block`, NVML por `dlopen` |
 | IA | PTY `/usage` (só o Claude usa PTY), `codex app-server`, ACP do Kiro, `agy`, `gh api` | ConPTY `/usage`, `codex app-server`, ACP do Kiro, `agy`, `gh api` | PTY `/usage`, `codex app-server`, ACP do Kiro, `agy`, `gh api` |
 | Instância única | `flock(LOCK_EX\|LOCK_NB)` em `servico.lock` | abertura exclusiva (`dwShareMode` 0) de `servico.lock` | `flock(LOCK_EX\|LOCK_NB)` em `servico.lock` |
@@ -107,7 +107,7 @@ Exemplo normativo: `servico-padrao.json`.
 - Uma consulta de Claude por vez, com trava por cliente `ia.<cliente>.lock` durante a consulta.
 - Na partida, o serviço carrega o `ia.json` existente. Conta com `erro == null` e `agora < proximo` não é consultada de novo.
 
-**`atual.json` (`v: 1`, `rev: 2`).** Uma linha de JSON, UTF-8 sem BOM, terminada em `\n`, até 64 KiB. Exemplos: `atual-rev1-linux.json` (formato anterior, sem `rev`), `atual-rev2-windows.json`, `atual-rev2-gpu-pci.json` (duas GPUs com `pci`, `produtor` do binário Rust), `atual-rev2-complementos.json` (Linux, com os blocos `fila`, `zscaler`, `ltx` e `perfil` no formato do `telemetria.sh`).
+**`atual.json` (`v: 1`, `rev: 2`).** Uma linha de JSON, UTF-8 sem BOM, terminada em `\n`, até 64 KiB. Exemplos: `atual-rev1-linux.json` (formato anterior, sem `rev`), `atual-rev2-windows.json`, `atual-rev2-windows-exportado.json` (saída do exportador opt-in do NexoBar Windows, conferida byte a byte pelo teste do core), `atual-rev2-gpu-pci.json` (duas GPUs com `pci`, `produtor` do binário Rust), `atual-rev2-complementos.json` (Linux, com os blocos `fila`, `zscaler`, `ltx` e `perfil` no formato do `telemetria.sh`).
 
 - Campos v1 que os leitores já usam: `v, host, ts, hora, cpu, ram, ssd, gpu, ventoinhas_rpm, perfil, top_cpu, claude_sessoes, uptime_s, fila, ia`.
 - Campos novos e opcionais: `rev`, `produtor`, `cadencia_s`, `gpus[]`, `discos[]`.
@@ -124,9 +124,11 @@ Exemplo normativo: `servico-padrao.json`.
 | `motivo` em `cpu`, `ram`, `ssd`, `gpu` e em itens de `gpus[]` e `discos[]` | texto, 1 a 120 caracteres, sem controle | serviço, quando um valor falta (ex.: `temp` `null`) | tooltip e detalhe, no lugar do valor |
 
 - `motivo` é a causa em texto simples, sem caminho nem saída de comando (por exemplo, "Mapa AppleSMC ainda não validado" no macOS, ou "exige o serviço NexoBar Sensores" no Windows). Sem `motivo`, o leitor mostra só "indisponível". Valor ausente continua não sendo zero.
+- O exportador opt-in do NexoBar Windows (`windows/core/TelemetryExport.cs`) grava em `discos[].nome` o nome do indicador (`SSD`, `HD`), não a letra da unidade, e não exporta `claude_sessoes`.
 - `ssd` traz o primeiro dispositivo. `gpu` traz a GPU principal: o item de `gpus[]` com o maior `vram_total_mb`; sem `vram_total_mb` em nenhum item, ou em empate, o primeiro (menor endereço PCI). Os leitores legados leem só `gpu` e esperam a placa dedicada, por isso a iGPU só vira `gpu` quando é a única, ou quando as VRAM empatam. `gpus[]` e `discos[]` trazem todos, com o `id` do indicador.
 - Campo opcional de bloco (`cpu`, `ram`, `ssd`, `gpu`, `ventoinhas_rpm`, `top_cpu`, `ia`, `processos[].pid`, `top_cpu[].pid`) pode vir `null` e o escritor o grava `null` quando o sensor não existe (`"gpu": null` numa máquina sem GPU). `null` e campo ausente são valores diferentes e voltam como foram lidos. O `id` segue `gpu:<n>` e `disk:<n>`; o conferidor recusa outro formato.
 - Windows, primeira entrega: o que o coletor já lê, mais `uptime_s` e `claude_sessoes`. `top_cpu` e `ventoinhas_rpm` ficam ausentes.
+- macOS, primeira entrega (`nexobar servico` sem `--sintetico`): `SensoresMacos` grava `cpu` (com `temp`, `temp_media` e `load1`), `ram`, `ssd` e `discos[]`, `gpu` e `gpus[]`, `ventoinhas_rpm`, `top_cpu`, `claude_sessoes` e `uptime_s`. O que o sistema não informa fica ausente, com `motivo` quando o contrato o prevê; um Mac sem ventoinha grava `ventoinhas_rpm: null`. Claude (`/usage` pelo pty Unix, o mesmo do Linux; a consulta real no macOS ainda não foi exercitada), Codex, Kiro, Antigravity e Copilot são consultados como no Windows e no Linux, conforme o `servico.json`. O host é o nome do computador do sistema. Nenhum comando grava ainda o LaunchAgent `com.nexobar.servico` da tabela da seção 2.
 - Linux: `load1`, `swap_gb`, `top_cpu`, `gpu.processos`, `ventoinhas_rpm` e `claude_sessoes` vêm do serviço. Os blocos `fila`, `zscaler`, `ltx` e `perfil` são da infraestrutura do `~/.agents` e chegam por complementos.
 - `discos[].nome` no Windows é a letra com dois-pontos, sem barra (`C:`). `gpu.processos[].nome` leva só o nome base do executável, nunca o caminho. `top_cpu[].cmd` não leva caminho pessoal.
 - Windows: o encoder padrão do `System.Text.Json` escreve ASCII com `\uXXXX`. O texto passa íntegro pelo SSH com `pwsh`.
@@ -179,6 +181,7 @@ Vetores da `chave`, da máscara e do `id` de conta: `vetor-chave-mascara.json`. 
 | `fixtures/telemetria/atual-rev2-gpu-pci.json` | `269155a620a507f768c7082861b1738d8abe5b46faac7c1f7ab6b6e29dee9d26` |
 | `fixtures/telemetria/atual-rev2-mac.json` | `9139f6411880ad4ecf4815b29b2b9687450cb6797da4010ee41da2c234bb1301` |
 | `fixtures/telemetria/atual-rev2-windows.json` | `45c4df8af59e20d204892978f3136b41f4c865e7385d550bbc5ba2b101ce825d` |
+| `fixtures/telemetria/atual-rev2-windows-exportado.json` | `11b5995647757200c8ac2604790b605296799a5be16eb33c919cf215a300f654` |
 | `fixtures/telemetria/complemento-reservado.json` | `1b47a61cd5e6d994c548315fe3ae515fc0dc799dae4ac3f2e6fa33508025de61` |
 | `fixtures/telemetria/estado-consultando.json` | `267fc229e26691c2a2826059c464e17a6d08a154a6c2166a6041ffddd1086db5` |
 | `fixtures/telemetria/ia-invalido.json` | `df83704b1f8a7de52e8fa4aca39b7131b1fdaa1d37acc4349aab916596e346e6` |
@@ -206,6 +209,7 @@ Módulo do serviço, primeiro no macOS.
   - POSIX: `f=~/.local/state/telemetria/atual.json; while :; do cat "$f" 2>/dev/null || echo; sleep <maquina_s>; done`.
   - Windows: `pwsh -NoProfile -Command "$f=\"$HOME/.local/state/telemetria/atual.json\"; while($true){try{[IO.File]::ReadAllText($f).TrimEnd()}catch{''}; Start-Sleep <maquina_s>}"`.
 - Saída: `remotos/<nome>.json` com `recebido` e `rotulo` acrescentados; `ia: false` tira o bloco `ia`; histórico a cada `historico_s`; `<nome>.estado.json` com `estado` (`conectando`, `conectado` ou `desconectado`), o último erro e `desde`. Exemplo: `remoto-estado.json`. Máquina desligada: nova tentativa a cada 60 s.
+- O `nome` não termina em `.json` (sem distinção de caixa) nem em `.estado`: `<nome>.json` viraria a pasta de histórico ou colidiria com o estado de outra máquina. O conferidor dá erro para pasta `*.json` em `remotos/`.
 - O NexoBar não guarda credencial: o `ssh` usa o `~/.ssh/config` do usuário.
 - Roteamento (salto, reserva, usuário próprio) é da infraestrutura. A ferramenta externa gera a lista e a grava na chave `remotos`.
 

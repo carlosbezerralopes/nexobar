@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexoBar.Core;
@@ -1001,6 +1002,77 @@ ServiceTests.Run(directory, Check);
     Check(ServiceRequests.Ask(live) is null && File.Exists(Path.Combine(live.RequestsDirectory, "ia-todos.pedido")) && ServiceRequests.Ask(live, "claude") is null && File.Exists(Path.Combine(live.RequestsDirectory, "ia-claude.pedido")) && ServiceRequests.Ask(live, "../x") is not null && ServiceRequests.Ask(live, "cursor") is not null &&
         new FileInfo(Path.Combine(live.RequestsDirectory, "ia-todos.pedido")).Length == 0, "service request: an empty ia-<cliente>.pedido is created, and unknown clients are refused");
 }
+// Opt-in telemetry export: pure serializer, compared with the fixture the Mac tests decode (fixtures/telemetria/atual-rev2-windows-exportado.json).
+Check(!new Preferences().ExportTelemetry && !JsonSerializer.Serialize(new Preferences()).Contains("\"ExportTelemetry\":true"), "telemetry export off by default");
+var exportPrefsPath = Path.Combine(directory, "export-indicators.json");
+new Preferences { ExportTelemetry = true }.Save(exportPrefsPath);
+Check(Preferences.Load(exportPrefsPath).ExportTelemetry && !Preferences.Load(path).ExportTelemetry, "telemetry export preference roundtrips; old profile stays off");
+var exportNow = new DateTimeOffset(2026, 12, 14, 16, 0, 0, TimeSpan.FromHours(-3));
+ulong Gib(double gb) => (ulong)(gb * 1073741824);
+Reading[] exportReadings =
+[
+    new("cpu", "CPU", exportNow, 12.34, 54),
+    new("memory", "RAM", exportNow, 33.4, UsedBytes: Gib(21.4), TotalBytes: Gib(64)),
+    new("disk:0", "SSD", exportNow, 3, 41, Gib(360), Gib(500), ReadRate: 120000, WriteRate: 800000),
+    new("disk:1", "HD", exportNow, 1, null, Gib(100), Gib(1000), ReadRate: 0, WriteRate: 0),
+    new("gpu:/gpu-intel-integrated/0", "Intel Graphics", exportNow, 2, null),
+    new("gpu:/gpu-nvidia/0", "GPU Exemplo", exportNow, 7, 48, 2100UL * 1048576, 24576UL * 1048576),
+    new("claude", "Claude", exportNow, 80, Windows: [new QuotaWindow("session", "Sessão", 80, exportNow.AddHours(1))], Plan: "Max"),
+];
+string exported = TelemetryExport.Build(exportReadings, "host-exemplo-win", exportNow, 86400.9, "nexobar-windows/0.7.1");
+string exportFixture = Path.Combine(Path.GetDirectoryName(SourceFile())!, "..", "..", "fixtures", "telemetria", "atual-rev2-windows-exportado.json");
+if (Environment.GetEnvironmentVariable("NEXOBAR_WRITE_TELEMETRY_FIXTURE") == "1") File.WriteAllText(exportFixture, exported, new System.Text.UTF8Encoding(false));
+Check(File.ReadAllText(exportFixture) == exported, "export matches fixtures/telemetria/atual-rev2-windows-exportado.json byte for byte");
+Check(exported.EndsWith('\n') && exported.Count(c => c == '\n') == 1 && !exported.StartsWith('\uFEFF') && exported.Length < TelemetryExport.MaxBytes, "export is one LF-terminated line, no BOM, under 64 KiB");
+using (var doc = JsonDocument.Parse(exported))
+{
+    var root = doc.RootElement;
+    Check(root.GetProperty("v").GetInt32() == 1 && root.GetProperty("rev").GetInt32() == 2 && root.GetProperty("ts").GetInt64() == 1797274800 &&
+        root.GetProperty("hora").GetString() == "2026-12-14T16:00:00-03:00" && root.GetProperty("cadencia_s").GetInt32() == 5, "export header: v 1, rev 2, integer ts, local hour with offset, cadence 5 s");
+    Check(root.GetProperty("cpu").GetProperty("uso").GetDouble() == 12.3 && root.GetProperty("cpu").GetProperty("load1").ValueKind == JsonValueKind.Null, "export CPU rounded; load1 null, not zero");
+    Check(root.GetProperty("ram").GetProperty("usada_gb").GetDouble() == 21.4 && root.GetProperty("ram").GetProperty("total_gb").GetDouble() == 64 && root.GetProperty("ram").GetProperty("swap_gb").ValueKind == JsonValueKind.Null, "export RAM in GiB, swap null");
+    Check(root.GetProperty("ssd").GetProperty("livre_gb").GetDouble() == 140 && root.GetProperty("ssd").GetProperty("leitura_bs").GetDouble() == 120000 && root.GetProperty("ssd").GetProperty("temp").GetDouble() == 41, "export ssd is the first disk: free GiB, bytes/s, temperature");
+    Check(root.GetProperty("gpu").GetProperty("vram_total_mb").GetDouble() == 24576 && root.GetProperty("gpu").GetProperty("uso").GetDouble() == 7, "export gpu prefers the dedicated adapter over the integrated one");
+    var gpusExported = root.GetProperty("gpus").EnumerateArray().ToArray();
+    Check(gpusExported.Length == 2 && gpusExported[0].GetProperty("id").GetString() == "gpu:0" && gpusExported[1].GetProperty("id").GetString() == "gpu:1" && gpusExported[0].GetProperty("vram_mb").ValueKind == JsonValueKind.Null, "export gpus use gpu:N ids; missing VRAM stays null");
+    Check(root.GetProperty("discos").GetArrayLength() == 2 && root.GetProperty("discos")[1].GetProperty("id").GetString() == "disk:1" && root.GetProperty("uptime_s").GetDouble() == 86400, "export discos use disk:N ids; uptime in whole seconds");
+    foreach (string forbidden in new[] { "ia", "claude", "top_cpu", "ventoinhas_rpm", "claude_sessoes", "windows", "Plan" })
+        Check(!root.TryGetProperty(forbidden, out _), "export never carries " + forbidden);
+}
+string shuffled = TelemetryExport.Build(exportReadings.Reverse().Append(exportReadings[0]).Take(exportReadings.Length).ToArray(), "host-exemplo-win", exportNow, 86400.9, "nexobar-windows/0.7.1");
+Check(shuffled == exported, "export is identical whatever the order of the readings (ssd, gpu:N ids stable)");
+Check(!exported.Contains("Max") && !exported.Contains("Sessão"), "export never carries AI quota or plan text");
+var edge = TelemetryExport.Build([new("cpu", "CPU", exportNow, double.NaN, double.PositiveInfinity), new("memory", "RAM", exportNow.AddSeconds(-16), 10, UsedBytes: 1, TotalBytes: 2),
+    new("gpu:/gpu-amd/0", "GPU", exportNow, Unavailable: "sensores inacessíveis"), new("disk:0", "SSD", exportNow, null, null, 10, 5)], "h", exportNow, null, "nexobar-windows/0");
+using (var doc = JsonDocument.Parse(edge))
+{
+    var root = doc.RootElement;
+    Check(root.GetProperty("cpu").GetProperty("uso").ValueKind == JsonValueKind.Null && root.GetProperty("cpu").GetProperty("temp").ValueKind == JsonValueKind.Null, "export NaN and Infinity become null");
+    Check(!root.TryGetProperty("ram", out _) && !root.TryGetProperty("gpu", out _) && !root.TryGetProperty("gpus", out _), "export drops stale (over 15 s) and unavailable readings");
+    Check(root.GetProperty("uptime_s").ValueKind == JsonValueKind.Null && root.GetProperty("ssd").GetProperty("livre_gb").ValueKind == JsonValueKind.Null, "export unknown uptime and inconsistent capacity stay null");
+}
+string exportDirectory = Path.Combine(directory, "export-state", ".local", "state", "telemetria");
+string exportFile = Path.Combine(exportDirectory, "atual.json");
+Check(TelemetryExport.Write(exportFile, exported) && File.ReadAllText(exportFile) == exported && !File.Exists(exportFile + ".new"), "export write creates the folder and leaves no temporary file");
+Check(TelemetryExport.Write(exportFile, edge) && File.ReadAllText(exportFile) == edge && Directory.GetFiles(exportDirectory).Length == 1, "export write replaces the file in place");
+Check(!TelemetryExport.RemoveOwn(Path.Combine(exportDirectory, "inexistente.json")), "removing a missing export file is a no-op");
+string foreignFile = Path.Combine(exportDirectory, "alheio.json");
+File.WriteAllText(foreignFile, "{\"v\":1,\"produtor\":\"telemetria.sh\"}\n");
+Check(!TelemetryExport.RemoveOwn(foreignFile) && File.Exists(foreignFile), "export cleanup never deletes a file written by another producer");
+Check(!TelemetryExport.Write(foreignFile, exported) && File.ReadAllText(foreignFile).Contains("telemetria.sh") && !File.Exists(foreignFile + ".new"), "export write never replaces a file written by another producer");
+File.WriteAllText(Path.Combine(exportDirectory, "lixo.json"), "nao e json");
+Check(!TelemetryExport.RemoveOwn(Path.Combine(exportDirectory, "lixo.json")), "export cleanup ignores a non-JSON file");
+Check(TelemetryExport.Write(exportFile, exported) && TelemetryExport.RemoveOwn(exportFile) && !File.Exists(exportFile), "export cleanup removes the file this exporter wrote");
+Check(TelemetryExport.Write(exportFile, exported), "export write after cleanup");
+File.WriteAllBytes(exportFile + ".new", []);
+using (var lockHandle = new FileStream(exportFile, FileMode.Open, FileAccess.Read, FileShare.None))
+{
+    bool locked = OperatingSystem.IsWindows();
+    Check(!locked || !TelemetryExport.Write(exportFile, exported), "export write tolerates a locked target (retries next tick)");
+}
+File.Delete(exportFile + ".new");
+Check(TelemetryExport.DefaultPath(Path.Combine("C:", "Users", "work")) == Path.Combine("C:", "Users", "work", ".local", "state", "telemetria", "atual.json"), "default export path under the user profile");
+static string SourceFile([CallerFilePath] string file = "") => file;
 Console.WriteLine($"SUCCESS {count} checks; no authenticated CLI or native Windows calls executed.");
 sealed class FakeTerminal : IClaudeTerminal { public List<(string? Dir, string Work, string Script)> Opened = []; public bool Open(string? configDir, string workingDirectory, string script) { Opened.Add((configDir, workingDirectory, script)); return true; } }
 sealed class FakeProbe : Dictionary<string, ClaudeAuthStatus>, IClaudeAuthProbe { public Task<ClaudeAuthStatus?> Probe(string? configDir, CancellationToken c) => Task.FromResult(TryGetValue(configDir ?? "", out var v) ? v : null); }

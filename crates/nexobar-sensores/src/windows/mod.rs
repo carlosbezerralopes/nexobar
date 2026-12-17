@@ -78,7 +78,7 @@ impl SensoresWindows {
             nome_cpu: sistema::nome_cpu(),
             temperatura_cpu: None,
             pdh: pdh::Pdh::abrir(),
-            nvml: nvml::Nvml::abrir(),
+            nvml: nvml::abrir(),
             tiques_sem_nvml: Some(0),
             processos: processos::Processos::default(),
             contadores: HashMap::new(),
@@ -208,7 +208,7 @@ impl SensoresWindows {
             *n += 1;
             if *n >= TIQUES_ENTRE_TENTATIVAS_NVML {
                 *n = 0;
-                self.nvml = nvml::Nvml::abrir();
+                self.nvml = nvml::abrir();
             }
         }
         let adaptadores = filtrar_e_ordenar(d3dkmt::enumerar());

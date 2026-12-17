@@ -1,0 +1,8 @@
+# Derivado, nao captura: linhas no formato de `ps -Aceo pid=,pcpu=,rss=,comm=` (as do teste do Swift mais outras). Linha de comentario nao e processo.
+    1   0.0   16384 launchd
+  412   2.1   48320 WindowServer
+  812  12.5  204800 Google Chrome Helper
+  900   3.0   10240 claude
+  955  41.7  655360 Xcode
+  970   0.4    8192 mds_stores
+ 1021   0.7    1024 ps

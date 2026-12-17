@@ -1,4 +1,4 @@
-//! Cálculo puro de CPU, RAM e uptime. Os números vêm de `GetSystemTimes` e `GlobalMemoryStatusEx`.
+//! Cálculo puro de CPU, RAM e uptime. Os números vêm de `GetSystemTimes` e `GlobalMemoryStatusEx` (Windows) ou do `/proc` (Linux).
 
 use nexobar_contrato::medida::Medida;
 use nexobar_contrato::nulavel::Nulavel;
@@ -6,6 +6,10 @@ use nexobar_contrato::nulavel::Nulavel;
 const GIB: f64 = 1_073_741_824.0;
 /// Texto do `motivo` do `cpu` quando a temperatura não chegou (ela vem do helper elevado).
 pub const MOTIVO_SEM_TEMPERATURA_CPU: &str = "temperatura exige o servico NexoBar Sensores";
+
+/// Texto do `motivo` do `cpu` no Linux quando nenhum hwmon de CPU (`k10temp`, `coretemp`,
+/// `zenpower`) tem leitura.
+pub const MOTIVO_SEM_TEMPERATURA_CPU_LINUX: &str = "sensor de temperatura indisponivel";
 
 /// Amostra de `GetSystemTimes`, em unidades de 100 ns. `nucleo` inclui o tempo ocioso.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,14 +25,12 @@ pub struct TemposCpu {
 /// Uso da CPU entre duas amostras, em pontos percentuais. `None` se o relógio não andou ou
 /// algum contador recuou.
 pub fn uso_cpu(antes: &TemposCpu, depois: &TemposCpu) -> Option<f64> {
-    if depois.nucleo < antes.nucleo
-        || depois.usuario < antes.usuario
-        || depois.ocioso < antes.ocioso
-    {
+    if depois.nucleo < antes.nucleo || depois.usuario < antes.usuario {
         return None;
     }
     let total = (depois.nucleo - antes.nucleo) + (depois.usuario - antes.usuario);
-    let ocioso = depois.ocioso - antes.ocioso;
+    // O iowait do `/proc/stat` pode recuar: o ocioso que recua conta como delta 0.
+    let ocioso = depois.ocioso.saturating_sub(antes.ocioso);
     if total == 0 || ocioso > total {
         return None;
     }
@@ -66,8 +68,14 @@ mod testes {
     #[test]
     fn sem_delta_ou_com_recuo_nao_ha_uso() {
         assert_eq!(uso_cpu(&t(1, 1, 1), &t(1, 1, 1)), None);
-        assert_eq!(uso_cpu(&t(5, 5, 5), &t(4, 9, 9)), None);
+        assert_eq!(uso_cpu(&t(5, 5, 5), &t(5, 4, 9)), None);
+        assert_eq!(uso_cpu(&t(5, 5, 5), &t(5, 9, 4)), None);
         assert_eq!(uso_cpu(&t(0, 0, 0), &t(500, 100, 100)), None);
+    }
+
+    #[test]
+    fn iowait_que_recua_conta_como_delta_zero() {
+        assert_eq!(uso_cpu(&t(5, 5, 5), &t(4, 9, 9)), Some(100.0));
     }
 
     #[test]

@@ -13,7 +13,7 @@ void Throws(Action action, string name) { try { action(); } catch (Exception e) 
 async Task Reject(Func<Task> action, string name) { try { await action(); } catch (Exception e) when (e is IOException or InvalidDataException or OperationCanceledException) { Check(true, name); return; } throw new Exception("Expected rejection: " + name); }
 byte[] bytes = Encoding.UTF8.GetBytes("isolated synthetic app"), msix = Encoding.UTF8.GetBytes("synthetic MSIX: never deployed");
 byte[] cliBytes = Encoding.UTF8.GetBytes("synthetic nexobar.exe"), serviceBytes = Encoding.UTF8.GetBytes("synthetic nexobar-servico.exe");
-var manifest = new InstallManifest(1, "0.7.3", "x64", "NexoBar.Widget", "CN=NexoBar", "0.7.3.0",
+var manifest = new InstallManifest(1, "0.7.4", "x64", "NexoBar.Widget", "CN=NexoBar", "0.7.4.0",
     [new("app/NexoBar.exe", bytes.Length, InstallManifest.Hash(bytes)), new("app/nucleo/nexobar.exe", cliBytes.Length, InstallManifest.Hash(cliBytes)),
      new("app/nucleo/nexobar-servico.exe", serviceBytes.Length, InstallManifest.Hash(serviceBytes)), new("companion/NexoBar.Widget.msix", msix.Length, InstallManifest.Hash(msix))]);
 byte[] Archive(IEnumerable<(string, byte[], int)>? entries = null)
@@ -93,13 +93,13 @@ File.WriteAllText(Path.Combine(upgradeEnv.Root, "versions", "0.6.0", "previous.t
 File.WriteAllText(upgradeEnv.StatePath, JsonSerializer.Serialize(new InstallState("NexoBar", "0.6.0", "unused", "unused")));
 Check(upgrade.Plan().Kind == InstallKind.Upgrade, "upgrade plan"); await Run(upgrade);
 Check(Directory.Exists(Path.Combine(upgradeEnv.Root, "versions", "0.6.0")), "previous version kept after commit (plan 5.3: 14 days)");
-Check(File.Exists(Path.Combine(upgradeEnv.Root, "versions", "0.7.3", "NexoBar.exe")) &&
-    JsonSerializer.Deserialize<InstallState>(File.ReadAllBytes(upgradeEnv.StatePath))!.Version == "0.7.3", "upgrade 0.6.0 to 0.7.3 writes new receipt and target");
-var (collision, collisionEnv, _) = Scenario("collision"); Directory.CreateDirectory(Path.Combine(collisionEnv.Root, "versions", "0.7.3"));
+Check(File.Exists(Path.Combine(upgradeEnv.Root, "versions", "0.7.4", "NexoBar.exe")) &&
+    JsonSerializer.Deserialize<InstallState>(File.ReadAllBytes(upgradeEnv.StatePath))!.Version == "0.7.4", "upgrade 0.6.0 to 0.7.4 writes new receipt and target");
+var (collision, collisionEnv, _) = Scenario("collision"); Directory.CreateDirectory(Path.Combine(collisionEnv.Root, "versions", "0.7.4"));
 Check(collision.Plan().Kind == InstallKind.Replace, "leftover target folder is replaced");
 File.WriteAllText(collisionEnv.StatePath, JsonSerializer.Serialize(new InstallState("NexoBar", "0.6.0", "unused", "old-manifest")));
-Check(collision.Plan().Kind == InstallKind.Replace, "existing 0.7.3 folder from another build is replaced");
-await Run(collision); Check(File.Exists(Path.Combine(collisionEnv.Root, "versions", "0.7.3", "NexoBar.exe")), "replace installs fresh payload");
+Check(collision.Plan().Kind == InstallKind.Replace, "existing 0.7.4 folder from another build is replaced");
+await Run(collision); Check(File.Exists(Path.Combine(collisionEnv.Root, "versions", "0.7.4", "NexoBar.exe")), "replace installs fresh payload");
 File.WriteAllText(collisionEnv.StatePath, JsonSerializer.Serialize(new InstallState("Other", "1.0", "unused", "x")));
 Check(collision.Plan().Kind == InstallKind.UnknownCollision, "foreign receipt still refused");
 var (active, _, activeFake) = Scenario("active"); activeFake.Running = true; await Reject(() => Run(active), "running app no kill");
@@ -137,7 +137,7 @@ File.WriteAllText(badShortcutEnv.StartMenuShortcut, "foreign shortcut"); await R
 Check(File.ReadAllText(badShortcutEnv.StartMenuShortcut) == "foreign shortcut" && !File.Exists(badShortcutEnv.StatePath), "collision no overwrite or receipt");
 var (rollback, rollbackEnv, _) = Scenario("rollback"); Directory.CreateDirectory(rollbackEnv.StatePath);
 await Reject(() => Run(rollback), "receipt write failure rollback");
-Check(!File.Exists(rollbackEnv.StartMenuShortcut) && !Directory.Exists(Path.Combine(rollbackEnv.Root, "versions", "0.7.3")), "shortcut rollback and owned target cleanup");
+Check(!File.Exists(rollbackEnv.StartMenuShortcut) && !Directory.Exists(Path.Combine(rollbackEnv.Root, "versions", "0.7.4")), "shortcut rollback and owned target cleanup");
 var (rollbackOld, rollbackOldEnv, rollbackOldFake) = Scenario("rollback-old");
 string oldExe = Path.Combine(rollbackOldEnv.Root, "versions", "0.6.0", "NexoBar.exe"); Directory.CreateDirectory(Path.GetDirectoryName(oldExe)!); File.WriteAllText(oldExe, "old version intact");
 File.WriteAllText(rollbackOldEnv.StatePath, JsonSerializer.Serialize(new InstallState("NexoBar", "0.6.0", oldExe, "old")));
@@ -162,7 +162,7 @@ var previousTarget = InstallManifest.CompanionTarget; InstallManifest.CompanionT
 var sameAppOlderBuild = new FakeWidgetPlatform { Host = new(1, 2, 8, 0), Companion = new(0, 7, 0, 0), ConfirmCompanion = true };
 Check((await WidgetCoordinator.Ensure(sameAppOlderBuild, "synthetic", true, default, null)).Success && sameAppOlderBuild.CompanionCalls == 1, "rebuilt companion of the same app version replaces the installed build");
 InstallManifest.CompanionTarget = previousTarget;
-(manifest with { CompanionVersion = "0.7.3.412" }).Validate();
+(manifest with { CompanionVersion = "0.7.4.412" }).Validate();
 Throws(() => (manifest with { CompanionVersion = "0.6.9.999" }).Validate(), "manifest accepts any revision of this app version only");
 var declined = new FakeWidgetPlatform();
 Check(!(await WidgetCoordinator.Ensure(declined, "synthetic", false, default, null)).Success && declined.HostCalls == 0 && declined.CompanionCalls == 0, "declined trust no Store or MSIX writes");
@@ -184,13 +184,13 @@ Check(secondRun.Complete && resumeServices.WidgetCalls == 2 && resume.Plan().Kin
 // nexobar: protocol (simulated HKCU registry)
 string Cmd(InstallEnvironment e, string version) => NexoBar.Core.AppProtocol.CommandFor(Path.Combine(e.Root, "versions", version, "NexoBar.exe"));
 var (pNew, pNewEnv, pNewFake) = Scenario("proto-new"); await Run(pNew);
-Check(pNewFake.Protocol == Cmd(pNewEnv, "0.7.3"), "protocol: new install writes the command of versions/0.7.3");
+Check(pNewFake.Protocol == Cmd(pNewEnv, "0.7.4"), "protocol: new install writes the command of versions/0.7.4");
 await Run(pNew, observed: File.ReadAllBytes(pNewEnv.Preferences));
-Check(pNewFake.Protocol == Cmd(pNewEnv, "0.7.3") && pNewFake.ProtocolWrites == 1, "protocol: reuse keeps the key without rewriting");
+Check(pNewFake.Protocol == Cmd(pNewEnv, "0.7.4") && pNewFake.ProtocolWrites == 1, "protocol: reuse keeps the key without rewriting");
 var (pUp, pUpEnv, pUpFake) = Scenario("proto-upgrade"); Directory.CreateDirectory(Path.Combine(pUpEnv.Root, "versions", "0.7.2"));
 File.WriteAllText(pUpEnv.StatePath, JsonSerializer.Serialize(new InstallState("NexoBar", "0.7.2", "unused", "unused")));
 pUpFake.Protocol = Cmd(pUpEnv, "0.7.2"); await Run(pUp);
-Check(pUpFake.Protocol == Cmd(pUpEnv, "0.7.3"), "protocol: update from 0.7.2 rewrites own key to 0.7.3");
+Check(pUpFake.Protocol == Cmd(pUpEnv, "0.7.4"), "protocol: update from 0.7.2 rewrites own key to 0.7.4");
 var (pForeign, pForeignEnv, pForeignFake) = Scenario("proto-foreign"); pForeignFake.Protocol = "\"C:\\Other\\app.exe\" \"%1\"";
 var foreignResult = await Run(pForeign);
 Check(pForeignFake.Protocol == "\"C:\\Other\\app.exe\" \"%1\"" && pForeignFake.ProtocolWrites == 0 && foreignResult.Complete &&
@@ -223,12 +223,12 @@ void SeedReceipt(InstallEnvironment e, string version) => File.WriteAllText(e.St
 
 var (sNew, sNewEnv, sNewFake) = Scenario("svc-new"); var sNewCtl = sNewFake.Controller = new();
 bool targetAtStop = true, nucleoAtRegister = false, receiptAtRegister = false;
-sNewCtl.OnEvent = e => { if (e == "stop") targetAtStop = Directory.Exists(Path.Combine(sNewEnv.Root, "versions", "0.7.3")); if (e.StartsWith("register")) { nucleoAtRegister = File.Exists(NucleoExe(sNewEnv, "0.7.3")); receiptAtRegister = File.Exists(sNewEnv.StatePath); } };
+sNewCtl.OnEvent = e => { if (e == "stop") targetAtStop = Directory.Exists(Path.Combine(sNewEnv.Root, "versions", "0.7.4")); if (e.StartsWith("register")) { nucleoAtRegister = File.Exists(NucleoExe(sNewEnv, "0.7.4")); receiptAtRegister = File.Exists(sNewEnv.StatePath); } };
 var sNewResult = await Run(sNew, new(Service: true));
-Check(sNewCtl.Events.SequenceEqual(new[] { "stop", "register:" + NucleoExe(sNewEnv, "0.7.3"), "start" }), "service: new install stops, registers the nucleo of the new version and starts it");
+Check(sNewCtl.Events.SequenceEqual(new[] { "stop", "register:" + NucleoExe(sNewEnv, "0.7.4"), "start" }), "service: new install stops, registers the nucleo of the new version and starts it");
 Check(!targetAtStop && nucleoAtRegister && receiptAtRegister, "service: stop comes before any folder move; the task is retargeted after the commit");
-Check(sNewCtl.Info.Definition == DefOf(sNewEnv, "0.7.3") && sNewCtl.Info.Definition!.Arguments == "servico" && sNewResult.Complete && sNewCtl.Info.Running, "service: the task runs nucleo\\nexobar-servico.exe servico");
-Check(File.Exists(Path.Combine(sNewEnv.Root, "versions", "0.7.3", "nucleo", "nexobar.exe")) && File.Exists(NucleoExe(sNewEnv, "0.7.3")), "service: both nucleo executables are installed under versions/<v>/nucleo");
+Check(sNewCtl.Info.Definition == DefOf(sNewEnv, "0.7.4") && sNewCtl.Info.Definition!.Arguments == "servico" && sNewResult.Complete && sNewCtl.Info.Running, "service: the task runs nucleo\\nexobar-servico.exe servico");
+Check(File.Exists(Path.Combine(sNewEnv.Root, "versions", "0.7.4", "nucleo", "nexobar.exe")) && File.Exists(NucleoExe(sNewEnv, "0.7.4")), "service: both nucleo executables are installed under versions/<v>/nucleo");
 int before = sNewCtl.Events.Count;
 await Run(sNew, new(Service: true), File.ReadAllBytes(sNewEnv.Preferences));
 Check(sNewCtl.Events.Count == before, "service: reuse with the task current and running does not stop, register or start");
@@ -238,7 +238,7 @@ Check(sNewCtl.Events.Skip(before).SequenceEqual(new[] { "start" }), "service: re
 var (sUp, sUpEnv, sUpFake) = Scenario("svc-upgrade"); var sUpCtl = sUpFake.Controller = new();
 SeedOld(sUpEnv, "0.6.0", 90); SeedOld(sUpEnv, "0.5.0", 200, 70); SeedReceipt(sUpEnv, "0.6.0"); sUpCtl.Info = new(true, true, true, DefOf(sUpEnv, "0.6.0"));
 await Run(sUp, new(Service: true));
-Check(sUpCtl.Events.SequenceEqual(new[] { "stop", "register:" + NucleoExe(sUpEnv, "0.7.3"), "start" }) && sUpCtl.Info.Definition == DefOf(sUpEnv, "0.7.3"), "service: upgrade with the service running stops it and points the task at the new folder");
+Check(sUpCtl.Events.SequenceEqual(new[] { "stop", "register:" + NucleoExe(sUpEnv, "0.7.4"), "start" }) && sUpCtl.Info.Definition == DefOf(sUpEnv, "0.7.4"), "service: upgrade with the service running stops it and points the task at the new folder");
 Check(Directory.Exists(Path.Combine(sUpEnv.Root, "versions", "0.6.0")) && !Directory.Exists(Path.Combine(sUpEnv.Root, "versions", "0.5.0")), "retention: a release installed 90 days ago that was just replaced stays; the one before it is removed");
 Check(File.Exists(Path.Combine(sUpEnv.Root, "versions", "0.6.0", InstallTransaction.ReplacedMarker)), "retention: the replaced version gets a marker with the replacement time");
 var (sAged, sAgedEnv, sAgedFake) = Scenario("svc-aged"); sAgedFake.Controller = new(); SeedOld(sAgedEnv, "0.6.0", 90, 20); SeedReceipt(sAgedEnv, "0.6.0");
@@ -258,14 +258,14 @@ SeedOld(sRbEnv, "0.6.0", 1); SeedReceipt(sRbEnv, "0.6.0"); sRbCtl.Info = new(tru
 sRbFake.OnShortcut = () => { File.Delete(sRbEnv.StatePath); Directory.CreateDirectory(sRbEnv.StatePath); };
 await Reject(() => Run(sRb, new(Service: true)), "service: failure before the commit aborts the upgrade");
 Check(sRbCtl.Events.SequenceEqual(new[] { "stop", "register:" + NucleoExe(sRbEnv, "0.6.0"), "start" }) && sRbCtl.Info.Definition == DefOf(sRbEnv, "0.6.0") && sRbCtl.Info.Running, "service: rollback points the task back at the old version and restarts it");
-Check(!Directory.Exists(Path.Combine(sRbEnv.Root, "versions", "0.7.3")) && File.Exists(NucleoExe(sRbEnv, "0.6.0")), "service: rollback leaves the old version in place");
+Check(!Directory.Exists(Path.Combine(sRbEnv.Root, "versions", "0.7.4")) && File.Exists(NucleoExe(sRbEnv, "0.6.0")), "service: rollback leaves the old version in place");
 var (sNewRb, sNewRbEnv, sNewRbFake) = Scenario("svc-rollback-new"); var sNewRbCtl = sNewRbFake.Controller = new(); Directory.CreateDirectory(sNewRbEnv.StatePath);
 await Reject(() => Run(sNewRb, new(Service: true)), "service: failure on a new install aborts");
 Check(!sNewRbCtl.Info.Exists && sNewRbCtl.Events.Last() == "delete", "service: rollback of a new install deletes the task it never had");
 var (sStop, sStopEnv, sStopFake) = Scenario("svc-stop-fails"); var sStopCtl = sStopFake.Controller = new() { ThrowStop = true };
 SeedOld(sStopEnv, "0.6.0", 1); SeedReceipt(sStopEnv, "0.6.0"); sStopCtl.Info = new(true, true, true, DefOf(sStopEnv, "0.6.0"));
 await Reject(() => Run(sStop, new(Service: true)), "service: a service that does not stop aborts before any change");
-Check(!Directory.Exists(Path.Combine(sStopEnv.Root, "versions", "0.7.3")) && sStopCtl.Info.Definition == DefOf(sStopEnv, "0.6.0"), "service: nothing moved and the task is untouched");
+Check(!Directory.Exists(Path.Combine(sStopEnv.Root, "versions", "0.7.4")) && sStopCtl.Info.Definition == DefOf(sStopEnv, "0.6.0"), "service: nothing moved and the task is untouched");
 
 var (sFail, sFailEnv, sFailFake) = Scenario("svc-register-fails"); var sFailCtl = sFailFake.Controller = new() { ThrowRegister = true };
 SeedOld(sFailEnv, "0.6.0", 90, 20); SeedReceipt(sFailEnv, "0.6.0"); sFailCtl.Info = new(true, true, true, DefOf(sFailEnv, "0.6.0"));
@@ -276,12 +276,12 @@ Check(Directory.Exists(Path.Combine(sFailEnv.Root, "versions", "0.6.0")) && sFai
 var (sStart, sStartEnv, sStartFake) = Scenario("svc-start-fails"); var sStartCtl = sStartFake.Controller = new() { ThrowStart = true };
 var sStartResult = await Run(sStart, new(Service: true));
 Check(sStartResult.AppInstalled && !sStartResult.Complete && sStartResult.Messages.Any(m => m.Contains("start recusado")) && File.Exists(sStartEnv.StatePath), "service: a task that cannot start keeps the app installed and reports the run incomplete");
-Check(sStartCtl.Info is { Exists: true, Enabled: true } && sStartCtl.Info.Definition == DefOf(sStartEnv, "0.7.3") && !sStartCtl.Events.Contains("delete"), "service: a Run that fails on a new install keeps the registered task (it starts at the next logon)");
+Check(sStartCtl.Info is { Exists: true, Enabled: true } && sStartCtl.Info.Definition == DefOf(sStartEnv, "0.7.4") && !sStartCtl.Events.Contains("delete"), "service: a Run that fails on a new install keeps the registered task (it starts at the next logon)");
 Check(sStartResult.Messages.Any(m => m.Contains("próximo logon")) && !sStartResult.Messages.Any(m => m.StartsWith("Serviço de telemetria ativo")), "service: the start failure is a pending item, not an 'active' message");
 var (sStartUp, sStartUpEnv, sStartUpFake) = Scenario("svc-start-fails-upgrade"); var sStartUpCtl = sStartUpFake.Controller = new() { ThrowStart = true };
 SeedOld(sStartUpEnv, "0.6.0", 1); SeedReceipt(sStartUpEnv, "0.6.0"); sStartUpCtl.Info = new(true, true, true, DefOf(sStartUpEnv, "0.6.0"));
 var sStartUpResult = await Run(sStartUp, new(Service: true));
-Check(sStartUpResult.AppInstalled && !sStartUpResult.Complete && sStartUpCtl.Info.Definition == DefOf(sStartUpEnv, "0.7.3") && sStartUpCtl.Events.Count(e => e == "start") == 1, "service: a failed Run on an upgrade keeps the new definition and does not run the task again");
+Check(sStartUpResult.AppInstalled && !sStartUpResult.Complete && sStartUpCtl.Info.Definition == DefOf(sStartUpEnv, "0.7.4") && sStartUpCtl.Events.Count(e => e == "start") == 1, "service: a failed Run on an upgrade keeps the new definition and does not run the task again");
 var (sComp, sCompEnv, sCompFake) = Scenario("svc-fails-companion"); var sCompCtl = sCompFake.Controller = new() { ThrowRegister = true };
 var sCompResult = await Run(sComp, new(WidgetEnabled: true, Service: true));
 Check(sCompResult.AppInstalled && !sCompResult.Complete && sCompFake.WidgetCalls == 1 && sCompResult.Messages.Any(m => m.StartsWith("Serviço de telemetria pendente")), "service: a task failure does not skip the WidBar companion");
@@ -293,7 +293,7 @@ var sOther2Result = await Run(sOther2, new(Service: false));
 Check(sOther2Result.Complete && sOther2Ctl.Events.Count == 0, "service: /sem-servico with another user's task is complete and touches nothing");
 var (sDis, sDisEnv, sDisFake) = Scenario("svc-disabled"); var sDisCtl = sDisFake.Controller = new(); SeedOld(sDisEnv, "0.6.0", 1); SeedReceipt(sDisEnv, "0.6.0");
 sDisCtl.Info = new(true, false, false, DefOf(sDisEnv, "0.6.0")); await Run(sDis, new(Service: false));
-Check(sDisCtl.Info.Definition == DefOf(sDisEnv, "0.7.3") && !sDisCtl.Info.Enabled && !sDisCtl.Events.Contains("start"), "service: /sem-servico retargets a disabled task, keeps it disabled and does not start it");
+Check(sDisCtl.Info.Definition == DefOf(sDisEnv, "0.7.4") && !sDisCtl.Info.Enabled && !sDisCtl.Events.Contains("start"), "service: /sem-servico retargets a disabled task, keeps it disabled and does not start it");
 var (sDis2, sDis2Env, sDis2Fake) = Scenario("svc-disabled-rollback"); var sDis2Ctl = sDis2Fake.Controller = new(); SeedOld(sDis2Env, "0.6.0", 1); SeedReceipt(sDis2Env, "0.6.0");
 sDis2Ctl.Info = new(true, false, false, DefOf(sDis2Env, "0.6.0")); sDis2Fake.OnShortcut = () => { File.Delete(sDis2Env.StatePath); Directory.CreateDirectory(sDis2Env.StatePath); };
 await Reject(() => Run(sDis2, new(Service: false)), "service: a failing upgrade with a disabled task aborts");
@@ -313,10 +313,10 @@ var (sOff, _, sOffFake) = Scenario("svc-off"); var sOffCtl = sOffFake.Controller
 Check(sOffCtl.Events.Count == 0, "service: /sem-servico without a task creates nothing");
 var (sOffUp, sOffUpEnv, sOffUpFake) = Scenario("svc-off-existing"); var sOffUpCtl = sOffUpFake.Controller = new(); SeedOld(sOffUpEnv, "0.6.0", 1); SeedReceipt(sOffUpEnv, "0.6.0");
 sOffUpCtl.Info = new(true, true, true, DefOf(sOffUpEnv, "0.6.0")); await Run(sOffUp, new(Service: false));
-Check(sOffUpCtl.Info.Definition == DefOf(sOffUpEnv, "0.7.3") && sOffUpCtl.Info.Running, "service: /sem-servico still moves an existing task, so it never points at a removed folder");
+Check(sOffUpCtl.Info.Definition == DefOf(sOffUpEnv, "0.7.4") && sOffUpCtl.Info.Running, "service: /sem-servico still moves an existing task, so it never points at a removed folder");
 
 // Task Scheduler XML
-string xmlUser = @"PC\usuario", xmlRoot = @"C:\Apps\a&b\NexoBar\versions\0.7.3\nucleo";
+string xmlUser = @"PC\usuario", xmlRoot = @"C:\Apps\a&b\NexoBar\versions\0.7.4\nucleo";
 var xmlDef = new TaskDefinition(xmlRoot + @"\nexobar-servico.exe", "servico", xmlRoot);
 var xd = System.Xml.Linq.XDocument.Parse(ServiceTaskXml.Build(xmlDef, xmlUser)); System.Xml.Linq.XNamespace tns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
 string X(string name) => xd.Descendants(tns + name).Single().Value;
@@ -328,9 +328,9 @@ Check(ServiceTaskXml.ReadUserId(ServiceTaskXml.Build(xmlDef, xmlUser)) == xmlUse
 Check(ServiceTaskXml.IsUser(xmlUser, @"PC\usuario", "S-1-5-21-1") && ServiceTaskXml.IsUser("S-1-5-21-1", @"PC\usuario", "S-1-5-21-1") && ServiceTaskXml.IsUser(null, "a", "b") && ServiceTaskXml.IsUser("usuario", @"PC\usuario", "S-1-5-21-1") && !ServiceTaskXml.IsUser("outro", @"PC\usuario", "S-1-5-21-1") && !ServiceTaskXml.IsUser(@"PC\outro", @"PC\usuario", "S-1-5-21-1") && !ServiceTaskXml.IsUser(@"OUTRO\usuario", @"PC\usuario", "S-1-5-21-1"), "task xml: the task belongs to this user by name or SID; another principal is another user's");
 Check(ServiceTaskXml.ReadDefinition(ServiceTaskXml.Build(xmlDef, xmlUser)) == xmlDef && ServiceTaskXml.ReadDefinition("<oops") is null, "task xml: the definition is read back; garbage is null");
 string imgRoot = @"C:\r";
-Check(ServiceLayout.IsNucleoImage(@"C:\r\versions\0.7.3\nucleo\nexobar-servico.exe", imgRoot) && ServiceLayout.IsNucleoImage(@"c:\R\versions\0.7.3\NUCLEO\NexoBar.exe", imgRoot), "service image: nucleo executables of this root, any case");
-Check(!ServiceLayout.IsNucleoImage(@"C:\r\versions\0.7.3\NexoBar.exe", imgRoot) && !ServiceLayout.IsNucleoImage(@"C:\other\versions\0.7.3\nucleo\nexobar.exe", imgRoot) &&
-    !ServiceLayout.IsNucleoImage(@"C:\r\versions\0.7.3\nucleo\other.exe", imgRoot) && !ServiceLayout.IsNucleoImage(null, imgRoot), "service image: the app, other roots and other files are not matched");
+Check(ServiceLayout.IsNucleoImage(@"C:\r\versions\0.7.4\nucleo\nexobar-servico.exe", imgRoot) && ServiceLayout.IsNucleoImage(@"c:\R\versions\0.7.4\NUCLEO\NexoBar.exe", imgRoot), "service image: nucleo executables of this root, any case");
+Check(!ServiceLayout.IsNucleoImage(@"C:\r\versions\0.7.4\NexoBar.exe", imgRoot) && !ServiceLayout.IsNucleoImage(@"C:\other\versions\0.7.4\nucleo\nexobar.exe", imgRoot) &&
+    !ServiceLayout.IsNucleoImage(@"C:\r\versions\0.7.4\nucleo\other.exe", imgRoot) && !ServiceLayout.IsNucleoImage(null, imgRoot), "service image: the app, other roots and other files are not matched");
 
 // Arguments
 SilentArguments P(params string[] a) => SilentArguments.Parse(a);
@@ -377,11 +377,11 @@ foreach (string badConfig in new[] { "{\"v\":2}", "[1]", "{oops", "" })
 Check(!File.Exists(Path.Combine(cfgDir, "other.json")), "config: a rejected file writes nothing");
 
 // /check
-var checkNow = DateTime.UtcNow; string ckRoot = @"C:\t\NexoBar", ckFolder = Path.Combine(ckRoot, "versions", "0.7.3");
+var checkNow = DateTime.UtcNow; string ckRoot = @"C:\t\NexoBar", ckFolder = Path.Combine(ckRoot, "versions", "0.7.4");
 byte[] Estado(string producer, long ageSeconds, long pid = 4242) => Encoding.UTF8.GetBytes($"{{\"v\":1,\"pid\":{pid},\"produtor\":\"{producer}\",\"ultimo_tique\":{new DateTimeOffset(checkNow).ToUnixTimeSeconds() - ageSeconds}}}");
-CheckInput Good() => new("0.7.3", ckRoot, "H", new InstallState("NexoBar", "0.7.3", Path.Combine(ckFolder, "NexoBar.exe"), "H"), true, true,
+CheckInput Good() => new("0.7.4", ckRoot, "H", new InstallState("NexoBar", "0.7.4", Path.Combine(ckFolder, "NexoBar.exe"), "H"), true, true,
     NexoBar.Core.AppProtocol.CommandFor(Path.Combine(ckFolder, "NexoBar.exe")), new TaskInfo(true, true, true, ServiceLayout.Definition(ckFolder)),
-    Estado("nexobar/0.7.3 (windows)", 4), Path.Combine(ckFolder, "nucleo", "nexobar-servico.exe"), checkNow.AddSeconds(-3), 5, checkNow);
+    Estado("nexobar/0.7.4 (windows)", 4), Path.Combine(ckFolder, "nucleo", "nexobar-servico.exe"), checkNow.AddSeconds(-3), 5, checkNow);
 Check(SetupCheck.ExitCode(SetupCheck.Evaluate(Good())) == 0 && SetupCheck.Evaluate(Good()).Count == 7, "check: everything installed and the service writing exits 0");
 bool Fails(CheckInput input, string item) => SetupCheck.Evaluate(input).Any(i => i.Name == item && !i.Ok) && SetupCheck.ExitCode(SetupCheck.Evaluate(input)) == 1;
 Check(Fails(Good() with { Receipt = null }, "recibo") && Fails(Good() with { Receipt = Good().Receipt! with { Version = "0.7.2" } }, "recibo") && Fails(Good() with { Receipt = Good().Receipt! with { ManifestHash = "other" } }, "recibo"), "check: no receipt, old version or another build fails");
@@ -391,7 +391,7 @@ Check(Fails(Good() with { ProtocolCommand = null }, "protocolo") && Fails(Good()
 Check(Fails(Good() with { Task = TaskInfo.Missing }, "tarefa") && Fails(Good() with { Task = Good().Task with { Enabled = false } }, "tarefa") &&
     Fails(Good() with { Task = Good().Task with { Definition = ServiceLayout.Definition(Path.Combine(ckRoot, "versions", "0.7.2")) } }, "tarefa") &&
     Fails(Good() with { Task = Good().Task with { Definition = Good().Task.Definition! with { Arguments = "" } } }, "tarefa"), "check: missing, disabled or mis-pointed task fails");
-Check(Fails(Good() with { EstadoJson = null }, "serviço") && Fails(Good() with { EstadoJson = Estado("nexobar/0.7.3 (windows)", 90) }, "serviço") && Fails(Good() with { EstadoJson = Estado("nexobar/0.0.0 (windows)", 4) }, "serviço") &&
+Check(Fails(Good() with { EstadoJson = null }, "serviço") && Fails(Good() with { EstadoJson = Estado("nexobar/0.7.4 (windows)", 90) }, "serviço") && Fails(Good() with { EstadoJson = Estado("nexobar/0.0.0 (windows)", 4) }, "serviço") &&
     Fails(Good() with { EstadoJson = Estado("nexobar-windows/0.8.0", 4) }, "serviço") && Fails(Good() with { ServiceImage = null }, "serviço") &&
     Fails(Good() with { ServiceImage = Path.Combine(ckRoot, "versions", "0.7.2", "nucleo", "nexobar-servico.exe") }, "serviço") && Fails(Good() with { EstadoJson = Encoding.UTF8.GetBytes("{oops") }, "serviço"), "check: stale tick, wrong producer, dead pid, wrong image and bad estado.json fail");
 Check(SetupCheck.FreshSeconds(5) == 15 && SetupCheck.FreshSeconds(15) == 45 && SetupCheck.FreshSeconds(2) == 10 && SetupCheck.FreshSeconds(900) == 45, "check: freshness is 3 x maquina_s inside the 2..15 range, at least 10 s");
@@ -410,11 +410,11 @@ Check(Fails(Good() with { AtualWrittenUtc = null }, "telemetria") && Fails(Good(
     File.WriteAllText(servico, "{\"v\":1,\"publicar\":false}");
     Check(folders.EffectiveDirectory() == vivo, "check folders: publicar false in servico.json is the private folder");
     File.WriteAllText(servico, "{\"v\":1,");
-    File.WriteAllText(Path.Combine(vivo, "estado.json"), "{\"v\":1,\"pid\":7,\"produtor\":\"nexobar/0.7.3 (windows)\",\"ultimo_tique\":100,\"publicar\":false}");
+    File.WriteAllText(Path.Combine(vivo, "estado.json"), "{\"v\":1,\"pid\":7,\"produtor\":\"nexobar/0.7.4 (windows)\",\"ultimo_tique\":100,\"publicar\":false}");
     Check(folders.EffectiveDirectory() == vivo, "check folders: an unreadable servico.json follows the estado.json the service wrote in the private folder");
     File.Delete(servico);
     Check(folders.EffectiveDirectory() == vivo, "check folders: a missing servico.json follows the estado.json too");
-    File.WriteAllText(Path.Combine(tel, "estado.json"), "{\"v\":1,\"pid\":7,\"produtor\":\"nexobar/0.7.3 (windows)\",\"ultimo_tique\":101,\"publicar\":true}");
+    File.WriteAllText(Path.Combine(tel, "estado.json"), "{\"v\":1,\"pid\":7,\"produtor\":\"nexobar/0.7.4 (windows)\",\"ultimo_tique\":101,\"publicar\":true}");
     Check(folders.EffectiveDirectory() == tel, "check folders: with both estado.json files the newer ultimo_tique wins");
     File.WriteAllText(servico, "{\"v\":1,\"publicar\":false}");
     Check(folders.EffectiveDirectory() == vivo, "check folders: a readable servico.json wins over the estado.json files");
@@ -477,7 +477,7 @@ if (realTask && OperatingSystem.IsWindows())
     {
         string source = Path.Combine(Path.GetFullPath(nucleoDir), "nexobar-servico.exe");
         string realRoot = Path.Combine(baseDir, "real-root-" + Guid.NewGuid().ToString("N")), decoyDir = Path.Combine(baseDir, "decoy-" + Guid.NewGuid().ToString("N"));
-        string inRoot = Path.Combine(realRoot, "versions", "0.7.3", "nucleo"); Directory.CreateDirectory(inRoot); Directory.CreateDirectory(decoyDir);
+        string inRoot = Path.Combine(realRoot, "versions", "0.7.4", "nucleo"); Directory.CreateDirectory(inRoot); Directory.CreateDirectory(decoyDir);
         File.Copy(source, Path.Combine(inRoot, "nexobar-servico.exe")); File.Copy(source, Path.Combine(decoyDir, "nexobar-servico.exe"));
         System.Diagnostics.Process Launch(string exe, string name)
         {

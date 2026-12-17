@@ -1,4 +1,4 @@
-# Instalador Windows — 0.7.3
+# Instalador Windows — 0.7.4
 
 `NexoBar-Setup-x64.exe` é um aplicativo WPF para Windows 11 x64, autocontido e de arquivo único. Não exige PowerShell, .NET SDK, Visual Studio ou SignTool na máquina de destino. Executa como usuário; somente a importação opcional e consentida do certificado público usa um helper elevado do próprio EXE.
 
@@ -76,7 +76,7 @@ APIs documentadas: [WINTRUST_DATA](https://learn.microsoft.com/windows/win32/api
 
 ## Compilar
 
-Desenvolvimento exige Windows x64, PowerShell 7, SDK .NET 10 e acesso ao NuGet. Gere primeiro o portátil 0.7.3 e o companion MSIX 0.7.3.x assinado com `windows/widbar/sign.ps1` (certificado e carimbo de tempo; veja o [README do companion](../widbar/README.md#assinar)). A identidade exigida é `NexoBar.Widget`, publisher `CN=NexoBar`, arquitetura x64.
+Desenvolvimento exige Windows x64, PowerShell 7, SDK .NET 10 e acesso ao NuGet. Gere primeiro o portátil 0.7.4 e o companion MSIX 0.7.4.x assinado com `windows/widbar/sign.ps1` (certificado e carimbo de tempo; veja o [README do companion](../widbar/README.md#assinar)). A identidade exigida é `NexoBar.Widget`, publisher `CN=NexoBar`, arquitetura x64.
 
 ```powershell
 pwsh -NoProfile -File windows/scripts/build-nucleo.ps1 `
@@ -85,12 +85,12 @@ pwsh -NoProfile -File windows/scripts/build-nucleo.ps1 `
 pwsh -NoProfile -File windows/setup/build.ps1 `
   -PortableDirectory C:/build/portable/publish `
   -NucleoDirectory C:/build/nucleo `
-  -SignedCompanion C:/build/NexoBar-WidBar-x64-0.7.3-signed.msix `
+  -SignedCompanion C:/build/NexoBar-WidBar-x64-0.7.4-signed.msix `
   -PawnIODirectory C:/build/pawnio `
   -ArtifactsDirectory C:/build/setup
 ```
 
-`build-nucleo.ps1` exige `cargo` (rustup; a toolchain vem de `rust-toolchain.toml`) e `signtool.exe` x64. Compila com `--locked`, CRT estática (`+crt-static`) e `NEXOBAR_VERSAO=0.7.3`, troca o subsistema da cópia `nexobar-servico.exe` para WINDOWS **antes** de assinar, recusa dependência de `VCRUNTIME140`/`MSVCP140`/`api-ms-win-crt`, roda um passo do serviço sintético em pastas temporárias em cada `.exe` e assina com o certificado indicado (o thumbprint nunca é um padrão do repositório). `setup/build.ps1 -NucleoDirectory` recusa `.exe` sem a assinatura do mesmo certificado do companion e roda o mesmo teste de fumaça.
+`build-nucleo.ps1` exige `cargo` (rustup; a toolchain vem de `rust-toolchain.toml`) e `signtool.exe` x64. Compila com `--locked`, CRT estática (`+crt-static`) e `NEXOBAR_VERSAO=0.7.4`, troca o subsistema da cópia `nexobar-servico.exe` para WINDOWS **antes** de assinar, recusa dependência de `VCRUNTIME140`/`MSVCP140`/`api-ms-win-crt`, roda um passo do serviço sintético em pastas temporárias em cada `.exe` e assina com o certificado indicado (o thumbprint nunca é um padrão do repositório). `setup/build.ps1 -NucleoDirectory` recusa `.exe` sem a assinatura do mesmo certificado do companion e roda o mesmo teste de fumaça.
 
 **Serviço de sensores em Rust (opcional, desligado por padrão).** Sem `-SensoresRustDirectory`, o build publica o `NexoBar.Sensors` em .NET com o LibreHardwareMonitor, como antes. Com a opção, a pasta `sensors/` recebe o `nexobar-sensores-cpu` no lugar dele, com o mesmo nome (`NexoBar.Sensors.exe`), o mesmo serviço, o mesmo pipe `NexoBar.Sensors.v1`, a mesma ACL (leitura para usuários autenticados) e o mesmo protocolo. O `SensorInstaller` não muda. O serviço Rust lê a CPU pelo driver PawnIO, só por IOCTL, com os módulos `IntelMSR.bin` e `AMDFamily17.bin` conferidos pelo SHA-256 fixado em `crates/nexobar-sensores-cpu/src/modulos.rs`, e os discos por `IOCTL_STORAGE_QUERY_PROPERTY`. Não importa bibliotecas de rede. Monte a pasta assim:
 
@@ -115,6 +115,6 @@ dotnet run --project windows/setup/tests/NexoBar.Setup.Tests.csproj -c Release `
 
 Acrescente `--tarefa-real` para exercitar o Agendador de Tarefas de verdade com uma tarefa descartável (nome único, apagada no fim, sem elevação) e `--nucleo <pasta>` para provar que `StopService` encerra só o serviço da raiz testada. Sem as opções, o Agendador não é tocado.
 
-A versão 0.7.3 atualiza a 0.7.2, a 0.7.1 e a 0.7.0, e recusa downgrade. A instalação física é uma verificação separada das fixtures.
+A versão 0.7.4 atualiza a 0.7.3, a 0.7.2, a 0.7.1 e a 0.7.0, e recusa downgrade. A instalação física é uma verificação separada das fixtures.
 
 O harness utiliza diretórios exclusivos e serviços injetáveis. Store, MSIX, certificados e atalhos Windows são simulados; a transação e as gravações em arquivos são reais somente dentro do diretório de fixtures. Cobre hash/ZIP, versões, reuso, rollback, cancelamento, pendências, concorrência de preferências e ausência de escrita no Startup. Build e testes não comprovam instalação física, UAC, Store, aparência WPF ou descoberta no WidBar; essas verificações exigem execução nativa separada e autorização explícita. A gravação real da chave `nexobar:` e a abertura pelo shell também ficam para a verificação física.
