@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "escuta": "0.0.0.0:8790",
+  "clientes": ["192.168.0.0/16"],
+  "work": "/dados/work",
+  "storage": "/dados/storage",
+  "maquinas": [
+    {"nome": "linux-exemplo", "destino": "usuario@192.0.2.10", "chave": "/chaves/id_ed25519", "known_hosts": "/chaves/known_hosts"},
+    {"nome": "mac-exemplo", "destino": "usuario@192.0.2.20", "chave": "/chaves/id_ed25519", "known_hosts": "/chaves/known_hosts"},
+    {"nome": "windows-exemplo", "destino": "usuario@192.0.2.30", "chave": "/chaves/id_ed25519", "known_hosts": "/chaves/known_hosts"}
+  ]
+}

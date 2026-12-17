@@ -1,0 +1,65 @@
+# NexoBar Telemetria, modo central no NAS (docs/NAS-CONTAINER.md).
+# No UGOS: Docker > Projeto > Criar, com este arquivo e o .env ao lado (modelo: env.exemplo).
+# A imagem entra antes por Docker > Imagem > Adicionar imagem (o .tar do construir.sh).
+name: nexobar-telemetria
+
+services:
+  central:
+    # Tag com versão, nunca latest; igual à versão do binário (construir.sh confere).
+    image: localhost/nexobar-telemetria-central:0.1.0
+    # A imagem vem do .tar; nunca de um registro.
+    pull_policy: never
+    container_name: nexobar-telemetria-central
+    command: ["central", "--config", "/config/central.json"]
+
+    # Rede do host: o central vê o IP de origem real e decide o 403 pelas faixas de "clientes".
+    # Com porta publicada, o proxy do Docker (docker-proxy, e o rootlessport no podman sem root)
+    # pode entregar a conexão com o IP do gateway da rede do Docker, e o 403 por faixa deixa de
+    # valer. Também evita o processo docker-proxy (RAM). Custo: a porta da "escuta" (8790) fica
+    # fixa no NAS; o ssh de saída usa o IP do NAS, o mesmo do from= das máquinas.
+    network_mode: host
+
+    # Resiliência (tabela "Resiliência" do plano): processo que cai ou sai com 70 (cão de guarda)
+    # volta; o daemon sobe o container com o NAS. O healthcheck só marca unhealthy.
+    restart: always
+    # tini como PID 1: recolhe o master do ssh (ControlPersist) e o rsync deixados para trás.
+    init: true
+    stop_grace_period: 10s
+
+    # RAM é o recurso escasso do NAS. memswap igual: sem swap além do limite.
+    mem_limit: 64m
+    memswap_limit: 64m
+    # 6 máquinas: ~20 threads e um master ssh por máquina; folga para 64 máquinas não cabe aqui.
+    pids_limit: 128
+
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      # Sockets do ControlMaster (/tmp/nexobar-central) e a HOME do ssh. Conta no mem_limit.
+      - /tmp:size=8m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+    volumes:
+      # Última leitura (SSD). Dono 10001, modo 0700.
+      - ${NEXOBAR_WORK:?defina NEXOBAR_WORK no .env}:/dados/work
+      # Histórico e OTel (RAID 1). Dono 10001, modo 0700.
+      - ${NEXOBAR_STORAGE:?defina NEXOBAR_STORAGE no .env}:/dados/storage
+      # id_ed25519 (dono 10001, 0600) e known_hosts das máquinas.
+      - ${NEXOBAR_CHAVES:?defina NEXOBAR_CHAVES no .env}:/chaves:ro
+      # central.json, legível pelo uid 10001.
+      - ${NEXOBAR_CENTRAL_CONFIG:?defina NEXOBAR_CENTRAL_CONFIG no .env}:/config:ro
+
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/nexobar", "central", "--saude", "--config", "/config/central.json"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

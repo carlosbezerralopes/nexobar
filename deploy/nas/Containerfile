@@ -1,0 +1,37 @@
+# Imagem do NexoBar Telemetria, modo central no NAS (docs/NAS-CONTAINER.md).
+# Monte com deploy/nas/construir.sh: ele compila o binário musl estático e o põe no contexto.
+#
+# Base: Alpine oficial do Docker Hub (docker.io/library/alpine), a menor com rsync >= 3.4.0.
+# Fixada pelo digest do índice multiplataforma da tag 3.25.1, lido em 17/12/2026 com
+#   podman manifest inspect docker.io/library/alpine:3.25.1
+#   índice: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+#   amd64:  sha256:4982316723c1242097cdb63f1362899011d8f95168da8a619a774453b7d9e1c1
+# Debian estável traz rsync 3.2.x (com correções portadas), abaixo do mínimo literal, e base de ~75 MB.
+FROM docker.io/library/alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+
+ARG VERSAO
+
+# rsync >= 3.4.0: corrige as falhas de janeiro de 2025 (CVE-2024-12084 a CVE-2024-12088).
+# O build falha abaixo disso. As versões instaladas vão ao log do build.
+RUN apk add --no-cache openssh-client rsync \
+ && v=$(rsync --version | sed -n '1s/^rsync  *version  *\([0-9][0-9.]*\).*/\1/p') \
+ && echo "rsync $v" \
+ && awk -v v="$v" 'BEGIN { split(v, a, "."); exit !((a[1] > 3) || (a[1] == 3 && a[2] >= 4)) }' \
+ && ssh -V \
+ && apk info -v | sort \
+ && addgroup -g 10001 nexobar \
+ && adduser -D -H -h /tmp -s /sbin/nologin -G nexobar -u 10001 nexobar
+
+# O ssh recusa uid sem linha no /etc/passwd; a home é o /tmp (tmpfs no compose, raiz só leitura).
+COPY nexobar /usr/local/bin/nexobar
+
+LABEL org.opencontainers.image.title="nexobar-telemetria-central" \
+      org.opencontainers.image.version="${VERSAO}" \
+      org.opencontainers.image.source="https://github.com/carlosbezerralopes/nexobar" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.base.name="docker.io/library/alpine:3.25.1"
+
+ENV HOME=/tmp
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/nexobar"]
+CMD ["central", "--config", "/config/central.json"]
