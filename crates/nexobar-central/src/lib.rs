@@ -2,6 +2,8 @@
 //!
 //! ```text
 //! nexobar central [--config <arquivo>] [--uma-vez]
+//! nexobar central --saude [--config <arquivo>]
+//! nexobar central --versao
 //! ```
 //!
 //! Roda no NAS. Busca a telemetria de cada máquina pelo perfil SSH `telemetria` (verbos `atual`,
@@ -16,8 +18,12 @@
 //! máquinas); o accept do HTTP e um pool fixo; o cão de guarda. Todas batem no cão de guarda;
 //! 60 s sem batida de qualquer uma encerra o processo com o código 70.
 //!
-//! Códigos de saída: 0 ok (`--uma-vez`: todas as máquinas responderam), 1 falha de E/S ou
-//! máquina sem resposta no `--uma-vez`, 2 uso ou configuração inválida, 70 cão de guarda.
+//! `--saude` é o `healthcheck` do container: pede `GET /v1/saude` ao central já no ar (módulo
+//! [`saude`]). `--versao` imprime a versão do binário (a tag da imagem do NAS é a mesma).
+//!
+//! Códigos de saída: 0 ok (`--uma-vez`: todas as máquinas responderam; `--saude`: `200` com
+//! `"ok":true`), 1 falha de E/S, máquina sem resposta no `--uma-vez` ou central sem saúde no
+//! `--saude`, 2 uso ou configuração inválida, 70 cão de guarda.
 
 #![forbid(unsafe_code)]
 
@@ -30,6 +36,7 @@ pub mod http;
 mod log;
 mod lote;
 pub mod painel;
+pub mod saude;
 mod ssh;
 pub mod work;
 
@@ -44,7 +51,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-const USO: &str = "uso: nexobar central [--config <arquivo>] [--uma-vez]";
+const USO: &str = "uso: nexobar central [--config <arquivo>] [--uma-vez]
+       nexobar central --saude [--config <arquivo>]
+       nexobar central --versao";
+
+/// Versão do binário. O build de release injeta `NEXOBAR_VERSAO` (a mesma do `nexobar`); sem
+/// ela, vale a do crate (`0.0.0`, build de desenvolvimento).
+pub const VERSAO: &str = match option_env!("NEXOBAR_VERSAO") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 /// Pilha das threads do central (o JSON mais fundo cabe com folga).
 const PILHA: usize = 512 * 1024;
@@ -259,11 +275,16 @@ pub fn executar(args: &[String]) -> ExitCode {
 /// o usam (`tests/auxiliar/central_teste.rs`, para o prazo curto do cão de guarda e o laço
 /// travado de propósito); o `nexobar` chama [`executar`].
 pub fn executar_com(args: &[String], retocar: impl FnOnce(&mut Ajustes)) -> ExitCode {
-    let (mut caminho, mut so_uma) = (None, false);
+    if args.len() == 1 && args[0] == "--versao" {
+        println!("nexobar {VERSAO}");
+        return ExitCode::SUCCESS;
+    }
+    let (mut caminho, mut so_uma, mut so_saude) = (None, false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--uma-vez" => so_uma = true,
+            "--saude" => so_saude = true,
             "--config" => match it.next() {
                 Some(c) => caminho = Some(PathBuf::from(c)),
                 None => {
@@ -276,6 +297,10 @@ pub fn executar_com(args: &[String], retocar: impl FnOnce(&mut Ajustes)) -> Exit
                 return ExitCode::from(2);
             }
         }
+    }
+    if so_uma && so_saude {
+        eprintln!("{USO}");
+        return ExitCode::from(2);
     }
     let Some(caminho) = caminho.or_else(config_padrao) else {
         eprintln!("nexobar central: sem --config e sem pasta de configuração (defina HOME)");
@@ -300,6 +325,19 @@ pub fn executar_com(args: &[String], retocar: impl FnOnce(&mut Ajustes)) -> Exit
             return ExitCode::from(2);
         }
     };
+    if so_saude {
+        return match saude::consultar(cfg.escuta, saude::PRAZO) {
+            Ok(corpo) => {
+                use std::io::Write;
+                let _ = std::io::stdout().write_all(&corpo);
+                ExitCode::SUCCESS
+            }
+            Err(motivo) => {
+                eprintln!("nexobar central --saude: {motivo}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // Panic em qualquer thread derruba o processo inteiro: o container reinicia, em vez de
     // seguir com um laço morto. O build da imagem usa ainda o perfil `central` (panic = "abort").
     let padrao = std::panic::take_hook();

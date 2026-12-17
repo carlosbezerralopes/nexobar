@@ -12,6 +12,7 @@
 //!                          [--app <NexoBar.app>] [--para linux|macos]
 //! nexobar desinstalar-servico [--imprimir] [--bin-dir <pasta>] [--para linux|macos]
 //! nexobar central [--config <arquivo>] [--uma-vez]
+//! nexobar central --saude [--config <arquivo>] | central --versao
 //! ```
 //!
 //! - `servico`: o serviço de telemetria. `--uma-vez` roda um passo e sai. `--sintetico` usa
@@ -67,7 +68,8 @@ const USO: &str = "uso: nexobar servico [--uma-vez] [--sintetico]
        nexobar diagnosticar-claude [--espera <segundos>]
        nexobar instalar-servico [--modo servico|completo] [--imprimir | --verificar] [--sem-ativar] [--telemetria-dir <pasta>] [--config-dir <pasta>] [--bin-dir <pasta>] [--app <NexoBar.app>] [--para linux|macos]
        nexobar desinstalar-servico [--imprimir] [--bin-dir <pasta>] [--para linux|macos]
-       nexobar central [--config <arquivo>] [--uma-vez]";
+       nexobar central [--config <arquivo>] [--uma-vez]
+       nexobar central --saude [--config <arquivo>] | central --versao";
 
 fn nome_do_so(so: So) -> &'static str {
     match so {
