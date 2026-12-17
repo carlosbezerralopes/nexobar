@@ -92,6 +92,7 @@ public static class SilentRunner
 
     static async Task<int> Install(SilentArguments args, Log log)
     {
+        var requested = args;
         if (WindowsInstallServices.IsSandbox)
         {
             args = args with { NoWidget = true, NoSensors = true, NoService = true };
@@ -106,8 +107,14 @@ public static class SilentRunner
         TaskInfo? existingTask = null;
         try { existingTask = SetupChoices.TaskForDefault(services.Service?.ReadTask(), services.Service?.ReadLegacyTask()); } catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { }
         var choices = SetupChoices.Resolve(observed, File.Exists(environment.StatePath), File.Exists(environment.StartupShortcut), existingTask);
-        var options = choices.ToOptions(args);
+        // The receipt's mode is the default: a plain /silent keeps a service-only machine service-only; /completo (or /so-servico) is the explicit change.
+        // An unknown receipt throws here, as it does in Plan: the run stops with the receipt message and touches nothing.
+        var receipt = transaction.ReadState();
+        if (requested.ConflictWith(receipt) is { } conflict) { log.Line(conflict); return ExitCodes.Usage; }
+        var options = choices.ToOptions(args, receipt);
         bool only = options.ServiceOnly;
+        if (only && !args.ServiceOnly) log.Line("Modo só serviço mantido: o recibo desta máquina é só do serviço. Use /completo para instalar o aplicativo.");
+        else if (!only && receipt is { IsServiceOnly: true }) log.Line("Modo completo pedido (/completo): o aplicativo será instalado sobre a instalação só do serviço.");
         var plan = transaction.Plan(only);
         log.Line("Plano: " + plan.Message + " Destino: " + plan.Target);
         if (plan.Refused) return ExitCodes.Failed;

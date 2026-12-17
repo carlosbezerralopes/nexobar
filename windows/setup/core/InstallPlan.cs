@@ -9,6 +9,13 @@ public static class InstallMode
 {
     public const string Complete = "completo", ServiceOnly = "servico";
     public static string Of(bool serviceOnly) => serviceOnly ? ServiceOnly : Complete;
+    // The mode a run installs, for /silent and for the window. Only an explicit request changes the mode the receipt records: /so-servico (or the window's box ticked)
+    // asks for service only, /completo (or the box cleared) asks for the app. With neither, the receipt decides, so a plain /silent on a machine that only collects
+    // never grows an app, shortcuts and a protocol key. No receipt means a complete install.
+    public static bool ServiceOnlyFor(bool explicitServiceOnly, bool explicitComplete, InstallState? receipt) =>
+        explicitServiceOnly || (!explicitComplete && receipt is { IsServiceOnly: true });
+    // What the window's "only the service" box starts as.
+    public static bool WindowDefault(InstallState? receipt) => receipt is { IsServiceOnly: true };
 }
 public sealed record InstallState(string Product, string Version, string Executable, string ManifestHash, string Mode = InstallMode.Complete)
 {

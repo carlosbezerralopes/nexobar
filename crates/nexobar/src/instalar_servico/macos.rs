@@ -153,6 +153,31 @@ pub(super) fn ambiente_do_plist(texto: &str) -> (Option<PathBuf>, Option<PathBuf
     (valor("TELEMETRIA_DIR"), valor("NEXOBAR_CONFIG"))
 }
 
+/// O binário do primeiro `ProgramArguments` de um plist já gravado por este instalador: a
+/// primeira `<string>` do array. Só caminho absoluto vale.
+pub(super) fn binario_do_plist(texto: &str) -> Option<PathBuf> {
+    let mut linhas = texto.lines();
+    while let Some(l) = linhas.next() {
+        if l.trim() == "<key>ProgramArguments</key>" {
+            // `<array>` e, na linha seguinte, o executável.
+            if linhas.next()?.trim() != "<array>" {
+                return None;
+            }
+            let dentro = linhas
+                .next()?
+                .trim()
+                .strip_prefix("<string>")?
+                .strip_suffix("</string>")?;
+            let caminho = dentro
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
+            return caminho.starts_with('/').then(|| PathBuf::from(caminho));
+        }
+    }
+    None
+}
+
 /// `gui/<uid>`: o domínio do usuário.
 pub(super) fn dominio(uid: &str) -> String {
     format!("gui/{uid}")
@@ -187,14 +212,18 @@ fn passos_de_remocao(uid: &str, u: &Existente) -> Vec<Passo> {
     v
 }
 
-/// Plano da desinstalação: `bootout` de cada rótulo carregado, os plists, e o binário instalado.
-/// Não toca na telemetria nem na configuração.
-pub(super) fn plano_de_remocao(uid: &str, agentes: &[Existente], binario: &Path) -> Vec<Passo> {
+/// Plano da desinstalação: `bootout` de cada rótulo carregado, os plists, e os binários
+/// instalados (`super::binarios_a_remover`). Não toca na telemetria nem na configuração.
+pub(super) fn plano_de_remocao(
+    uid: &str,
+    agentes: &[Existente],
+    binarios: &[PathBuf],
+) -> Vec<Passo> {
     let mut v: Vec<Passo> = agentes
         .iter()
         .flat_map(|a| passos_de_remocao(uid, a))
         .collect();
-    v.push(Passo::Remover(binario.to_path_buf()));
+    v.extend(binarios.iter().cloned().map(Passo::Remover));
     v
 }
 
@@ -469,7 +498,7 @@ mod testes {
             no_disco: true,
         };
         assert_eq!(
-            plano_de_remocao("501", &[novo, velho], bin),
+            plano_de_remocao("501", &[novo, velho], &[bin.to_path_buf()]),
             vec![
                 lc(&["bootout", "gui/501/com.nexobar.telemetria"]),
                 Passo::Remover(PathBuf::from("/h/n.plist")),
@@ -535,5 +564,30 @@ mod testes {
         let estranho = "<key>TELEMETRIA_DIR</key>\n<string>rel</string>\n";
         assert_eq!(ambiente_do_plist(estranho), (None, None));
         assert_eq!(ambiente_do_plist("<key>TELEMETRIA_DIR</key>"), (None, None));
+    }
+
+    #[test]
+    fn binario_do_plist_volta_o_programa_gravado() {
+        let p = plist(
+            Path::new("/opt/a&b/nexobar-telemetria"),
+            Path::new("/h"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            binario_do_plist(&p),
+            Some(PathBuf::from("/opt/a&b/nexobar-telemetria"))
+        );
+        // Sem ProgramArguments, array vazio ou caminho relativo: nada.
+        assert_eq!(binario_do_plist("<dict></dict>"), None);
+        assert_eq!(
+            binario_do_plist("<key>ProgramArguments</key>\n<array>\n</array>"),
+            None
+        );
+        assert_eq!(
+            binario_do_plist("<key>ProgramArguments</key>\n<array>\n<string>rel/x</string>"),
+            None
+        );
     }
 }

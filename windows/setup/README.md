@@ -1,4 +1,4 @@
-# Instalador Windows — 0.7.4
+# Instalador Windows — 0.7.5
 
 `NexoBar-Setup-x64.exe` é um aplicativo WPF para Windows 11 x64, autocontido e de arquivo único. Não exige PowerShell, .NET SDK, Visual Studio ou SignTool na máquina de destino. Executa como usuário; somente a importação opcional e consentida do certificado público usa um helper elevado do próprio EXE.
 
@@ -16,7 +16,9 @@ A tarefa agendada **NexoBar Telemetria** (Agendador de Tarefas, no perfil do usu
 
 **Migração do nome (N1).** Se existir a tarefa **NexoBar Serviço** deste usuário, o instalador a trata como o serviço que o usuário já tem: lê se está habilitada e rodando, a **para** (junto com os processos `nexobar-servico.exe` e `nexobar-telemetria.exe` desta instalação) antes de mover qualquer pasta, registra a **NexoBar Telemetria** e só depois do commit remove a antiga. Uma tarefa antiga desabilitada gera uma nova desabilitada, não iniciada, também sem opção nenhuma: o padrão do `/silent` e da janela olha a tarefa nova e, se ela não existe, a antiga deste usuário; `/sem-servico` também migra a antiga, como já atualizava uma tarefa existente. Se a tarefa nova não registra, a antiga continua registrada e é reiniciada (com a versão anterior preservada); se a falha vem antes do commit, o rollback reinicia a antiga. Se a antiga não puder ser removida, o item fica pendente (saída `4`) com o comando `schtasks /delete /tn "NexoBar Serviço" /f`. A tarefa antiga de **outro usuário** do Windows não é lida, parada nem removida. Os arquivos de telemetria e o `servico.json` não são tocados. O `/check` falha enquanto a tarefa antiga existir, porque ela sobe um segundo serviço no logon (a segunda instância sai com 3).
 
-Troca de versão com o serviço rodando (plano 5.4): o payload é conferido em uma pasta de preparo; o instalador **para a tarefa e os processos `nucleo\*.exe` desta instalação** e só então move as pastas; depois do commit, aponta a tarefa para a pasta nova, a executa e, por último, remove as versões antigas. Se algo falha antes do commit, a tarefa volta para a pasta antiga e é reiniciada. Se a tarefa não consegue apontar para a pasta nova, o app continua instalado, a execução fica incompleta e a versão anterior é preservada, mesmo depois dos 14 dias. Um setup que reutiliza a mesma versão com a tarefa já correta e rodando não para nem reinicia nada.
+Troca de versão com o serviço rodando (plano 5.4): o payload é conferido em uma pasta de preparo; o instalador **para a tarefa e os processos `nucleo\*.exe` desta instalação** e só então move as pastas; depois do commit, aponta a tarefa para a pasta nova, a executa e, por último, remove as versões antigas. Se algo falha antes do commit, a tarefa volta para a pasta antiga e é reiniciada. Se a tarefa não consegue apontar para a pasta nova, o app continua instalado, a execução fica incompleta e a versão anterior é preservada, mesmo depois dos 14 dias; a tarefa anterior volta a apontar para a versão anterior e é reiniciada. Um setup que reutiliza a mesma versão com a tarefa já correta e rodando não para nem reinicia nada.
+
+**Substituição da mesma versão (Replace) e a tarefa antiga.** Quando a pasta da versão existe mas difere do pacote, ela é substituída, e uma tarefa antiga que aponta para dentro dela passa a apontar para a pasta nova, que só tem os arquivos do pacote novo (a pasta de uma 0.7.4 tinha `nexobar-servico.exe`; a nova tem `nexobar-telemetria.exe`). Por isso, se o registro da tarefa nova falha depois do commit, uma tarefa antiga cujo executável **não existe mais no disco** não é restaurada nem reiniciada: ela é **removida**, o serviço fica parado, e a mensagem diz para rodar o instalador de novo (a execução sai com `4`). Uma tarefa cujo executável está no pacote novo (o mesmo nome da imagem) é restaurada e reiniciada como antes, e uma tarefa cuja definição não pôde ser lida não é julgada. Assim a máquina não fica com uma tarefa reiniciando um `.exe` ausente a cada minuto. O único caso que sobra é a tarefa antiga que não pôde ser removida (por exemplo, o Agendador recusa): ela fica com o comando `schtasks /delete /tn "NexoBar Serviço" /f` na mensagem. A cópia substituída (`.replaced-*`) é apagada em seguida, porque nenhuma tarefa aponta para ela. Uma máquina com a 0.7.4 não cai nesse caminho: a 0.7.5 é outra pasta (Upgrade), e a tarefa da 0.7.4 continua apontando para `versions\0.7.4\nucleo\nexobar-servico.exe`, que a retenção de 14 dias preserva.
 
 Na janela, **Serviço de telemetria** vem marcado. Desmarcado (ou `/sem-servico`), uma tarefa que já existe é atualizada (nunca fica apontando para uma pasta removida), mas nenhuma é criada; a tarefa que o usuário desabilitou continua desabilitada e só é iniciada se estava rodando. Marcado, a tarefa é criada ou atualizada, habilitada e iniciada. Uma tarefa desabilitada nunca é iniciada (o `Run` falharia). O `/silent` sem `/sem-servico` segue a janela: com a tarefa desabilitada, a escolha do serviço começa desmarcada, a tarefa é só apontada para a versão nova e continua desabilitada; marcar a caixa (a janela) é o pedido explícito de habilitar. O registro e o início são passos separados: se só o início falhar, a tarefa nova continua registrada, a execução fica incompleta e o serviço sobe no próximo logon. Uma falha da tarefa também não impede a instalação do WidBar.
 
@@ -37,12 +39,14 @@ Troca de modo, nos dois sentidos:
 - **Completo para só o serviço:** **recusado** (saída `1`, "Já existe uma instalação completa"). Rebaixar deixaria atalhos, a chave do protocolo e as preferências apontando para um `NexoBar.exe` que sumiu. Para uma máquina que era completa e agora só coleta, desinstale o app à mão antes.
 - **Só o serviço sobre só o serviço:** reutiliza a pasta íntegra, sem parar nem reiniciar a tarefa; uma versão nova faz o upgrade, com a migração da tarefa antiga.
 
+**O modo padrão é o do recibo.** Numa máquina cujo recibo é `servico`, a janela abre com a caixa "Instalar só o serviço de telemetria" marcada, e um `/silent` sem `/so-servico` nem `/completo` continua só serviço (o log diz "Modo só serviço mantido"): uma máquina que só coleta nunca ganha aplicativo, atalhos e chave de protocolo por um `/silent` comum. Só um pedido explícito troca o modo para completo: `/completo` no `/silent`, ou a caixa desmarcada na janela (o resumo da revisão diz "Modo: completo — troca pedida"). Sem recibo, o padrão é completo. `/completo` não se combina com `/so-servico` nem com `/check` (saída `2`). Numa máquina só serviço, `/sem-widbar` e `/sem-autostart` são ignorados (não há app para eles), mas `/sem-servico` sem `/completo` é recusado com saída `2`, porque instalaria nada.
+
 `/so-servico` não se combina com `/sem-servico`, `/sem-widbar` nem `/sem-autostart` (saída `2`): esses pedidos contradizem o modo. `/config` e `/sem-sensores` valem. Em `/check`, a instalação só serviço não exige a chave `nexobar:` (o item diz "não se aplica").
 
 ## Instalação silenciosa e conferência
 
 ```text
-NexoBar-Setup-x64.exe /silent [/config <servico.json>] [/so-servico] [/sem-widbar] [/sem-autostart] [/sem-servico] [/sem-sensores] [/log <arquivo>]
+NexoBar-Setup-x64.exe /silent [/config <servico.json>] [/so-servico | /completo] [/sem-widbar] [/sem-autostart] [/sem-servico] [/sem-sensores] [/log <arquivo>]
 NexoBar-Setup-x64.exe /check [/log <arquivo>]
 ```
 
@@ -52,6 +56,7 @@ NexoBar-Setup-x64.exe /check [/log <arquivo>]
 |---|---|
 | `/config <arquivo>` | Copia o JSON (objeto com `"v": 1`, até 1 MiB) para `servico.json` **somente se ele não existe**; nunca sobrescreve. Sem esta opção, o próprio serviço grava os padrões na primeira partida (máquina 5 s, IA 5 min, retenção 14 dias, publicar ligado). A pasta é `NEXOBAR_CONFIG` ou `%USERPROFILE%\.config\nexobar`. |
 | `/so-servico` | Instala só o serviço de telemetria (veja [Modos](#modos-completo-e-só-o-serviço-n2)): sem app, atalhos, chave do protocolo, preferências nem companion. Não se combina com `/sem-servico`, `/sem-widbar` e `/sem-autostart`. |
+| `/completo` | Instala o aplicativo completo. É o padrão sem recibo; numa máquina com recibo só serviço, é o pedido explícito de trocar o modo. Não se combina com `/so-servico` nem com `/check`. |
 | `/sem-widbar` | Não instala o companion e grava `WidgetEnabled: false`. |
 | `/sem-autostart` | Remove (ou não cria) o atalho de inicialização do **app** em Startup. Não mexe na tarefa do serviço. |
 | `/sem-servico` | Não cria a tarefa; uma existente é só atualizada. |
@@ -96,7 +101,7 @@ APIs documentadas: [WINTRUST_DATA](https://learn.microsoft.com/windows/win32/api
 
 ## Compilar
 
-Desenvolvimento exige Windows x64, PowerShell 7, SDK .NET 10 e acesso ao NuGet. Gere primeiro o portátil 0.7.4 e o companion MSIX 0.7.4.x assinado com `windows/widbar/sign.ps1` (certificado e carimbo de tempo; veja o [README do companion](../widbar/README.md#assinar)). A identidade exigida é `NexoBar.Widget`, publisher `CN=NexoBar`, arquitetura x64.
+Desenvolvimento exige Windows x64, PowerShell 7, SDK .NET 10 e acesso ao NuGet. Gere primeiro o portátil 0.7.5 e o companion MSIX 0.7.5.x assinado com `windows/widbar/sign.ps1` (certificado e carimbo de tempo; veja o [README do companion](../widbar/README.md#assinar)). A identidade exigida é `NexoBar.Widget`, publisher `CN=NexoBar`, arquitetura x64.
 
 ```powershell
 pwsh -NoProfile -File windows/scripts/build-nucleo.ps1 `
@@ -105,12 +110,12 @@ pwsh -NoProfile -File windows/scripts/build-nucleo.ps1 `
 pwsh -NoProfile -File windows/setup/build.ps1 `
   -PortableDirectory C:/build/portable/publish `
   -NucleoDirectory C:/build/nucleo `
-  -SignedCompanion C:/build/NexoBar-WidBar-x64-0.7.4-signed.msix `
+  -SignedCompanion C:/build/NexoBar-WidBar-x64-0.7.5-signed.msix `
   -PawnIODirectory C:/build/pawnio `
   -ArtifactsDirectory C:/build/setup
 ```
 
-`build-nucleo.ps1` exige `cargo` (rustup; a toolchain vem de `rust-toolchain.toml`) e `signtool.exe` x64. Compila com `--locked`, CRT estática (`+crt-static`) e `NEXOBAR_VERSAO=0.7.4`, troca o subsistema da cópia `nexobar-telemetria.exe` para WINDOWS **antes** de assinar, recusa dependência de `VCRUNTIME140`/`MSVCP140`/`api-ms-win-crt`, roda um passo do serviço sintético em pastas temporárias em cada `.exe` e assina com o certificado indicado (o thumbprint nunca é um padrão do repositório). `setup/build.ps1 -NucleoDirectory` recusa `.exe` sem a assinatura do mesmo certificado do companion e roda o mesmo teste de fumaça.
+`build-nucleo.ps1` exige `cargo` (rustup; a toolchain vem de `rust-toolchain.toml`) e `signtool.exe` x64. Compila com `--locked`, CRT estática (`+crt-static`) e `NEXOBAR_VERSAO=0.7.5`, troca o subsistema da cópia `nexobar-telemetria.exe` para WINDOWS **antes** de assinar, recusa dependência de `VCRUNTIME140`/`MSVCP140`/`api-ms-win-crt`, roda um passo do serviço sintético em pastas temporárias em cada `.exe` e assina com o certificado indicado (o thumbprint nunca é um padrão do repositório). `setup/build.ps1 -NucleoDirectory` recusa `.exe` sem a assinatura do mesmo certificado do companion e roda o mesmo teste de fumaça.
 
 **Serviço de sensores em Rust (opcional, desligado por padrão).** Sem `-SensoresRustDirectory`, o build publica o `NexoBar.Sensors` em .NET com o LibreHardwareMonitor, como antes. Com a opção, a pasta `sensors/` recebe o `nexobar-sensores-cpu` no lugar dele, com o mesmo nome (`NexoBar.Sensors.exe`), o mesmo serviço, o mesmo pipe `NexoBar.Sensors.v1`, a mesma ACL (leitura para usuários autenticados) e o mesmo protocolo. O `SensorInstaller` não muda. O serviço Rust lê a CPU pelo driver PawnIO, só por IOCTL, com os módulos `IntelMSR.bin` e `AMDFamily17.bin` conferidos pelo SHA-256 fixado em `crates/nexobar-sensores-cpu/src/modulos.rs`, e os discos por `IOCTL_STORAGE_QUERY_PROPERTY`. Não importa bibliotecas de rede. Monte a pasta assim:
 
@@ -135,6 +140,6 @@ dotnet run --project windows/setup/tests/NexoBar.Setup.Tests.csproj -c Release `
 
 Acrescente `--tarefa-real` para exercitar o Agendador de Tarefas de verdade com uma tarefa descartável (nome único, apagada no fim, sem elevação) e `--nucleo <pasta>` para provar que `StopService` encerra só o serviço da raiz testada. Sem as opções, o Agendador não é tocado.
 
-A versão 0.7.4 atualiza a 0.7.3, a 0.7.2, a 0.7.1 e a 0.7.0, e recusa downgrade. A instalação física é uma verificação separada das fixtures.
+A versão 0.7.5 atualiza a 0.7.4, a 0.7.3, a 0.7.2, a 0.7.1 e a 0.7.0, e recusa downgrade. A instalação física é uma verificação separada das fixtures.
 
 O harness utiliza diretórios exclusivos e serviços injetáveis. Store, MSIX, certificados e atalhos Windows são simulados; a transação e as gravações em arquivos são reais somente dentro do diretório de fixtures. Cobre hash/ZIP, versões, reuso, rollback, cancelamento, pendências, concorrência de preferências e ausência de escrita no Startup. Build e testes não comprovam instalação física, UAC, Store, aparência WPF ou descoberta no WidBar; essas verificações exigem execução nativa separada e autorização explícita. A gravação real da chave `nexobar:` e a abertura pelo shell também ficam para a verificação física.

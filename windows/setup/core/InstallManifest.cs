@@ -8,7 +8,7 @@ public sealed record PayloadFile(string Path, long Bytes, string Sha256);
 public sealed record InstallManifest(int SchemaVersion, string Version, string Architecture,
     string CompanionName, string CompanionPublisher, string CompanionVersion, List<PayloadFile> Files)
 {
-    public const string AppVersion = "0.7.4";
+    public const string AppVersion = "0.7.5";
     // Each companion build carries its own revision (AppVersion.<revision>); the payload's exact version is the target,
     // so a rebuilt widget with the same app version still replaces the installed one.
     public static System.Version CompanionTarget { get; set; } = System.Version.Parse(AppVersion + ".0");

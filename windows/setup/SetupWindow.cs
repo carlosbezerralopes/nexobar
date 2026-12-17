@@ -23,11 +23,11 @@ public sealed class SetupWindow : Window
     readonly Button cancel = new() { Content = "Cancelar", Padding = new Thickness(16, 8, 16, 8), Margin = new Thickness(12, 0, 0, 0) };
     SetupPayload? payload; readonly PackageDeployment deployment = new(); WindowsInstallServices services = null!;
     InstallEnvironment environment = null!; InstallTransaction transaction = null!; byte[]? observed;
-    bool autoChanged, running, reviewing, finished; CancellationTokenSource? cancellation; string? installedExe;
+    bool autoChanged, running, reviewing, finished, receiptServiceOnly; CancellationTokenSource? cancellation; string? installedExe;
     static CheckBox Choice(string label) => new() { Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap }, Margin = new Thickness(0, 7, 0, 7) };
     public SetupWindow()
     {
-        Title = "Instalar NexoBar 0.7.4"; Width = 700; Height = 650; MinWidth = 600; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Title = "Instalar NexoBar 0.7.5"; Width = 700; Height = 650; MinWidth = 600; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         body.Children.Add(new TextBlock { Text = "NexoBar", FontSize = 30, FontWeight = FontWeights.SemiBold });
         body.Children.Add(new TextBlock { Text = "Hardware e cotas à vista · Windows 11 x64", Margin = new Thickness(0, 4, 0, 18) });
@@ -55,7 +55,11 @@ public sealed class SetupWindow : Window
         {
             payload = await Task.Run(() => new SetupPayload(cancellation.Token)); services = new(deployment); environment = WindowsInstallServices.EnvironmentForUser(services);
             transaction = new(environment, payload.Manifest, payload.ManifestHash);
-            RefreshPreferences(); status.Text = "Escolha os modos. Os indicadores de IA começam desligados em uma instalação nova."; next.IsEnabled = true;
+            RefreshPreferences();
+            // The mode of the install on the machine is the default: a computer that only collects starts with the box ticked, and clearing it is the explicit change to the complete install.
+            receiptServiceOnly = InstallMode.WindowDefault(transaction.ReadState());
+            onlyService.IsChecked = receiptServiceOnly; ApplyMode();
+            status.Text = receiptServiceOnly ? "Esta máquina tem só o serviço de telemetria instalado. Desmarque \"Instalar só o serviço\" para instalar também o aplicativo." : "Escolha os modos. Os indicadores de IA começam desligados em uma instalação nova."; next.IsEnabled = true;
         }
         catch (Exception e) { status.Text = e.Message; next.IsEnabled = false; }
         finally { running = false; cancellation.Dispose(); cancellation = null; }
@@ -99,13 +103,13 @@ public sealed class SetupWindow : Window
             if (plan.Refused) throw new IOException(plan.Message);
             if (only)
             {
-                status.Text = $"Destino: {plan.Target}\n{plan.Message}\nServiço de telemetria: a tarefa \"{services.Service?.TaskName ?? ServiceLayout.TaskName}\" passa a apontar para a versão nova; o serviço em execução é reiniciado e a tarefa \"{ServiceLayout.LegacyTaskName}\" da versão anterior, se existir, é removida.\nTemperaturas de CPU e SSD: {Yes(sensors)}{(sensors.IsChecked == true ? " — o Windows pedirá administrador uma vez para instalar o serviço em Arquivos de Programas e o driver PawnIO (GPL-2.0, assinado por namazso.eu)" : "")}\nClique Instalar para confirmar as escolhas.";
+                status.Text = $"Destino: {plan.Target}\n{plan.Message}\nModo: só o serviço{(receiptServiceOnly ? " (o mesmo desta máquina)" : "")}\nServiço de telemetria: a tarefa \"{services.Service?.TaskName ?? ServiceLayout.TaskName}\" passa a apontar para a versão nova; o serviço em execução é reiniciado e a tarefa \"{ServiceLayout.LegacyTaskName}\" da versão anterior, se existir, é removida.\nTemperaturas de CPU e SSD: {Yes(sensors)}{(sensors.IsChecked == true ? " — o Windows pedirá administrador uma vez para instalar o serviço em Arquivos de Programas e o driver PawnIO (GPL-2.0, assinado por namazso.eu)" : "")}\nClique Instalar para confirmar as escolhas.";
                 reviewing = true; next.Content = "Instalar"; return;
             }
             using var cert = payload!.PublicCertificate();
             var signature = SignatureVerifier.Verify(payload.Companion, payload.Manifest.CompanionName, payload.Manifest.CompanionPublisher, payload.Manifest.CompanionVersion, cert);
             if (!signature.Integrity) throw new IOException("Falha na integridade do companion: " + signature.Detail);
-            status.Text = $"Destino: {plan.Target}\n{plan.Message}\nFaixa: {Yes(bar)} · Bandeja: {Yes(tray)} · Widget: {Yes(widget)}\nInicialização automática: {(autoChanged ? Yes(autostart) : "preservar opção atual")}\nServiço de telemetria: {Yes(service)}{(service.IsChecked == true ? " (a tarefa passa a apontar para a versão nova; o serviço em execução é reiniciado)" : " (uma tarefa existente é atualizada, nunca removida)")}\nTemperaturas de CPU e SSD: {Yes(sensors)}{(sensors.IsChecked == true ? " — o Windows pedirá administrador uma vez para instalar o serviço em Arquivos de Programas e o driver PawnIO (GPL-2.0, assinado por namazso.eu)" : "")}\n{signature.Detail}{(services.IsAppRunning() ? "\nO NexoBar em execução será fechado e reaberto ao final." : "")}\nSe o WidBar estiver usando o widget, ele será fechado e reaberto.\nClique Instalar para confirmar as escolhas.";
+            status.Text = $"Destino: {plan.Target}\n{plan.Message}\n{(receiptServiceOnly ? "Modo: completo — troca pedida: esta máquina tinha só o serviço e o aplicativo será instalado.\n" : "")}Faixa: {Yes(bar)} · Bandeja: {Yes(tray)} · Widget: {Yes(widget)}\nInicialização automática: {(autoChanged ? Yes(autostart) : "preservar opção atual")}\nServiço de telemetria: {Yes(service)}{(service.IsChecked == true ? " (a tarefa passa a apontar para a versão nova; o serviço em execução é reiniciado)" : " (uma tarefa existente é atualizada, nunca removida)")}\nTemperaturas de CPU e SSD: {Yes(sensors)}{(sensors.IsChecked == true ? " — o Windows pedirá administrador uma vez para instalar o serviço em Arquivos de Programas e o driver PawnIO (GPL-2.0, assinado por namazso.eu)" : "")}\n{signature.Detail}{(services.IsAppRunning() ? "\nO NexoBar em execução será fechado e reaberto ao final." : "")}\nSe o WidBar estiver usando o widget, ele será fechado e reaberto.\nClique Instalar para confirmar as escolhas.";
             if (widget.IsChecked == true)
                 status.Text += (signature.Trusted ? "" : cert is null ? "\nCertificado público não incluído no pacote: o companion ficará pendente." : $"\nO Windows pedirá administrador uma vez para confiar neste certificado público (somente ele, sem chave privada) em TrustedPeople: {cert.Subject}, validade {cert.NotBefore:d} a {cert.NotAfter:d}, SHA256 {Convert.ToHexStringLower(SHA256.HashData(cert.RawData))}. Instalar confirma essa autorização.") +
                     (WidgetChoice.CompanionPending(deployment.CompanionVersion()) ? "\nCompanion WidBar ausente ou desatualizado: será instalado nesta execução." : "");
@@ -147,7 +151,7 @@ public sealed class SetupWindow : Window
             bool reopen = false;
             if (!only) { status.Text = "Fechando o NexoBar em execução…"; reopen = await Task.Run(services.CloseApp); }
             var result = await StaRunner.Run(() => transaction.ExecuteAsync(SetupPayload.OpenArchive, options, observed, cancellation.Token, progress));
-            installedExe = result.Executable;
+            installedExe = result.Executable; receiptServiceOnly = only;
             status.Text = (result.Complete ? "Instalação concluída." : only ? "Serviço instalado; há etapas pendentes." : "Aplicativo instalado; há etapas pendentes.") + "\n" + string.Join("\n", result.Messages);
             if (!only && widget.IsChecked == true) status.Text += "\nNo WidBar, abra o catálogo de widgets e adicione/arraste NexoBar para a barra desejada.";
             if (sensors.IsChecked == true && result.Executable is not null) status.Text += "\n" + await InstallSensors();

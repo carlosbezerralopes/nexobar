@@ -26,17 +26,25 @@
 //!   `launchctl enable` e `bootstrap gui/<uid>`; com binário ou plist mudados, `bootout` antes.
 //! - Migração: se existir o nome antigo (`nexobar.service`; no macOS `com.nexobar.servico`), o
 //!   serviço antigo é parado, desabilitado e removido ANTES de o novo ser ativado: os dois
-//!   brigariam pela `servico.lock`. A telemetria e o `servico.json` nunca são tocados.
+//!   brigariam pela `servico.lock`. A telemetria e o `servico.json` nunca são tocados. Não há
+//!   volta automática: se um passo seguinte falhar (o `systemctl` ou o `launchctl` recusa o novo,
+//!   o disco enche, a cópia do binário falha), a máquina fica sem serviço até a instalação rodar
+//!   de novo, que termina o que faltou (os passos são idempotentes).
 //! - Pastas: sem `--telemetria-dir` e `--config-dir`, o serviço herda `TELEMETRIA_DIR` e
 //!   `NEXOBAR_CONFIG` do que já está instalado (o nome novo; na migração, o antigo). Assim um
 //!   serviço que roda numa pasta de teste (a sombra do `telemetria.sh`) não volta para a pasta
-//!   real ao ser reinstalado ou migrado. Para trocar as pastas, passe as opções.
+//!   real ao ser reinstalado ou migrado. Para trocar as pastas, passe as opções. No Linux a
+//!   herança vem do gerenciador (`systemctl --user show`: `Environment` efetivo, com a unidade
+//!   vinculada de outra pasta e os drop-ins já somados); sem gerenciador, do arquivo da pasta de
+//!   `XDG_CONFIG_HOME`. No macOS vem do plist. `--imprimir`, `--verificar` e a instalação usam a
+//!   mesma regra (o `--imprimir` de outra plataforma, via `--para`, não herda nada).
 //! - Rodar de novo com o mesmo binário e as mesmas opções não muda nada (idempotente).
-//! - `--imprimir`: escreve a unidade (ou o plist) na saída e não toca no sistema; `--para` escolhe
-//!   a plataforma do texto e vale em qualquer sistema.
+//! - `--imprimir`: escreve a unidade (ou o plist) na saída e não grava nada; `--para` escolhe a
+//!   plataforma do texto e vale em qualquer sistema. O aviso de pastas herdadas vai ao `stderr`,
+//!   para que o `stdout` seja só o texto.
 //! - `--verificar`: sai com 0 se a unidade (ou o plist) e o binário instalados são iguais ao que
-//!   esta chamada geraria e o nome antigo não existe; com 1 caso contrário. Não escreve nada e
-//!   não consulta o gerenciador.
+//!   esta chamada geraria e o nome antigo não existe; com 1 caso contrário. Não escreve nada; no
+//!   Linux só lê do gerenciador (`systemctl --user show`) para a herança das pastas.
 //! - `--sem-ativar`: grava e vincula, sem ativar.
 //! - `--telemetria-dir` e `--config-dir`: pastas absolutas que viram `TELEMETRIA_DIR` e
 //!   `NEXOBAR_CONFIG` do serviço.
@@ -45,9 +53,14 @@
 //!   `--app`; o app continua instalado como hoje (extrair o zip e abrir). No Linux não há app, e
 //!   `completo` é recusado.
 //!
+//! - macOS: recusa rodar como root (uid 0, inclusive por `sudo`), antes de gravar qualquer
+//!   arquivo: o LaunchAgent é do domínio `gui/<uid>` do usuário.
+//!
 //! `desinstalar-servico`: para, desabilita e remove os dois nomes (o novo e o antigo) e o binário
-//! instalado. Rodar de novo, ou sem nada instalado, sai com 0. Não apaga a telemetria nem a
-//! configuração. `--imprimir` mostra os passos e não toca no sistema.
+//! instalado, que ele acha pelo `ExecStart` (Linux) ou `ProgramArguments` (macOS) do serviço
+//! instalado, além de `--bin-dir` (padrão `~/.local/bin`); só remove um arquivo de nome
+//! `nexobar-telemetria`. Rodar de novo, ou sem nada instalado, sai com 0. Não apaga a telemetria
+//! nem a configuração. `--imprimir` mostra os passos e não toca no sistema.
 //!
 //! A unidade nunca toca nos serviços do `~/.agents` (`worker-telemetria`): o nome é outro.
 
@@ -211,20 +224,15 @@ fn pasta_das_unidades() -> Option<PathBuf> {
     Some(base.join("systemd").join("user"))
 }
 
+/// `(TELEMETRIA_DIR, NEXOBAR_CONFIG)`.
+type ParDePastas = (Option<PathBuf>, Option<PathBuf>);
+
 /// As pastas `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` do serviço: a opção da chamada manda; sem ela,
 /// vale a da unidade (ou do plist) já instalada, a nova primeiro e, na migração, a antiga. Sem
 /// isso, reinstalar sem opções devolveria à pasta real um serviço que roda numa pasta de teste.
-/// `ler` extrai `(telemetria, config)` do texto de um arquivo instalado.
-fn pastas_do_ambiente(
-    o: &Opcoes,
-    instalados: &[&Path],
-    ler: fn(&str) -> (Option<PathBuf>, Option<PathBuf>),
-) -> (Option<PathBuf>, Option<PathBuf>) {
-    let herdadas: Vec<_> = instalados
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .map(|t| ler(&t))
-        .collect();
+/// Regra pura: `herdadas` já vem lida do sistema, na ordem de prioridade; cada pasta é
+/// independente.
+fn escolher_pastas(o: &Opcoes, herdadas: &[ParDePastas]) -> ParDePastas {
     let tel = o
         .telemetria_dir
         .clone()
@@ -236,23 +244,89 @@ fn pastas_do_ambiente(
     (tel, cfg)
 }
 
-/// Conta as pastas que a chamada herdou em vez de receber por opção.
-fn avisar_heranca(o: &Opcoes, tel: Option<&Path>, cfg: Option<&Path>) {
+/// Lê as pastas de arquivos de unidade ou de plist instalados; `ler` extrai `(telemetria, config)`
+/// do texto de um arquivo. Arquivo ausente ou ilegível não conta.
+fn herdadas_de_arquivos(instalados: &[&Path], ler: fn(&str) -> ParDePastas) -> Vec<ParDePastas> {
+    instalados
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .map(|t| ler(&t))
+        .collect()
+}
+
+/// Linux: as pastas de cada nome (o novo, depois o antigo). O gerenciador é a fonte quando conhece
+/// a unidade: ele sabe a unidade vinculada de outra pasta por `link` e os drop-ins, que o arquivo
+/// de `XDG_CONFIG_HOME` não mostra. Sem gerenciador (ou sem a unidade carregada), vale o arquivo
+/// da pasta das unidades.
+fn herdadas_linux(pasta: &Path) -> Vec<ParDePastas> {
+    [linux::UNIDADE, linux::UNIDADE_ANTIGA]
+        .into_iter()
+        .filter_map(|nome| {
+            systemctl_calado(&linux::args_de_situacao(nome))
+                .filter(|saida| linux::situacao(saida).carregada)
+                .map(|saida| linux::visao(&saida).ambiente)
+                .or_else(|| {
+                    let texto = std::fs::read_to_string(pasta.join(nome)).ok()?;
+                    Some(linux::ambiente_da_unidade(&texto))
+                })
+        })
+        .collect()
+}
+
+/// macOS: as pastas dos plists instalados (o novo, depois o antigo).
+fn herdadas_macos(home: &Path) -> Vec<ParDePastas> {
+    let agentes = home.join("Library").join("LaunchAgents");
+    let (novo, antigo) = (
+        agentes.join(macos::arquivo_do_plist(macos::ROTULO)),
+        agentes.join(macos::arquivo_do_plist(macos::ROTULO_ANTIGO)),
+    );
+    herdadas_de_arquivos(&[&novo, &antigo], macos::ambiente_do_plist)
+}
+
+/// As pastas do texto que a chamada gera, para qualquer um dos três usos (`--imprimir`,
+/// `--verificar` e a instalação). `herdar` é falso quando o texto é de outra plataforma que a do
+/// sistema (`--imprimir --para`): o serviço instalado aqui não diz nada sobre a outra máquina.
+fn pastas_da_chamada(
+    o: &Opcoes,
+    plataforma: Plataforma,
+    home: Option<&Path>,
+    herdar: bool,
+) -> ParDePastas {
+    let herdadas = match (herdar, plataforma) {
+        (false, _) => Vec::new(),
+        (true, Plataforma::Linux) => pasta_das_unidades()
+            .map(|p| herdadas_linux(&p))
+            .unwrap_or_default(),
+        (true, Plataforma::Macos) => home.map(herdadas_macos).unwrap_or_default(),
+    };
+    escolher_pastas(o, &herdadas)
+}
+
+/// Conta as pastas que a chamada herdou em vez de receber por opção. No `--imprimir` o `stdout` é
+/// o texto do serviço: o aviso vai ao `stderr`.
+fn avisar_heranca(o: &Opcoes, tel: Option<&Path>, cfg: Option<&Path>, no_stderr: bool) {
+    let linha = |l: String| {
+        if no_stderr {
+            eprintln!("{l}");
+        } else {
+            println!("{l}");
+        }
+    };
     if o.telemetria_dir.is_none()
         && let Some(p) = tel
     {
-        println!(
+        linha(format!(
             "TELEMETRIA_DIR herdado do serviço já instalado: {}",
             p.display()
-        );
+        ));
     }
     if o.config_dir.is_none()
         && let Some(p) = cfg
     {
-        println!(
+        linha(format!(
             "NEXOBAR_CONFIG herdado do serviço já instalado: {}",
             p.display()
-        );
+        ));
     }
 }
 
@@ -401,6 +475,21 @@ fn systemctl_saida(args: &[&str]) -> Result<String, String> {
     saida_do_gerenciador("systemctl", &["--user"], &comando(args))
 }
 
+/// Consulta só de leitura, sem ruído: o `systemctl --user` ausente ou sem sessão (o `stderr` fica
+/// calado) é `None`, e quem chama cai no arquivo.
+fn systemctl_calado(args: &[String]) -> Option<String> {
+    let o = Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    o.status
+        .success()
+        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
 /// Roda um passo e conta o que fez.
 fn aplicar(passo: &Passo) -> Result<(), String> {
     match passo {
@@ -546,7 +635,7 @@ fn instalar_linux(o: &Opcoes, exe: &Path, bin_destino: &Path) -> ExitCode {
     };
     let destino = pasta.join(linux::UNIDADE);
     let antigo = pasta.join(linux::UNIDADE_ANTIGA);
-    let (tel, cfg) = pastas_do_ambiente(o, &[&destino, &antigo], linux::ambiente_da_unidade);
+    let (tel, cfg) = pastas_da_chamada(o, Plataforma::Linux, None, true);
     let texto = match linux::unidade(bin_destino, tel.as_deref(), cfg.as_deref()) {
         Ok(t) => t,
         Err(m) => return uso_invalido(&m),
@@ -557,7 +646,7 @@ fn instalar_linux(o: &Opcoes, exe: &Path, bin_destino: &Path) -> ExitCode {
             &divergencias(&destino, &texto, exe, bin_destino, &antigo),
         );
     }
-    avisar_heranca(o, tel.as_deref(), cfg.as_deref());
+    avisar_heranca(o, tel.as_deref(), cfg.as_deref(), false);
     // Antes de gravar qualquer coisa: sem gerenciador respondendo, nada fica pela metade.
     let vincular = match arquivo_a_vincular(&pasta, &destino) {
         Ok(v) => v,
@@ -617,6 +706,21 @@ fn uid() -> Result<String, String> {
     Ok(s)
 }
 
+/// O LaunchAgent é do domínio gráfico do usuário (`gui/<uid>`). Como root (uid 0, também por
+/// `sudo`, que no macOS mantém o `HOME` do usuário) o instalador gravaria o binário e o plist com
+/// dono root dentro da pasta pessoal do usuário, e o `bootstrap gui/0` não carrega nada.
+fn recusar_root(uid: &str) -> Result<(), String> {
+    if uid == "0" {
+        return Err(
+            "não rode como root (nem com sudo): o serviço é um LaunchAgent do usuário (domínio gui/<uid>) \
+             e, como root, os arquivos ficariam com dono root na pasta pessoal e nada seria carregado; \
+             rode com o seu usuário"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// O `launchd` conhece o serviço (`launchctl print gui/<uid>/<rótulo>`).
 fn carregado(uid: &str, rotulo: &str) -> bool {
     Command::new("launchctl")
@@ -631,7 +735,7 @@ fn instalar_macos(o: &Opcoes, exe: &Path, bin_destino: &Path, home: &Path) -> Ex
     let agentes = home.join("Library").join("LaunchAgents");
     let destino = agentes.join(macos::arquivo_do_plist(macos::ROTULO));
     let antigo = agentes.join(macos::arquivo_do_plist(macos::ROTULO_ANTIGO));
-    let (tel, cfg) = pastas_do_ambiente(o, &[&destino, &antigo], macos::ambiente_do_plist);
+    let (tel, cfg) = pastas_da_chamada(o, Plataforma::Macos, Some(home), true);
     let texto = match macos::plist(bin_destino, home, tel.as_deref(), cfg.as_deref()) {
         Ok(t) => t,
         Err(m) => return uso_invalido(&m),
@@ -647,11 +751,12 @@ fn instalar_macos(o: &Opcoes, exe: &Path, bin_destino: &Path, home: &Path) -> Ex
             &divergencias(&destino, &texto, exe, bin_destino, &antigo),
         );
     }
-    avisar_heranca(o, tel.as_deref(), cfg.as_deref());
-    let uid = match uid() {
+    // Antes de gravar qualquer coisa (o binário, o plist): como root nada disso serve ao usuário.
+    let uid = match uid().and_then(|u| recusar_root(&u).map(|()| u)) {
         Ok(u) => u,
-        Err(m) => return falha(&m),
+        Err(m) => return uso_invalido(&m),
     };
+    avisar_heranca(o, tel.as_deref(), cfg.as_deref(), false);
     let bin_em_dia = mesmo_conteudo(exe, bin_destino);
     let plist_em_dia = std::fs::read_to_string(&destino).is_ok_and(|a| a == texto);
     let plano = macos::plano_de_instalacao(&macos::Instalacao {
@@ -710,14 +815,22 @@ pub(crate) fn executar(args: &[String]) -> ExitCode {
     };
     let bin_destino = bin_dir.join(BINARIO);
     if o.imprimir {
+        // A mesma herança da instalação e do --verificar, mas só quando o texto é desta máquina.
+        let (tel, cfg) = pastas_da_chamada(
+            &o,
+            plataforma,
+            home.as_deref(),
+            Some(plataforma) == plataforma_atual(),
+        );
         return match texto_do_servico(
             plataforma,
             &bin_destino,
             home.as_deref(),
-            o.telemetria_dir.as_deref(),
-            o.config_dir.as_deref(),
+            tel.as_deref(),
+            cfg.as_deref(),
         ) {
             Ok(t) => {
+                avisar_heranca(&o, tel.as_deref(), cfg.as_deref(), true);
                 print!("{t}");
                 ExitCode::SUCCESS
             }
@@ -766,12 +879,34 @@ fn opcoes_de_remocao(args: &[String]) -> Result<OpcoesDeRemocao, String> {
     Ok(o)
 }
 
+/// Os binários que a desinstalação remove. Com `--bin-dir`, só o dessa pasta (a opção manda). Sem
+/// ela, o da pasta padrão e o que o serviço instalado executa (`instalado`, lido do `ExecStart`
+/// ou do `ProgramArguments`), porque o serviço pode ter sido instalado com outro `--bin-dir`. Só
+/// sai um arquivo de nome exato `nexobar-telemetria`: o `ExecStart` do nome antigo (o CLI
+/// `nexobar` ou uma pasta de build) nunca entra aqui.
+fn binarios_a_remover(
+    o: &OpcoesDeRemocao,
+    bin_destino: &Path,
+    instalado: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut v = vec![bin_destino.to_path_buf()];
+    if o.bin_dir.is_none()
+        && let Some(i) = instalado
+        && i.file_name().is_some_and(|n| n == BINARIO)
+        && i != bin_destino
+    {
+        v.push(i);
+    }
+    v
+}
+
 fn desinstalar_linux(o: &OpcoesDeRemocao, bin_destino: &Path) -> ExitCode {
     let Some(pasta) = pasta_das_unidades() else {
         eprintln!("nexobar desinstalar-servico: sem pasta de configuração (defina HOME)");
         return ExitCode::FAILURE;
     };
     let mut unidades = Vec::new();
+    let mut fragmento = None;
     for nome in [linux::UNIDADE, linux::UNIDADE_ANTIGA] {
         let arquivo = pasta.join(nome);
         let situacao = if o.imprimir {
@@ -783,7 +918,12 @@ fn desinstalar_linux(o: &OpcoesDeRemocao, bin_destino: &Path) -> ExitCode {
                     .map(String::as_str)
                     .collect::<Vec<_>>(),
             ) {
-                Ok(saida) => linux::situacao(&saida),
+                Ok(saida) => {
+                    if nome == linux::UNIDADE {
+                        fragmento = linux::visao(&saida).fragmento;
+                    }
+                    linux::situacao(&saida)
+                }
                 Err(m) => {
                     eprintln!("nexobar desinstalar-servico: {m}");
                     return ExitCode::FAILURE;
@@ -800,7 +940,16 @@ fn desinstalar_linux(o: &OpcoesDeRemocao, bin_destino: &Path) -> ExitCode {
             no_disco: true,
         });
     }
-    finalizar_remocao(o.imprimir, &linux::plano_de_remocao(&unidades, bin_destino))
+    // O gerenciador sabe de onde a unidade veio (`link` de outra pasta); sem ele, o arquivo da
+    // pasta atual. O `--imprimir` não consulta nada.
+    let instalado = fragmento
+        .filter(|_| !o.imprimir)
+        .into_iter()
+        .chain([pasta.join(linux::UNIDADE)])
+        .find_map(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| linux::binario_da_unidade(&t));
+    let binarios = binarios_a_remover(o, bin_destino, instalado);
+    finalizar_remocao(o.imprimir, &linux::plano_de_remocao(&unidades, &binarios))
 }
 
 fn desinstalar_macos(o: &OpcoesDeRemocao, bin_destino: &Path, home: &Path) -> ExitCode {
@@ -808,11 +957,11 @@ fn desinstalar_macos(o: &OpcoesDeRemocao, bin_destino: &Path, home: &Path) -> Ex
     let uid = if o.imprimir {
         "$(id -u)".to_string()
     } else {
-        match uid() {
+        match uid().and_then(|u| recusar_root(&u).map(|()| u)) {
             Ok(u) => u,
             Err(m) => {
                 eprintln!("nexobar desinstalar-servico: {m}");
-                return ExitCode::FAILURE;
+                return ExitCode::from(2);
             }
         }
     };
@@ -822,10 +971,14 @@ fn desinstalar_macos(o: &OpcoesDeRemocao, bin_destino: &Path, home: &Path) -> Ex
         carregado: o.imprimir || carregado(&uid, rotulo),
         no_disco: true,
     };
+    let instalado = std::fs::read_to_string(agentes.join(macos::arquivo_do_plist(macos::ROTULO)))
+        .ok()
+        .and_then(|t| macos::binario_do_plist(&t));
+    let binarios = binarios_a_remover(o, bin_destino, instalado);
     let plano = macos::plano_de_remocao(
         &uid,
         &[agente(macos::ROTULO), agente(macos::ROTULO_ANTIGO)],
-        bin_destino,
+        &binarios,
     );
     finalizar_remocao(o.imprimir, &plano)
 }
@@ -1066,7 +1219,7 @@ mod testes {
         // `/` no texto: no Windows o `join` e o `display` usam `\`, e o teste roda lá também.
         let t = texto_do_plano(&linux::plano_de_remocao(
             &[tudo(linux::UNIDADE), tudo(linux::UNIDADE_ANTIGA)],
-            bin,
+            &[bin.to_path_buf()],
         ))
         .replace('\\', "/");
         let linhas: Vec<&str> = t.lines().filter(|l| !l.starts_with('#')).collect();
@@ -1119,33 +1272,99 @@ mod testes {
             |tel: &str| linux::unidade(Path::new("/b/x"), Some(Path::new(tel)), None).unwrap();
         let sem_opcoes = Opcoes::default();
         let ler = linux::ambiente_da_unidade;
+        let herdar = |o: &Opcoes| escolher_pastas(o, &herdadas_de_arquivos(&[&nova, &antiga], ler));
         // Nada instalado: sem pastas.
-        assert_eq!(
-            pastas_do_ambiente(&sem_opcoes, &[&nova, &antiga], ler),
-            (None, None)
-        );
+        assert_eq!(herdar(&sem_opcoes), (None, None));
         // Só a antiga (migração): herda dela.
         std::fs::write(&antiga, unidade("/t/antiga")).unwrap();
-        let (tel, cfg) = pastas_do_ambiente(&sem_opcoes, &[&nova, &antiga], ler);
-        assert_eq!((tel, cfg), (Some(PathBuf::from("/t/antiga")), None));
+        assert_eq!(
+            herdar(&sem_opcoes),
+            (Some(PathBuf::from("/t/antiga")), None)
+        );
         // A nova tem prioridade sobre a antiga.
         std::fs::write(&nova, unidade("/t/nova")).unwrap();
-        let (tel, _) = pastas_do_ambiente(&sem_opcoes, &[&nova, &antiga], ler);
-        assert_eq!(tel, Some(PathBuf::from("/t/nova")));
+        assert_eq!(herdar(&sem_opcoes).0, Some(PathBuf::from("/t/nova")));
         // A opção da chamada vence as duas, e cada pasta é independente.
         let com = Opcoes {
             telemetria_dir: Some(PathBuf::from("/t/opcao")),
             config_dir: Some(PathBuf::from("/c/opcao")),
             ..Opcoes::default()
         };
-        let (tel, cfg) = pastas_do_ambiente(&com, &[&nova, &antiga], ler);
         assert_eq!(
-            (tel, cfg),
+            herdar(&com),
             (
                 Some(PathBuf::from("/t/opcao")),
                 Some(PathBuf::from("/c/opcao"))
             )
         );
+        let so_tel = Opcoes {
+            telemetria_dir: Some(PathBuf::from("/t/opcao")),
+            ..Opcoes::default()
+        };
+        assert_eq!(herdar(&so_tel).1, None);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn escolher_pastas_cada_pasta_vem_da_primeira_origem_que_a_tem() {
+        let par = |t: Option<&str>, c: Option<&str>| (t.map(PathBuf::from), c.map(PathBuf::from));
+        // A nova só tem a telemetria; a antiga completa a configuração.
+        let herdadas = [par(Some("/t/n"), None), par(Some("/t/a"), Some("/c/a"))];
+        assert_eq!(
+            escolher_pastas(&Opcoes::default(), &herdadas),
+            par(Some("/t/n"), Some("/c/a"))
+        );
+        assert_eq!(escolher_pastas(&Opcoes::default(), &[]), (None, None));
+    }
+
+    #[test]
+    fn root_e_recusado_no_macos_e_o_usuario_comum_passa() {
+        let m = recusar_root("0").unwrap_err();
+        assert!(m.contains("root") && m.contains("sudo"), "{m}");
+        assert!(recusar_root("501").is_ok());
+        // `00` e outros não são uid 0 para o `id -u`, que imprime sem zeros à esquerda.
+        assert!(recusar_root("1000").is_ok());
+    }
+
+    #[test]
+    fn binarios_a_remover_segue_o_servico_instalado_e_so_o_nome_do_instalador() {
+        let padrao = Path::new("/h/.local/bin/nexobar-telemetria");
+        let sem = OpcoesDeRemocao::default();
+        let outro = || Some(PathBuf::from("/opt/x/nexobar-telemetria"));
+        assert_eq!(
+            binarios_a_remover(&sem, padrao, outro()),
+            [
+                padrao.to_path_buf(),
+                PathBuf::from("/opt/x/nexobar-telemetria")
+            ]
+        );
+        // O mesmo caminho do padrão não duplica; sem serviço instalado, só o padrão.
+        assert_eq!(
+            binarios_a_remover(&sem, padrao, Some(padrao.to_path_buf())),
+            [padrao.to_path_buf()]
+        );
+        assert_eq!(
+            binarios_a_remover(&sem, padrao, None),
+            [padrao.to_path_buf()]
+        );
+        // Outro nome (o CLI do `ExecStart` antigo, um build) nunca é removido.
+        assert_eq!(
+            binarios_a_remover(
+                &sem,
+                padrao,
+                Some(PathBuf::from("/b/target/release/nexobar"))
+            ),
+            [padrao.to_path_buf()]
+        );
+        // `--bin-dir` explícito manda: só o dessa pasta.
+        let com = OpcoesDeRemocao {
+            bin_dir: Some(PathBuf::from("/b")),
+            ..OpcoesDeRemocao::default()
+        };
+        let dela = Path::new("/b/nexobar-telemetria");
+        assert_eq!(
+            binarios_a_remover(&com, dela, outro()),
+            [dela.to_path_buf()]
+        );
     }
 }

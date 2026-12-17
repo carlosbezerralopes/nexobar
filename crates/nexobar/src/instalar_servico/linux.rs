@@ -124,6 +124,102 @@ pub(super) fn ambiente_da_unidade(texto: &str) -> (Option<PathBuf>, Option<PathB
     (valor("TELEMETRIA_DIR"), valor("NEXOBAR_CONFIG"))
 }
 
+/// As atribuições de `Environment=` como o `systemctl show` as imprime: cada uma solta ou entre
+/// aspas duplas (o que ele faz com espaço, aspas, barra invertida, crase e `$`, escapados por
+/// barra invertida). Os especificadores já vêm resolvidos: `%%` não existe mais.
+fn atribuicoes_do_show(resto: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    let mut atual = String::new();
+    let mut aberto = false;
+    let mut tem_item = false;
+    let mut cs = resto.chars();
+    while let Some(c) = cs.next() {
+        match c {
+            '"' => {
+                aberto = !aberto;
+                tem_item = true;
+            }
+            '\\' if aberto => {
+                if let Some(proximo) = cs.next() {
+                    atual.push(proximo);
+                }
+            }
+            c if c.is_whitespace() && !aberto => {
+                if tem_item {
+                    v.push(std::mem::take(&mut atual));
+                    tem_item = false;
+                }
+            }
+            c => {
+                atual.push(c);
+                tem_item = true;
+            }
+        }
+    }
+    if tem_item {
+        v.push(atual);
+    }
+    v
+}
+
+/// O que o gerenciador sabe da unidade que o arquivo da pasta atual não mostra: a unidade pode
+/// vir de outra pasta (vinculada por `link`) e ter drop-ins.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Visao {
+    /// `FragmentPath`: o arquivo que o gerenciador carregou (o link, se a unidade foi vinculada).
+    pub(super) fragmento: Option<PathBuf>,
+    /// `DropInPaths`, como o gerenciador o imprime (lista separada por espaço).
+    pub(super) drop_ins: Option<String>,
+    /// `(TELEMETRIA_DIR, NEXOBAR_CONFIG)` do `Environment` efetivo: a unidade e os drop-ins já
+    /// somados, com a regra do gerenciador (a última atribuição vale; `Environment=` vazio zera).
+    pub(super) ambiente: (Option<PathBuf>, Option<PathBuf>),
+}
+
+/// Lê a saída de `systemctl --user show` pedida por [`args_de_situacao`].
+pub(super) fn visao(saida: &str) -> Visao {
+    let valor = |chave: &str| {
+        saida
+            .lines()
+            .find_map(|l| l.strip_prefix(chave).and_then(|r| r.strip_prefix('=')))
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let todas = valor("Environment")
+        .map(atribuicoes_do_show)
+        .unwrap_or_default();
+    let pasta = |chave: &str| {
+        todas.iter().rev().find_map(|a| {
+            let caminho = a.strip_prefix(chave)?.strip_prefix('=')?;
+            caminho.starts_with('/').then(|| PathBuf::from(caminho))
+        })
+    };
+    Visao {
+        fragmento: valor("FragmentPath").map(PathBuf::from),
+        drop_ins: valor("DropInPaths").map(str::to_string),
+        ambiente: (pasta("TELEMETRIA_DIR"), pasta("NEXOBAR_CONFIG")),
+    }
+}
+
+/// O binário da primeira linha `ExecStart=` de uma unidade: o primeiro item, entre aspas duplas
+/// (a forma que este instalador grava, com `%%` e `$$`) ou solto. Só caminho absoluto vale.
+pub(super) fn binario_da_unidade(texto: &str) -> Option<PathBuf> {
+    let resto = texto
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("ExecStart="))?
+        .trim_start_matches(['@', '-', ':', '+', '!'])
+        .trim();
+    let (caminho, escapes) = match resto.strip_prefix('"') {
+        Some(aberto) => (&aberto[..aberto.find('"')?], true),
+        None => (resto.split_whitespace().next()?, false),
+    };
+    let caminho = if escapes {
+        caminho.replace("%%", "%").replace("$$", "$")
+    } else {
+        caminho.to_string()
+    };
+    caminho.starts_with('/').then(|| PathBuf::from(caminho))
+}
+
 /// A pasta consta na lista `UnitPath` do gerenciador (nomes separados por espaço, sem escape: a
 /// busca é por texto, com espaço nas pontas, para que uma pasta com espaço no nome ainda case).
 pub(super) fn no_caminho(unit_path: &str, pasta: &Path) -> bool {
@@ -197,11 +293,12 @@ fn passos_de_remocao(u: &Existente) -> Vec<Passo> {
     v
 }
 
-/// Plano da desinstalação: as duas unidades (nova e antiga), depois o binário instalado, depois
-/// um só `daemon-reload`. Não toca na telemetria nem na configuração.
-pub(super) fn plano_de_remocao(unidades: &[Existente], binario: &Path) -> Vec<Passo> {
+/// Plano da desinstalação: as duas unidades (nova e antiga), depois os binários instalados
+/// (`super::binarios_a_remover`), depois um só `daemon-reload`. Não toca na telemetria nem na
+/// configuração.
+pub(super) fn plano_de_remocao(unidades: &[Existente], binarios: &[PathBuf]) -> Vec<Passo> {
     let mut v: Vec<Passo> = unidades.iter().flat_map(passos_de_remocao).collect();
-    v.push(Passo::Remover(binario.to_path_buf()));
+    v.extend(binarios.iter().cloned().map(Passo::Remover));
     v.push(Passo::Systemctl(comando(&["daemon-reload"])));
     v
 }
@@ -261,12 +358,16 @@ pub(super) fn plano_de_instalacao(i: &Instalacao<'_>) -> Vec<Passo> {
     v
 }
 
-/// Argumentos de `systemctl --user show` que `situacao` lê.
+/// Argumentos de `systemctl --user show` que `situacao` e `visao` leem: uma só consulta responde
+/// se o gerenciador conhece a unidade, de onde ela vem, se tem drop-in e com que ambiente roda.
 pub(super) fn args_de_situacao(nome: &str) -> Comando {
     comando(&[
         "show",
         "--property=LoadState",
         "--property=UnitFileState",
+        "--property=FragmentPath",
+        "--property=DropInPaths",
+        "--property=Environment",
         nome,
     ])
 }
@@ -535,6 +636,7 @@ mod testes {
         let nova = existente(NOVO, true, true, true);
         let antiga = existente(ANTIGO, true, true, true);
         let (a_nova, a_antiga) = (nova.arquivo.clone(), antiga.arquivo.clone());
+        let bin = &[bin.to_path_buf()][..];
         assert_eq!(
             plano_de_remocao(&[nova, antiga], bin),
             vec![
@@ -544,7 +646,7 @@ mod testes {
                 sc(&["stop", ANTIGO]),
                 sc(&["disable", ANTIGO]),
                 Passo::Remover(a_antiga),
-                Passo::Remover(bin.to_path_buf()),
+                Passo::Remover(bin[0].clone()),
                 sc(&["daemon-reload"]),
             ]
         );
@@ -617,8 +719,88 @@ mod testes {
                 "show",
                 "--property=LoadState",
                 "--property=UnitFileState",
+                "--property=FragmentPath",
+                "--property=DropInPaths",
+                "--property=Environment",
                 NOVO
             ])
         );
+    }
+
+    #[test]
+    fn atribuicoes_do_show_le_solta_e_entre_aspas_com_escapes() {
+        // Saída real do systemd 255: valor com espaço entre aspas, `$` escapado, `%%` já resolvido.
+        let real = "PATH=/usr/local/bin:/usr/bin \"TELEMETRIA_DIR=/tmp/a b%c\\$d\" NEXOBAR_CONFIG=/tmp/cfg-x";
+        assert_eq!(
+            atribuicoes_do_show(real),
+            [
+                "PATH=/usr/local/bin:/usr/bin",
+                "TELEMETRIA_DIR=/tmp/a b%c$d",
+                "NEXOBAR_CONFIG=/tmp/cfg-x"
+            ]
+        );
+        assert!(atribuicoes_do_show("").is_empty());
+        assert!(atribuicoes_do_show("   ").is_empty());
+        // Aspas e barra invertida escapadas dentro das aspas.
+        assert_eq!(
+            atribuicoes_do_show("\"A=x\\\"y\\\\z\" B=1"),
+            ["A=x\"y\\z", "B=1"]
+        );
+        // Item vazio entre aspas conta como item.
+        assert_eq!(atribuicoes_do_show("\"\" B=1"), ["", "B=1"]);
+    }
+
+    #[test]
+    fn visao_junta_unidade_e_drop_ins_na_ordem_do_gerenciador() {
+        let saida = "ExecStart={ path=/b ; argv[]=/b servico }\nEnvironment=PATH=/usr/bin TELEMETRIA_DIR=/t/base \"NEXOBAR_CONFIG=/c d\"\nLoadState=loaded\nFragmentPath=/srv/u/.config/systemd/user/nexobar-telemetria.service\nDropInPaths=/run/user/1000/systemd/user/nexobar-telemetria.service.d/o.conf\nUnitFileState=linked\n";
+        let v = visao(saida);
+        assert_eq!(
+            v.fragmento,
+            Some(PathBuf::from(
+                "/srv/u/.config/systemd/user/nexobar-telemetria.service"
+            ))
+        );
+        assert_eq!(
+            v.drop_ins.as_deref(),
+            Some("/run/user/1000/systemd/user/nexobar-telemetria.service.d/o.conf")
+        );
+        assert_eq!(
+            v.ambiente,
+            (Some(PathBuf::from("/t/base")), Some(PathBuf::from("/c d")))
+        );
+        // A última atribuição da lista vale (o gerenciador já somou unidade e drop-ins).
+        let sobreposta = visao("Environment=TELEMETRIA_DIR=/t/a TELEMETRIA_DIR=/t/b\n");
+        assert_eq!(sobreposta.ambiente.0, Some(PathBuf::from("/t/b")));
+        // Unidade desconhecida, ambiente zerado por um drop-in ou caminho relativo: nada herdado.
+        let ausente = visao("Environment=\nLoadState=not-found\nFragmentPath=\nDropInPaths=\n");
+        assert_eq!(ausente, Visao::default());
+        assert_eq!(visao(""), Visao::default());
+        assert_eq!(
+            visao("Environment=TELEMETRIA_DIR=rel OUTRA=/x\n").ambiente,
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn binario_da_unidade_le_o_execstart_como_o_instalador_o_grava() {
+        let u = unidade(
+            Path::new("/opt/meu app/100%/n$x/nexobar-telemetria"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            binario_da_unidade(&u),
+            Some(PathBuf::from("/opt/meu app/100%/n$x/nexobar-telemetria"))
+        );
+        // À mão: solto, com prefixo do systemd e argumentos.
+        assert_eq!(
+            binario_da_unidade("[Service]\nExecStart=-/usr/bin/nexobar servico\n"),
+            Some(PathBuf::from("/usr/bin/nexobar"))
+        );
+        // Sem ExecStart, relativo ou aspas abertas: nada.
+        assert_eq!(binario_da_unidade("[Service]\nType=simple\n"), None);
+        assert_eq!(binario_da_unidade("ExecStart=nexobar servico\n"), None);
+        assert_eq!(binario_da_unidade("ExecStart=\"/x/y servico\n"), None);
     }
 }

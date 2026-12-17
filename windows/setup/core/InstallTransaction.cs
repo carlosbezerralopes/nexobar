@@ -80,6 +80,37 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
                 RestoreTask(service!, taskBefore);
                 if (legacyBefore.Running) service!.StartLegacyTask();
             }
+            // After the commit: the same, except for a task that names a file the replaced folder took with it. In a Replace the folder an old task points into
+            // IS the new one, and it carries only the new payload (a same-version folder from 0.7.4 held nexobar-servico.exe, the new one holds nexobar-telemetria.exe).
+            // Putting that task back, or leaving it registered, would point it at nothing and restart it every minute. It is removed instead, the service stays
+            // stopped and the message tells to run the installer again. A task whose definition cannot be read is not judged: only a readable command that is missing counts.
+            void RestoreServicesAfterCommit()
+            {
+                bool Gone(TaskInfo t) => plan.Kind == InstallKind.Replace && t.Definition is { } d && !File.Exists(d.Command);
+                try
+                {
+                    if (taskBefore.Exists && Gone(taskBefore))
+                    {
+                        service!.DeleteTask();
+                        messages.Add("Serviço de telemetria parado: a tarefa \"" + service.TaskName + "\" apontava para " + taskBefore.Definition!.Command + ", que a substituição da pasta removeu; ela foi removida. Rode o instalador de novo para registrá-la.");
+                    }
+                    else RestoreTask(service!, taskBefore);
+                }
+                catch (Exception e) when (e is not OperationCanceledException) { messages.Add("Serviço de telemetria pendente: a tarefa \"" + service!.TaskName + "\" não voltou ao estado anterior (" + e.Message + ")."); }
+                try
+                {
+                    if (legacyBefore.Exists && Gone(legacyBefore))
+                    {
+                        service!.DeleteLegacyTask();
+                        messages.Add("Serviço de telemetria parado: a tarefa antiga \"" + service.LegacyTaskName + "\" apontava para " + legacyBefore.Definition!.Command + ", que a substituição da pasta removeu; ela foi removida. Rode o instalador de novo para registrar a tarefa \"" + service.TaskName + "\".");
+                    }
+                    else if (legacyBefore.Running) service!.StartLegacyTask();
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    messages.Add("Serviço de telemetria pendente: a tarefa antiga \"" + service!.LegacyTaskName + "\" não pôde ser tratada (" + e.Message + "). Se ela ainda aponta para um arquivo removido, remova-a com: schtasks /delete /tn \"" + service.LegacyTaskName + "\" /f");
+                }
+            }
             if (manageService && !serviceCurrent)
             {
                 progress?.Report("Parando o serviço de telemetria…");
@@ -123,7 +154,7 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
                     catch (Exception e) when (e is not OperationCanceledException)
                     {
                         serviceFailed = true; messages.Add("Serviço de telemetria pendente: " + e.Message);
-                        try { RestoreServices(); } catch (Exception) { /* the message above already tells the service is pending */ }
+                        RestoreServicesAfterCommit();
                     }
                 }
                 if (registered && startTask)
@@ -190,6 +221,8 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
         // as the previous version writes the marker; only a later run past the deadline removes it.
         if (keep is not null && !keepPrevious && ReplacedLongAgo(keep)) keep = null;
         var folders = others.Where(d => keepPrevious ? false : !string.Equals(d, keep, StringComparison.OrdinalIgnoreCase)).ToList();
+        // Safe even with keepPrevious: no task points into the replaced copy. A task that named a file in that folder was removed after the commit
+        // (RestoreServicesAfterCommit), and the others point to the new folder or to a previous version, which keepPrevious keeps.
         if (replaced is not null) folders.Add(replaced);
         foreach (string folder in folders)
         {
