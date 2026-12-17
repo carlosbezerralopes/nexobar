@@ -10,6 +10,7 @@
 //! nexobar instalar-servico [--imprimir | --verificar] [--sem-ativar]
 //!                          [--telemetria-dir <pasta>] [--config-dir <pasta>]
 //! nexobar desinstalar-servico [--imprimir]
+//! nexobar central [--config <arquivo>] [--uma-vez]
 //! ```
 //!
 //! - `servico`: o serviço de telemetria. `--uma-vez` roda um passo e sai. `--sintetico` usa
@@ -24,6 +25,8 @@
 //!   gravar na pasta canônica (Windows, Linux e macOS).
 //! - `instalar-servico`, `desinstalar-servico`: gravam e ativam, ou param e removem, a unidade
 //!   `systemd --user` `nexobar.service` (só Linux; `--imprimir` vale em qualquer sistema).
+//! - `central`: coleta central da telemetria por SSH e API HTTP só de leitura (crate
+//!   `nexobar-central`; códigos de saída próprios, 70 = cão de guarda).
 //!
 //! Códigos de saída: 0 ok, 1 falha de E/S ou dado inválido, 2 uso, 3 serviço já em execução.
 
@@ -58,7 +61,8 @@ const USO: &str = "uso: nexobar servico [--uma-vez] [--sintetico]
        nexobar pedir <claude|codex|kiro|antigravity|copilot|todos>
        nexobar diagnosticar-claude [--espera <segundos>]
        nexobar instalar-servico [--imprimir | --verificar] [--sem-ativar] [--telemetria-dir <pasta>] [--config-dir <pasta>]
-       nexobar desinstalar-servico [--imprimir]";
+       nexobar desinstalar-servico [--imprimir]
+       nexobar central [--config <arquivo>] [--uma-vez]";
 
 fn nome_do_so(so: So) -> &'static str {
     match so {
@@ -251,6 +255,7 @@ fn main() -> ExitCode {
         Some("diagnosticar-claude") => diagnosticar_claude(resto),
         Some("instalar-servico") => instalar_servico::executar(resto),
         Some("desinstalar-servico") => instalar_servico::desinstalar(resto),
+        Some("central") => nexobar_central::executar(resto),
         _ => {
             eprintln!("{USO}");
             ExitCode::from(2)

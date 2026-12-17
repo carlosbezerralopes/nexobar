@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 nexobar-armazem = { version = "0.0.0", path = "../nexobar-armazem" }
+nexobar-central = { version = "0.0.0", path = "../nexobar-central" }
 nexobar-contrato = { version = "0.0.0", path = "../nexobar-contrato" }
 nexobar-ia = { version = "0.0.0", path = "../nexobar-ia" }
 nexobar-motor = { version = "0.0.0", path = "../nexobar-motor" }

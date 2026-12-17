@@ -153,6 +153,7 @@ name = "nexobar"
 version = "0.0.0"
 dependencies = [
  "nexobar-armazem",
+ "nexobar-central",
  "nexobar-contrato",
  "nexobar-ia",
  "nexobar-motor",
@@ -167,6 +168,18 @@ version = "0.0.0"
 dependencies = [
  "nexobar-contrato",
  "serde_json",
+]
+
+[[package]]
+name = "nexobar-central"
+version = "0.0.0"
+dependencies = [
+ "nexobar-armazem",
+ "nexobar-contrato",
+ "nexobar-remotos",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
