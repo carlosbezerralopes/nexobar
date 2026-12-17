@@ -1038,7 +1038,7 @@ string shuffled = TelemetryExport.Build(exportReadings.Reverse().Append(exportRe
 Check(shuffled == exported, "export is identical whatever the order of the readings (ssd, gpu:N ids stable)");
 Check(!exported.Contains("Max") && !exported.Contains("Sessão"), "export never carries AI quota or plan text");
 var edge = TelemetryExport.Build([new("cpu", "CPU", exportNow, double.NaN, double.PositiveInfinity), new("memory", "RAM", exportNow.AddSeconds(-16), 10, UsedBytes: 1, TotalBytes: 2),
-    new("gpu:/gpu-amd/0", "GPU", exportNow, Unavailable: "sensores inacessíveis"), new("disk:0", "SSD", exportNow, null, null, 10, 5)], "h", exportNow, null, "p");
+    new("gpu:/gpu-amd/0", "GPU", exportNow, Unavailable: "sensores inacessíveis"), new("disk:0", "SSD", exportNow, null, null, 10, 5)], "h", exportNow, null, "nexobar-windows/0");
 using (var doc = JsonDocument.Parse(edge))
 {
     var root = doc.RootElement;
