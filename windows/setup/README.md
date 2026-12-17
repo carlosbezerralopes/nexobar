@@ -10,20 +10,39 @@ As preferências em `%LOCALAPPDATA%/NexoBar/indicators.json` recebem somente os 
 
 ## Núcleo Rust e serviço de telemetria
 
-`versions/<v>/nucleo/` recebe `nexobar.exe` (CLI: `estado`, `config`, `pedir`, leitores) e `nexobar-servico.exe` (a mesma imagem com o subsistema do PE em WINDOWS, para não abrir console), os dois assinados com `CN=NexoBar` e carimbo de tempo, com a CRT estática, e `LICENCAS-RUST.txt`. O setup confere cada arquivo por SHA256 como o resto do pacote.
+`versions/<v>/nucleo/` recebe `nexobar.exe` (CLI: `estado`, `config`, `pedir`, leitores) e `nexobar-telemetria.exe` (a mesma imagem com o subsistema do PE em WINDOWS, para não abrir console; na 0.7.4 ela se chamava `nexobar-servico.exe`), os dois assinados com `CN=NexoBar` e carimbo de tempo, com a CRT estática, e `LICENCAS-RUST.txt`. O setup confere cada arquivo por SHA256 como o resto do pacote.
 
-A tarefa agendada **NexoBar Serviço** (Agendador de Tarefas, no perfil do usuário, **sem administrador**) roda `nucleo\nexobar-servico.exe servico` no logon do usuário: token interativo, privilégio mínimo, oculta, sem limite de tempo, vale na bateria, uma instância e reinício a cada 1 min em falha. O serviço é um por usuário e nunca roda elevado. O nome da tarefa é fixo e fica na pasta raiz do Agendador: se existir uma tarefa com esse nome de **outro usuário do Windows** (acesso negado ou principal diferente), o instalador não a lê, não a para e não a sobrescreve; o serviço deste usuário fica pendente (aviso no log e saída `4`). Um nome por usuário (SID) exige migrar a tarefa antiga e está pendente.
+A tarefa agendada **NexoBar Telemetria** (Agendador de Tarefas, no perfil do usuário, **sem administrador**; na 0.7.4 o nome era **NexoBar Serviço**) roda `nucleo\nexobar-telemetria.exe servico` no logon do usuário: token interativo, privilégio mínimo, oculta, sem limite de tempo, vale na bateria, uma instância e reinício a cada 1 min em falha. O serviço é um por usuário e nunca roda elevado. O nome da tarefa é fixo e fica na pasta raiz do Agendador: se existir uma tarefa com esse nome de **outro usuário do Windows** (acesso negado ou principal diferente), o instalador não a lê, não a para e não a sobrescreve; o serviço deste usuário fica pendente (aviso no log e saída `4`). Um nome por usuário (SID) segue pendente.
+
+**Migração do nome (N1).** Se existir a tarefa **NexoBar Serviço** deste usuário, o instalador a trata como o serviço que o usuário já tem: lê se está habilitada e rodando, a **para** (junto com os processos `nexobar-servico.exe` e `nexobar-telemetria.exe` desta instalação) antes de mover qualquer pasta, registra a **NexoBar Telemetria** e só depois do commit remove a antiga. Uma tarefa antiga desabilitada gera uma nova desabilitada, não iniciada; `/sem-servico` também migra a antiga, como já atualizava uma tarefa existente. Se a tarefa nova não registra, a antiga continua registrada e é reiniciada (com a versão anterior preservada); se a falha vem antes do commit, o rollback reinicia a antiga. Se a antiga não puder ser removida, o item fica pendente (saída `4`) com o comando `schtasks /delete /tn "NexoBar Serviço" /f`. A tarefa antiga de **outro usuário** do Windows não é lida, parada nem removida. Os arquivos de telemetria e o `servico.json` não são tocados. O `/check` falha enquanto a tarefa antiga existir, porque ela sobe um segundo serviço no logon (a segunda instância sai com 3).
 
 Troca de versão com o serviço rodando (plano 5.4): o payload é conferido em uma pasta de preparo; o instalador **para a tarefa e os processos `nucleo\*.exe` desta instalação** e só então move as pastas; depois do commit, aponta a tarefa para a pasta nova, a executa e, por último, remove as versões antigas. Se algo falha antes do commit, a tarefa volta para a pasta antiga e é reiniciada. Se a tarefa não consegue apontar para a pasta nova, o app continua instalado, a execução fica incompleta e a versão anterior é preservada, mesmo depois dos 14 dias. Um setup que reutiliza a mesma versão com a tarefa já correta e rodando não para nem reinicia nada.
 
 Na janela, **Serviço de telemetria** vem marcado. Desmarcado (ou `/sem-servico`), uma tarefa que já existe é atualizada (nunca fica apontando para uma pasta removida), mas nenhuma é criada; a tarefa que o usuário desabilitou continua desabilitada e só é iniciada se estava rodando. Marcado, a tarefa é criada ou atualizada, habilitada e iniciada. Uma tarefa desabilitada nunca é iniciada (o `Run` falharia). O `/silent` sem `/sem-servico` segue a janela: com a tarefa desabilitada, a escolha do serviço começa desmarcada, a tarefa é só apontada para a versão nova e continua desabilitada; marcar a caixa (a janela) é o pedido explícito de habilitar. O registro e o início são passos separados: se só o início falhar, a tarefa nova continua registrada, a execução fica incompleta e o serviço sobe no próximo logon. Uma falha da tarefa também não impede a instalação do WidBar.
 
-**Remover a tarefa.** O instalador não tem fluxo de desinstalação: apagar a pasta do NexoBar deixa a tarefa tentando executar um `.exe` ausente a cada logon (reinício a cada 1 min). Antes de apagar, remova-a: `Unregister-ScheduledTask -TaskName 'NexoBar Serviço' -Confirm:$false` (ou `schtasks /delete /tn "NexoBar Serviço" /f`).
+**Remover a tarefa.** O instalador não tem fluxo de desinstalação: apagar a pasta do NexoBar deixa a tarefa tentando executar um `.exe` ausente a cada logon (reinício a cada 1 min). Antes de apagar, remova-a: `Unregister-ScheduledTask -TaskName 'NexoBar Telemetria' -Confirm:$false` (ou `schtasks /delete /tn "NexoBar Telemetria" /f`). Se ainda restar a tarefa da 0.7.4, remova também `NexoBar Serviço`.
+
+## Modos: completo e só o serviço (N2)
+
+| Modo | Instala | Não instala |
+|---|---|---|
+| **Completo** (padrão) | `versions\<v>\` com o app e o `nucleo\`, atalho do menu Iniciar, chave `nexobar:`, preferências, companion do WidBar (opcional) e a tarefa do serviço | |
+| **Só o serviço** (`/so-servico`, ou a caixa "Instalar só o serviço de telemetria" na janela) | `versions\<v>\nucleo\` e a tarefa "NexoBar Telemetria"; o serviço de sensores continua opcional (`/sem-sensores`) | `NexoBar.exe`, atalhos, chave do protocolo, preferências, companion e o pedido de UAC do certificado; não fecha nem reabre o app |
+
+O recibo `install-state.json` ganha o campo `Mode` (`completo` ou `servico`); um recibo sem ele é completo. No modo só serviço o recibo nomeia `nucleo\nexobar-telemetria.exe` como executável, o manifesto continua exigindo todos os arquivos do pacote, e a extração confere nome e tamanho de cada entrada, mas grava e confere o hash só de `app/nucleo/**`.
+
+Troca de modo, nos dois sentidos:
+
+- **Só o serviço para completo:** vale. O instalador completo sobre uma instalação só serviço da mesma versão substitui a pasta (a mesma regra de qualquer pasta que difere do pacote) e acrescenta o app, os atalhos e a chave.
+- **Completo para só o serviço:** **recusado** (saída `1`, "Já existe uma instalação completa"). Rebaixar deixaria atalhos, a chave do protocolo e as preferências apontando para um `NexoBar.exe` que sumiu. Para uma máquina que era completa e agora só coleta, desinstale o app à mão antes.
+- **Só o serviço sobre só o serviço:** reutiliza a pasta íntegra, sem parar nem reiniciar a tarefa; uma versão nova faz o upgrade, com a migração da tarefa antiga.
+
+`/so-servico` não se combina com `/sem-servico`, `/sem-widbar` nem `/sem-autostart` (saída `2`): esses pedidos contradizem o modo. `/config` e `/sem-sensores` valem. Em `/check`, a instalação só serviço não exige a chave `nexobar:` (o item diz "não se aplica").
 
 ## Instalação silenciosa e conferência
 
 ```text
-NexoBar-Setup-x64.exe /silent [/config <servico.json>] [/sem-widbar] [/sem-autostart] [/sem-servico] [/sem-sensores] [/log <arquivo>]
+NexoBar-Setup-x64.exe /silent [/config <servico.json>] [/so-servico] [/sem-widbar] [/sem-autostart] [/sem-servico] [/sem-sensores] [/log <arquivo>]
 NexoBar-Setup-x64.exe /check [/log <arquivo>]
 ```
 
@@ -32,6 +51,7 @@ NexoBar-Setup-x64.exe /check [/log <arquivo>]
 | Opção | Efeito |
 |---|---|
 | `/config <arquivo>` | Copia o JSON (objeto com `"v": 1`, até 1 MiB) para `servico.json` **somente se ele não existe**; nunca sobrescreve. Sem esta opção, o próprio serviço grava os padrões na primeira partida (máquina 5 s, IA 5 min, retenção 14 dias, publicar ligado). A pasta é `NEXOBAR_CONFIG` ou `%USERPROFILE%\.config\nexobar`. |
+| `/so-servico` | Instala só o serviço de telemetria (veja [Modos](#modos-completo-e-só-o-serviço-n2)): sem app, atalhos, chave do protocolo, preferências nem companion. Não se combina com `/sem-servico`, `/sem-widbar` e `/sem-autostart`. |
 | `/sem-widbar` | Não instala o companion e grava `WidgetEnabled: false`. |
 | `/sem-autostart` | Remove (ou não cria) o atalho de inicialização do **app** em Startup. Não mexe na tarefa do serviço. |
 | `/sem-servico` | Não cria a tarefa; uma existente é só atualizada. |
@@ -49,8 +69,8 @@ Códigos de saída de `/silent`: `0` tudo instalado e o serviço gravando arquiv
 1. recibo: produto, versão e hash do manifesto deste EXE;
 2. arquivos da pasta da versão contra o manifesto (inclui `nucleo\`);
 3. assinatura `CN=NexoBar` nos dois `.exe` do núcleo;
-4. chave `nexobar:` apontando para o `NexoBar.exe` desta versão;
-5. tarefa existente, habilitada e com a ação `versions\<v>\nucleo\nexobar-servico.exe servico`;
+4. chave `nexobar:` apontando para o `NexoBar.exe` desta versão (não se aplica ao modo só serviço);
+5. tarefa **NexoBar Telemetria** existente, habilitada e com a ação `versions\<v>\nucleo\nexobar-telemetria.exe servico`, e nenhuma tarefa **NexoBar Serviço** da versão anterior sobrando;
 6. `estado.json`: `pid` vivo e com essa imagem, `produtor` `nexobar/<v> (windows)`, `ultimo_tique` com no máximo 3 × `maquina_s` (2 a 15, padrão 5; no mínimo 10 s);
 7. `atual.json` gravado dentro da mesma janela.
 
@@ -90,7 +110,7 @@ pwsh -NoProfile -File windows/setup/build.ps1 `
   -ArtifactsDirectory C:/build/setup
 ```
 
-`build-nucleo.ps1` exige `cargo` (rustup; a toolchain vem de `rust-toolchain.toml`) e `signtool.exe` x64. Compila com `--locked`, CRT estática (`+crt-static`) e `NEXOBAR_VERSAO=0.7.4`, troca o subsistema da cópia `nexobar-servico.exe` para WINDOWS **antes** de assinar, recusa dependência de `VCRUNTIME140`/`MSVCP140`/`api-ms-win-crt`, roda um passo do serviço sintético em pastas temporárias em cada `.exe` e assina com o certificado indicado (o thumbprint nunca é um padrão do repositório). `setup/build.ps1 -NucleoDirectory` recusa `.exe` sem a assinatura do mesmo certificado do companion e roda o mesmo teste de fumaça.
+`build-nucleo.ps1` exige `cargo` (rustup; a toolchain vem de `rust-toolchain.toml`) e `signtool.exe` x64. Compila com `--locked`, CRT estática (`+crt-static`) e `NEXOBAR_VERSAO=0.7.4`, troca o subsistema da cópia `nexobar-telemetria.exe` para WINDOWS **antes** de assinar, recusa dependência de `VCRUNTIME140`/`MSVCP140`/`api-ms-win-crt`, roda um passo do serviço sintético em pastas temporárias em cada `.exe` e assina com o certificado indicado (o thumbprint nunca é um padrão do repositório). `setup/build.ps1 -NucleoDirectory` recusa `.exe` sem a assinatura do mesmo certificado do companion e roda o mesmo teste de fumaça.
 
 **Serviço de sensores em Rust (opcional, desligado por padrão).** Sem `-SensoresRustDirectory`, o build publica o `NexoBar.Sensors` em .NET com o LibreHardwareMonitor, como antes. Com a opção, a pasta `sensors/` recebe o `nexobar-sensores-cpu` no lugar dele, com o mesmo nome (`NexoBar.Sensors.exe`), o mesmo serviço, o mesmo pipe `NexoBar.Sensors.v1`, a mesma ACL (leitura para usuários autenticados) e o mesmo protocolo. O `SensorInstaller` não muda. O serviço Rust lê a CPU pelo driver PawnIO, só por IOCTL, com os módulos `IntelMSR.bin` e `AMDFamily17.bin` conferidos pelo SHA-256 fixado em `crates/nexobar-sensores-cpu/src/modulos.rs`, e os discos por `IOCTL_STORAGE_QUERY_PROPERTY`. Não importa bibliotecas de rede. Monte a pasta assim:
 

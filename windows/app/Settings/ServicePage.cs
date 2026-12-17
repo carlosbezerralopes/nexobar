@@ -110,7 +110,7 @@ internal sealed class ServicePage : ISettingsPage
         if (info.Present && info.Publish == false) head.Children.Add(SettingsControls.Pill("Publicação desligada"));
         status.Children.Add(head);
         var lines = new List<string>();
-        if (!info.Present) lines.Add(info.Problem ?? "O serviço ainda não gravou o estado.json. Ele inicia com o logon (tarefa \"NexoBar Serviço\"); sem ele a faixa mostra os valores como indisponíveis.");
+        if (!info.Present) lines.Add(info.Problem ?? "O serviço ainda não gravou o estado.json. Ele inicia com o logon (tarefa \"NexoBar Telemetria\"); sem ele a faixa mostra os valores como indisponíveis.");
         else
         {
             lines.Add($"Escrito há {FormatAge(info.AgeSeconds(now))}" + (info.Producer is null ? "" : " · " + info.Producer) + (info.Pid is { } pid ? " · pid " + pid : ""));

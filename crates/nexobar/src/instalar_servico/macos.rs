@@ -481,33 +481,34 @@ mod testes {
 
     #[test]
     fn modo_completo_acha_o_app_na_ordem_certa() {
+        // Os caminhos são comparados com `/`: no Windows o `join` usa `\`, e o teste roda lá também.
+        let n = |p: &Path| p.to_string_lossy().replace('\\', "/");
         let home = Path::new("/h");
-        let so = |ok: &'static [&'static str]| move |p: &Path| ok.contains(&p.to_str().unwrap());
+        let so = |ok: &'static [&'static str]| move |p: &Path| ok.contains(&n(p).as_str());
+        let acha = |app: Option<&str>, existe: &dyn Fn(&Path) -> bool| {
+            localizar_app(app.map(Path::new), Some(home), existe).map(|p| n(&p))
+        };
         // --app manda, mesmo que exista outro.
         let existe = so(&["/x/NexoBar.app", "/Applications/NexoBar.app"]);
         assert_eq!(
-            localizar_app(Some(Path::new("/x/NexoBar.app")), Some(home), &existe),
-            Ok(PathBuf::from("/x/NexoBar.app"))
+            acha(Some("/x/NexoBar.app"), &existe),
+            Ok("/x/NexoBar.app".to_string())
         );
-        assert!(localizar_app(Some(Path::new("/y/NexoBar.app")), Some(home), &existe).is_err());
+        assert!(acha(Some("/y/NexoBar.app"), &existe).is_err());
         // Sem --app: ~/Applications antes de /Applications.
         let ambos = so(&["/h/Applications/NexoBar.app", "/Applications/NexoBar.app"]);
         assert_eq!(
-            localizar_app(None, Some(home), &ambos),
-            Ok(PathBuf::from("/h/Applications/NexoBar.app"))
+            acha(None, &ambos),
+            Ok("/h/Applications/NexoBar.app".to_string())
         );
         let so_sistema = so(&["/Applications/NexoBar.app"]);
         assert_eq!(
-            localizar_app(None, Some(home), &so_sistema),
-            Ok(PathBuf::from("/Applications/NexoBar.app"))
+            acha(None, &so_sistema),
+            Ok("/Applications/NexoBar.app".to_string())
         );
         // Sem app em lugar nenhum: erro de uso que aponta a saída.
         let nada = so(&[]);
-        assert!(
-            localizar_app(None, Some(home), &nada)
-                .unwrap_err()
-                .contains("--modo servico")
-        );
+        assert!(acha(None, &nada).unwrap_err().contains("--modo servico"));
         assert!(localizar_app(None, None, &nada).is_err());
     }
 

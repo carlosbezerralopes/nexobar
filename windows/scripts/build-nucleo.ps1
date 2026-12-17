@@ -4,8 +4,9 @@
 
   Saída em -OutputDirectory (vira versions\<v>\nucleo\ no instalador):
     nexobar.exe           CLI (estado, config, pedir, leitores) e o serviço por `nexobar servico`
-    nexobar-servico.exe   a mesma imagem com o subsistema do PE em WINDOWS (sem janela de console);
-                          a tarefa agendada o chama com o argumento `servico`
+    nexobar-telemetria.exe  a mesma imagem com o subsistema do PE em WINDOWS (sem janela de console);
+                          a tarefa agendada "NexoBar Telemetria" o chama com o argumento `servico`.
+                          A 0.7.4 o chamava nexobar-servico.exe; o instalador migra a tarefa antiga.
     LICENCAS-RUST.txt     crates de terceiros linkados e suas licenças
 
   A assinatura usa um certificado que já está em Cert:\CurrentUser\My (-CertificateThumbprint, sem padrão:
@@ -58,14 +59,15 @@ $built = Join-Path $target 'release/nexobar.exe'
 if (!(Test-Path -LiteralPath $built)) { throw 'nexobar.exe não foi produzido.' }
 # A pasta de saída é apagada: só uma pasta vazia ou uma saída anterior deste script (apenas os três arquivos abaixo) é aceita.
 if (Test-Path -LiteralPath $OutputDirectory) {
-    $own = @('nexobar.exe', 'nexobar-servico.exe', 'LICENCAS-RUST.txt')
+    # nexobar-servico.exe é o nome da 0.7.4: uma saída anterior com ele ainda pode ser substituída.
+    $own = @('nexobar.exe', 'nexobar-telemetria.exe', 'nexobar-servico.exe', 'LICENCAS-RUST.txt')
     $foreign = @(Get-ChildItem -LiteralPath $OutputDirectory -Force | Where-Object { $own -notcontains $_.Name -or $_.PSIsContainer })
     if ($foreign.Count -gt 0) { throw "OutputDirectory '$OutputDirectory' não está vazia e tem arquivos que este script não gerou ($($foreign[0].Name)); informe uma pasta nova ou vazia." }
     Remove-Item -LiteralPath $OutputDirectory -Recurse -Force
 }
 New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
 $cli = Join-Path $OutputDirectory 'nexobar.exe'
-$service = Join-Path $OutputDirectory 'nexobar-servico.exe'
+$service = Join-Path $OutputDirectory 'nexobar-telemetria.exe'
 Copy-Item -LiteralPath $built -Destination $cli
 Copy-Item -LiteralPath $built -Destination $service
 
@@ -85,7 +87,7 @@ function Set-PeSubsystem([string]$Path, [uint16]$Value) {
 }
 if ((Get-PeSubsystem $cli) -ne 3) { throw 'nexobar.exe deveria ser um executável de console.' }
 Set-PeSubsystem $service 2
-if ((Get-PeSubsystem $service) -ne 2) { throw 'Falha ao trocar o subsistema de nexobar-servico.exe.' }
+if ((Get-PeSubsystem $service) -ne 2) { throw 'Falha ao trocar o subsistema de nexobar-telemetria.exe.' }
 
 # CRT estática: nenhuma dependência do runtime do Visual C++ nem da UCRT redistribuível.
 foreach ($exe in @($cli, $service)) {

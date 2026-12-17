@@ -6,7 +6,9 @@ namespace NexoBar.Setup.Core;
 // Everything /check reads, gathered by the host (real files, registry, Task Scheduler, process list) or by a fake in tests.
 public sealed record CheckInput(
     string Version, string Root, string ManifestHash, InstallState? Receipt, bool FilesIntact, bool NucleoSigned,
-    string? ProtocolCommand, TaskInfo Task, byte[]? EstadoJson, string? ServiceImage, DateTime? AtualWrittenUtc, int MachineSeconds, DateTime NowUtc, string? Folder = null);
+    string? ProtocolCommand, TaskInfo Task, byte[]? EstadoJson, string? ServiceImage, DateTime? AtualWrittenUtc, int MachineSeconds, DateTime NowUtc, string? Folder = null,
+    // The "NexoBar Serviço" task of 0.7.4 is still registered for this user: it would start a second service at the next logon.
+    bool LegacyTaskPresent = false);
 
 public sealed record CheckItem(string Name, bool Ok, string Detail);
 
@@ -24,19 +26,25 @@ public static class SetupCheck
         if (receipt is null) Add("recibo", false, "install-state.json ausente: o NexoBar não está instalado.");
         else if (receipt.Product != "NexoBar" || receipt.Version != input.Version) Add("recibo", false, $"versão instalada {receipt.Version}; este instalador é {input.Version}.");
         else if (!string.Equals(receipt.ManifestHash, input.ManifestHash, StringComparison.Ordinal)) Add("recibo", false, "a versão instalada vem de outra compilação deste número de versão.");
-        else Add("recibo", true, "versão " + input.Version);
+        else Add("recibo", true, "versão " + input.Version + (receipt.IsServiceOnly ? " (só o serviço)" : ""));
         Add("arquivos", input.FilesIntact, input.FilesIntact ? "todos os arquivos conferem com o manifesto" : "arquivo ausente ou alterado na pasta da versão");
-        Add("assinatura", input.NucleoSigned, input.NucleoSigned ? "nexobar.exe e nexobar-servico.exe assinados por CN=NexoBar" : "executável do núcleo sem assinatura CN=NexoBar");
-        string expectedProtocol = NexoBar.Core.AppProtocol.CommandFor(Path.Combine(folder, "NexoBar.exe"));
-        bool protocolOk = string.Equals(input.ProtocolCommand, expectedProtocol, StringComparison.OrdinalIgnoreCase);
-        Add("protocolo", protocolOk, protocolOk ? "nexobar: abre o NexoBar.exe da versão " + input.Version :
-            input.ProtocolCommand is null ? "chave nexobar: ausente" : NexoBar.Core.AppProtocol.IsOwned(input.ProtocolCommand, input.Root) ? "chave aponta para outra versão" : "chave de outro aplicativo");
+        Add("assinatura", input.NucleoSigned, input.NucleoSigned ? "nexobar.exe e " + ServiceLayout.ServiceExecutable + " assinados por CN=NexoBar" : "executável do núcleo sem assinatura CN=NexoBar");
+        // The service-only mode has no app: it owns no protocol key.
+        if (receipt is { IsServiceOnly: true }) Add("protocolo", true, "não se aplica: instalação só do serviço");
+        else
+        {
+            string expectedProtocol = NexoBar.Core.AppProtocol.CommandFor(Path.Combine(folder, "NexoBar.exe"));
+            bool protocolOk = string.Equals(input.ProtocolCommand, expectedProtocol, StringComparison.OrdinalIgnoreCase);
+            Add("protocolo", protocolOk, protocolOk ? "nexobar: abre o NexoBar.exe da versão " + input.Version :
+                input.ProtocolCommand is null ? "chave nexobar: ausente" : NexoBar.Core.AppProtocol.IsOwned(input.ProtocolCommand, input.Root) ? "chave aponta para outra versão" : "chave de outro aplicativo");
+        }
         var task = input.Task; var expected = ServiceLayout.Definition(folder);
         if (!task.Exists) Add("tarefa", false, "tarefa \"" + ServiceLayout.TaskName + "\" ausente");
         else if (!task.Enabled) Add("tarefa", false, "tarefa desabilitada");
         else if (task.Definition is null || !string.Equals(task.Definition.Command, expected.Command, StringComparison.OrdinalIgnoreCase) || task.Definition.Arguments != expected.Arguments)
             Add("tarefa", false, "a ação da tarefa não é " + expected.Command + " " + expected.Arguments);
         else Add("tarefa", true, "ação " + expected.Command + " " + expected.Arguments);
+        if (input.LegacyTaskPresent) Add("tarefa antiga", false, "a tarefa \"" + ServiceLayout.LegacyTaskName + "\" da versão anterior ainda existe: ela sobe um segundo serviço no logon. Rode o instalador de novo ou remova-a: schtasks /delete /tn \"" + ServiceLayout.LegacyTaskName + "\" /f");
         // estado.json: pid vivo com a imagem do núcleo desta versão, produtor desta versão, tique fresco.
         long limit = FreshSeconds(input.MachineSeconds); long? pid = null, tick = null; string? producer = null;
         if (input.EstadoJson is null) Add("serviço", false, "estado.json ausente: o serviço ainda não gravou");

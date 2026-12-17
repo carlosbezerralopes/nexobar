@@ -1063,10 +1063,12 @@ mod testes {
             situacao: linux::Situacao::TUDO,
             no_disco: true,
         };
+        // `/` no texto: no Windows o `join` e o `display` usam `\`, e o teste roda lá também.
         let t = texto_do_plano(&linux::plano_de_remocao(
             &[tudo(linux::UNIDADE), tudo(linux::UNIDADE_ANTIGA)],
             bin,
-        ));
+        ))
+        .replace('\\', "/");
         let linhas: Vec<&str> = t.lines().filter(|l| !l.starts_with('#')).collect();
         assert_eq!(
             linhas,

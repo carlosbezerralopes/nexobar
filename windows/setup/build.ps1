@@ -7,7 +7,7 @@ param(
     [string]$PublicCertificate = (Join-Path $PSScriptRoot 'publisher.cer'),
     # Folder with the official PawnIO_setup.exe, COPYING.txt (GPL) and README-PawnIO.txt.
     [Parameter(Mandatory)][string]$PawnIODirectory,
-    # Output of windows/scripts/build-nucleo.ps1: signed nexobar.exe, nexobar-servico.exe and LICENCAS-RUST.txt.
+    # Output of windows/scripts/build-nucleo.ps1: signed nexobar.exe, nexobar-telemetria.exe and LICENCAS-RUST.txt.
     [Parameter(Mandatory)][string]$NucleoDirectory,
     # Optional, off by default: output of windows/scripts/build-sensores-cpu.ps1. The Rust helper replaces the .NET
     # sensor service and LibreHardwareMonitor under the same name (NexoBar.Sensors.exe), pipe and ACL.
@@ -94,7 +94,7 @@ if ($PublicCertificate) { Copy-Item -LiteralPath $PublicCertificate -Destination
 $NucleoDirectory = (Resolve-Path -LiteralPath $NucleoDirectory).Path
 $nucleoStage = Join-Path $stage 'app/nucleo'
 New-Item -ItemType Directory -Force $nucleoStage | Out-Null
-foreach ($name in 'nexobar.exe', 'nexobar-servico.exe') {
+foreach ($name in 'nexobar.exe', 'nexobar-telemetria.exe') {
     $source = Join-Path $NucleoDirectory $name
     if (!(Test-Path -LiteralPath $source)) { throw "Núcleo sem $name em $NucleoDirectory (rode windows/scripts/build-nucleo.ps1)." }
     $exeSignature = Get-AuthenticodeSignature -LiteralPath $source
@@ -109,8 +109,8 @@ $smoke = Join-Path $context 'smoke'
 $savedTel, $savedCfg = $env:TELEMETRIA_DIR, $env:NEXOBAR_CONFIG
 try {
     $env:TELEMETRIA_DIR = Join-Path $smoke 'tel'; $env:NEXOBAR_CONFIG = Join-Path $smoke 'cfg'
-    $run = Start-Process -FilePath (Join-Path $nucleoStage 'nexobar-servico.exe') -ArgumentList 'servico', '--uma-vez', '--sintetico' -Wait -PassThru -WindowStyle Hidden
-    if ($run.ExitCode -ne 0) { throw "nexobar-servico.exe servico --uma-vez --sintetico saiu com $($run.ExitCode)." }
+    $run = Start-Process -FilePath (Join-Path $nucleoStage 'nexobar-telemetria.exe') -ArgumentList 'servico', '--uma-vez', '--sintetico' -Wait -PassThru -WindowStyle Hidden
+    if ($run.ExitCode -ne 0) { throw "nexobar-telemetria.exe servico --uma-vez --sintetico saiu com $($run.ExitCode)." }
     if ((Get-Content -LiteralPath (Join-Path $env:TELEMETRIA_DIR 'estado.json') -Raw | ConvertFrom-Json).produtor -ne 'nexobar/0.7.4 (windows)') { throw 'produtor do núcleo diferente de nexobar/0.7.4 (windows).' }
 }
 finally { $env:TELEMETRIA_DIR, $env:NEXOBAR_CONFIG = $savedTel, $savedCfg; Remove-Item -LiteralPath $smoke -Recurse -Force -ErrorAction SilentlyContinue }
