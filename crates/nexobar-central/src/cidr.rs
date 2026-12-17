@@ -81,7 +81,7 @@ mod testes {
     #[test]
     fn ipv4() {
         let f = Faixa::ler("192.168.0.0/16").unwrap();
-        assert!(f.contem(ip("192.168.68.10")));
+        assert!(f.contem(ip("192.168.1.10")));
         assert!(!f.contem(ip("192.169.0.1")));
         assert!(f.contem(ip("::ffff:192.168.1.1")));
         assert!(!f.contem(ip("fe80::1")));
