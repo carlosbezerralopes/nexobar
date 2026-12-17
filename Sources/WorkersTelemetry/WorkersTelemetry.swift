@@ -185,7 +185,8 @@ public struct WorkerSnapshot: Equatable, Sendable, Identifiable {
     public var connection: WorkerConnection?
     /// Apelido escolhido ao clicar no cartão.
     public var nickname: String?
-    /// Posição do widget que o cartão ocupa (o clique edita essa posição); nil fora das quatro posições.
+    /// Posição do widget que o cartão ocupa (o clique edita essa posição); nil fora das quatro posições e nos cartões
+    /// de um widget com escolha própria de máquinas (`WorkersSelection`), cujo clique usa o nome da máquina.
     public var position: Int?
     /// O NexoBar está tentando acordar este worker (ver `WakeMarks`).
     public var waking = false
@@ -436,11 +437,15 @@ public struct WidgetLayoutConfig: Codable, Equatable, Sendable {
         guard ordem.indices.contains(position) else { return }
         if let worker, let other = ordem.firstIndex(of: worker), other != position { ordem[other] = ordem[position] }
         ordem[position] = worker
-        if let worker {
-            let trimmed = nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            apelidos[worker] = trimmed.isEmpty ? nil : trimmed
-            if let hiddenAccounts { contasOcultas[worker] = Self.normalizedHidden(hiddenAccounts) }
-        }
+        if let worker { update(worker: worker, nickname: nickname, hiddenAccounts: hiddenAccounts) }
+    }
+
+    /// Apelido e contas ocultas de um PC, sem mexer na ordem das posições. Valem para todos os widgets. Apelido vazio volta
+    /// ao nome original; `hiddenAccounts` nil não mexe nas contas ocultas, e conjunto vazio volta a mostrar todas.
+    public mutating func update(worker: String, nickname: String?, hiddenAccounts: Set<String>? = nil) {
+        let trimmed = nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        apelidos[worker] = trimmed.isEmpty ? nil : trimmed
+        if let hiddenAccounts { contasOcultas[worker] = Self.normalizedHidden(hiddenAccounts) }
     }
 }
 
@@ -451,7 +456,6 @@ public enum WorkersLayout {
     /// pasta (máquina que saiu, arquivo arquivado) é ignorado só na exibição: a posição volta ao automático e o `posicoes.json`
     /// não muda, então o PC que voltar reocupa a posição. Os apelidos e as contas ocultas valem para o PC onde ele estiver.
     public static func arrange(_ workers: [WorkerSnapshot], config: WidgetLayoutConfig) -> [WorkerSnapshot] {
-        func rank(_ w: WorkerSnapshot) -> (Int, String) { (w.id == WorkersTelemetry.macID ? 0 : 1, w.id) }
         var remaining = workers.sorted { rank($0) < rank($1) }
         let order = presentOrder(config.ordem, present: Set(workers.map(\.id)))
         let chosen = Set(order.compactMap { $0 })
@@ -469,6 +473,9 @@ public enum WorkersLayout {
         }
         return (result + remaining).map { var w = $0; w.nickname = config.apelidos[w.id]; w.hiddenAccounts = config.hiddenAccounts(of: w.id); return w }
     }
+
+    /// Ordem automática: o Mac primeiro, depois os workers em ordem alfabética.
+    static func rank(_ w: WorkerSnapshot) -> (Int, String) { (w.id == WorkersTelemetry.macID ? 0 : 1, w.id) }
 
     /// `ordem` sem os ids que não estão em `present`: a posição desses fica automática (nil).
     static func presentOrder(_ ordem: [String?], present: Set<String>) -> [String?] {

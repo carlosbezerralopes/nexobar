@@ -41,12 +41,22 @@ final class SettingsNavigation: ObservableObject {
     @Published var page: SettingsPage = .overview
     /// Posição (0 a 3) que a página Widgets mostra.
     @Published var widgetPosition = 0
+    /// Máquina clicada num widget com escolha própria; a página Widgets mostra o apelido e as contas dela. Nil: só as posições.
+    @Published var widgetMachine: String?
     /// Muda a cada clique num cartão: a página Widgets recarrega os dados mesmo se já estiver aberta.
     @Published private(set) var widgetOpened = 0
 
     /// Abre a página Widgets na posição clicada; `openSettings(page:)` mostra a janela.
     func openWidget(position: Int) {
         widgetPosition = position
+        widgetMachine = nil
+        widgetOpened += 1
+        page = .widgets
+    }
+
+    /// Abre a página Widgets na máquina clicada, num cartão de widget com escolha própria de máquinas.
+    func openWidget(machine: String) {
+        widgetMachine = machine
         widgetOpened += 1
         page = .widgets
     }
