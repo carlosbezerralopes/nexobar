@@ -13,12 +13,14 @@
 //!
 //! A lógica de montagem (ordem e descarte de GPU, formato do `pci`, deltas, nomes de
 //! instância do PDH) é código puro e roda em qualquer sistema: [`gpu`], [`disco`], [`cpu_ram`] e [`processos`].
+//! A carga média estimada do Windows (`cpu.load1`, sem load average nativo) também: [`carga`].
 //! O `unsafe` fica só em `windows`, `linux`, `nvml` e `macos::sys`.
 //!
 //! Linux (`SensoresLinux`): `/proc`, `/sys` (hwmon, `block`, `bus/pci`), `statvfs` e NVML por
 //! `libloading` (opcional). Os parsers são puros ([`procfs`], [`disco_linux`]) e rodam em qualquer
 //! sistema; a leitura nativa só compila no Linux.
 
+pub mod carga;
 pub mod cpu_ram;
 pub mod disco;
 pub mod disco_linux;
