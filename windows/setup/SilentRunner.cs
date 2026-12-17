@@ -104,7 +104,7 @@ public static class SilentRunner
         SafePaths.NoReparseParents(environment.Preferences);
         byte[]? observed = File.Exists(environment.Preferences) ? File.ReadAllBytes(environment.Preferences) : null;
         TaskInfo? existingTask = null;
-        try { existingTask = services.Service?.ReadTask(); } catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { }
+        try { existingTask = SetupChoices.TaskForDefault(services.Service?.ReadTask(), services.Service?.ReadLegacyTask()); } catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { }
         var choices = SetupChoices.Resolve(observed, File.Exists(environment.StatePath), File.Exists(environment.StartupShortcut), existingTask);
         var options = choices.ToOptions(args);
         bool only = options.ServiceOnly;

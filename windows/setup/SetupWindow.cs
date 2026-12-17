@@ -87,7 +87,7 @@ public sealed class SetupWindow : Window
         // New installs start enabled; upgrades keep the user's choice and retarget an existing shortcut to the new version.
         autostart.IsChecked = File.Exists(environment.StartupShortcut) || !File.Exists(environment.StatePath); autoChanged = autostart.IsChecked == true;
         // A task the user disabled starts unchecked: ticking the box is the explicit request to turn it on again.
-        try { service.IsChecked = SetupChoices.ServiceDefault(services.Service?.ReadTask()); } catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { service.IsChecked = true; }
+        try { service.IsChecked = SetupChoices.ServiceDefault(SetupChoices.TaskForDefault(services.Service?.ReadTask(), services.Service?.ReadLegacyTask())); } catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { service.IsChecked = true; }
     }
     void Review()
     {

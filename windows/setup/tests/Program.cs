@@ -443,6 +443,17 @@ var mDelResult = await Run(mDel, new(Service: true));
 Check(mDelResult.AppInstalled && !mDelResult.Complete && mDelResult.Messages.Any(m => m.Contains("não foi removida") && m.Contains("schtasks")) && mDelCtl.Info.Running, "migration: a legacy task that cannot be removed is a pending item with the command to remove it; the new service runs");
 Check(SetupCheck.Evaluate(Good() with { LegacyTaskPresent = true }).Any(i => i.Name == "tarefa antiga" && !i.Ok) && SetupCheck.ExitCode(SetupCheck.Evaluate(Good() with { LegacyTaskPresent = true })) == 1 && !SetupCheck.Evaluate(Good()).Any(i => i.Name == "tarefa antiga"), "check: a leftover legacy task fails /check; no legacy task adds no item");
 
+// O padrão do serviço olha a tarefa nova e, sem ela, a antiga deste usuário: quem desabilitou "NexoBar Serviço" não a vê religada pelo upgrade.
+var legacyOff = new TaskInfo(true, false, false, null); var legacyOn = new TaskInfo(true, true, true, null);
+Check(SetupChoices.TaskForDefault(TaskInfo.Missing, legacyOff) == legacyOff && SetupChoices.TaskForDefault(legacyOn, legacyOff) == legacyOn && SetupChoices.TaskForDefault(TaskInfo.Missing, TaskInfo.OfAnotherUser) == TaskInfo.Missing &&
+    SetupChoices.TaskForDefault(TaskInfo.OfAnotherUser, legacyOff) == TaskInfo.OfAnotherUser && SetupChoices.TaskForDefault(null, null) is null && SetupChoices.TaskForDefault(TaskInfo.Missing, null) == TaskInfo.Missing, "migration: the default looks at the new task, then at this user's legacy task, never at another user's");
+var legacyDisabledChoices = SetupChoices.Resolve(null, true, true, SetupChoices.TaskForDefault(TaskInfo.Missing, legacyOff));
+Check(!legacyDisabledChoices.Service && legacyDisabledChoices.ToOptions(P("/silent")).Service == false && SetupChoices.Resolve(null, true, true, SetupChoices.TaskForDefault(TaskInfo.Missing, legacyOn)).ToOptions(P("/silent")).Service == true, "migration: a plain /silent over a disabled legacy task asks for Service=false; over an enabled one, true");
+var (mDef, mDefEnv, mDefFake) = Scenario("mig-default-disabled"); var mDefCtl = mDefFake.Controller = new();
+SeedOld(mDefEnv, "0.6.0", 1); SeedReceipt(mDefEnv, "0.6.0"); mDefCtl.Legacy = LegacyOf(mDefEnv, "0.6.0", enabled: false, running: false);
+var mDefResult = await Run(mDef, legacyDisabledChoices.ToOptions(P("/silent")));
+Check(!mDefCtl.Legacy.Exists && mDefCtl.Info is { Exists: true, Enabled: false, Running: false } && !mDefCtl.Events.Contains("start") && mDefResult.Complete, "migration: a plain /silent upgrade keeps a disabled legacy service disabled under the new name");
+
 // ---- N2: instalação só do serviço (/so-servico) ----
 InstallState? ReceiptOf(InstallEnvironment e) => JsonSerializer.Deserialize<InstallState>(File.ReadAllBytes(e.StatePath));
 Check(JsonSerializer.Deserialize<InstallState>("{\"Product\":\"NexoBar\",\"Version\":\"0.7.4\",\"Executable\":\"x\",\"ManifestHash\":\"h\"}")!.Mode == InstallMode.Complete, "service only: a receipt written before the mode existed is a complete install");

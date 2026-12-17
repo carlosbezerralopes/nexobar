@@ -49,6 +49,10 @@ public sealed record SilentArguments(bool Silent, bool Check, string? ConfigPath
 public sealed record SetupChoices(bool Bar, bool Tray, bool Widget, bool AutoStart, bool PreferencesStored, bool Service = true)
 {
     // A task the user disabled is not turned back on by default: the service choice starts unchecked, and the task is still retargeted. Another user's task says nothing about this user's choice: the default stays on, so the install reports it pending.
+    // The task that decides the default: the one under the new name; with none, this user's "NexoBar Serviço" of 0.7.4 (the install migrates it,
+    // so a legacy task the user disabled stays disabled). Another user's legacy task says nothing about this user's choice.
+    public static TaskInfo? TaskForDefault(TaskInfo? current, TaskInfo? legacy) =>
+        current is { Exists: true } || legacy is not { Exists: true, OtherUser: false } ? current : legacy;
     public static bool ServiceDefault(TaskInfo? task) => task is null || !task.Exists || task.Enabled || task.OtherUser;
     public static SetupChoices Resolve(byte[]? preferences, bool receiptExists, bool startupShortcutExists, TaskInfo? task = null)
     {
