@@ -1,0 +1,22 @@
+[package]
+name = "nexobar-remotos"
+version = "0.0.0"
+description = "Módulo de remotos do serviço do NexoBar: um laço SSH por máquina, com tentativas em ordem, estado, última leitura e histórico (seção 9 do contrato)."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nexobar-ssh-falso"
+path = "tests/auxiliar/ssh_falso.rs"
+test = false
+
+[dependencies]
+jiff = "1"
+nexobar-armazem = { version = "0.0.0", path = "../nexobar-armazem" }
+nexobar-contrato = { version = "0.0.0", path = "../nexobar-contrato" }
+serde_json = "1"
+
+[lints]
+workspace = true

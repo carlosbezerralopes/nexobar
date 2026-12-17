@@ -208,6 +208,7 @@ Módulo do serviço, primeiro no macOS.
   - POSIX: `f=~/.local/state/telemetria/atual.json; while :; do cat "$f" 2>/dev/null || echo; sleep <maquina_s>; done`.
   - Windows: `pwsh -NoProfile -Command "$f=\"$HOME/.local/state/telemetria/atual.json\"; while($true){try{[IO.File]::ReadAllText($f).TrimEnd()}catch{''}; Start-Sleep <maquina_s>}"`.
 - Saída: `remotos/<nome>.json` com `recebido` e `rotulo` acrescentados; `ia: false` tira o bloco `ia`; histórico a cada `historico_s`; `<nome>.estado.json` com `estado` (`conectando`, `conectado` ou `desconectado`), o último erro e `desde`. Exemplo: `remoto-estado.json`. Máquina desligada: nova tentativa a cada 60 s.
+- O `nome` não termina em `.json` (sem distinção de caixa) nem em `.estado`: `<nome>.json` viraria a pasta de histórico ou colidiria com o estado de outra máquina. O conferidor dá erro para pasta `*.json` em `remotos/`.
 - O NexoBar não guarda credencial: o `ssh` usa o `~/.ssh/config` do usuário.
 - Roteamento (salto, reserva, usuário próprio) é da infraestrutura. A ferramenta externa gera a lista e a grava na chave `remotos`.
 
