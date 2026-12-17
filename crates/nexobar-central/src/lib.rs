@@ -204,7 +204,7 @@ impl Central {
 }
 
 /// Uma rodada: um `atual` e um `lote` (se a máquina respondeu) por máquina, em paralelo, com a
-/// última leitura gravada no `work`. Devolve se todas responderam e o corpo de `/v1/maquinas`.
+/// última leitura gravada no `work`; no fim, derruba os masters do `ssh`. Devolve se todas responderam e o corpo de `/v1/maquinas`.
 pub fn uma_vez(cfg: Config, aj: Ajustes) -> std::io::Result<(bool, Vec<u8>)> {
     let (ctx, maqs) = preparar(cfg, &aj)?;
     let guarda = Arc::new(Guarda::nova());
@@ -228,6 +228,12 @@ pub fn uma_vez(cfg: Config, aj: Ajustes) -> std::io::Result<(bool, Vec<u8>)> {
     for t in threads {
         let _ = t.join();
     }
+    // O master do `ControlPersist` não deve sobrar depois de uma rodada avulsa.
+    let b = guarda.registrar("encerrar");
+    for m in &maqs {
+        coleta::encerrar_master(&ctx, &m.cfg, &b);
+    }
+    drop(b);
     ctx.parar.store(true, Ordering::Relaxed);
     let _ = vigia.join();
     let todas = maqs.iter().all(|m| m.estado() == painel::Estado::Conectado);

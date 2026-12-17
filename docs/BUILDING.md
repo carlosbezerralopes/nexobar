@@ -56,6 +56,7 @@ O workspace Cargo fica na raiz. Os crates `nexobar-contrato`, `nexobar-armazem` 
 - `estado`: situação do serviço (pela trava `servico.lock`) e o resumo de `estado.json` (da pasta que o `servico.json` indica).
 - `config get [chave]` e `config set <chave> <valor>`: as chaves do menu (`publicar`, `maquina_s`, `ia_s`, `retencao_dias`, `historico_s` e `provedores.<cliente>`). `remotos` e `acordar` ficam de fora: só o `~/.agents` os grava.
 - `pedir <claude|codex|kiro|antigravity|copilot|todos>`: cria o pedido de consulta em `pedidos/`.
+- `central [--config <arquivo>] [--uma-vez]`: o modo central (crate `nexobar-central`), que roda no NAS. Ele busca a telemetria das máquinas pelo perfil SSH `telemetria` e serve uma API HTTP só de leitura. Contrato, configuração e API: [seção 11 do contrato](SERVICO-TELEMETRIA.md#11-modo-central-nas).
 
 O `--linha` e o `--conky` seguem o `telemetria.sh` para a mesma leitura, com as larguras em bytes do bash. Diferenças: valor ausente vira `—` (o script imprimia vazio ou `null`), e `--json` devolve o `atual.json` como está, sem medir o hardware de novo (o `telemetria.sh --json` mede). Para comparar a sombra com o coletor antigo, `python3 scripts/sombra-telemetria.py --nova <pasta> --antiga <pasta> --saida <pasta>` grava um relatório Markdown (ver o cabeçalho do script). A sombra roda o serviço novo com a IA desligada, então ela não compara o `ia.json`; `--com-ia` o inclui. Em build de release, defina `NEXOBAR_VERSAO` (por exemplo `NEXOBAR_VERSAO=0.8.0 cargo build --release`) para o `produtor` levar a versão do app; sem ela, vale `0.0.0`.
 
@@ -108,6 +109,21 @@ cargo test --locked -p nexobar --test servico -- --ignored
 ```
 
 O último comando roda `sem_sintetico_le_o_hardware_real_sem_consultar_ia`, que lê o hardware real e exige `cpu.uso`, `ram`, `ssd.ativo`, `gpu` e `gpus`. `ventoinhas_rpm` deve ser `null` (Mac sem ventoinha) ou uma lista de números. Nenhum provedor de IA abre nesse teste.
+
+### Modo central (NAS)
+
+O build da imagem do NAS usa o perfil `central` da raiz: `release` com `panic = "abort"`, LTO, uma unidade de código e símbolos removidos.
+
+```bash
+cargo build --locked --profile central -p nexobar        # target/central/nexobar
+cargo build --locked --profile central -p nexobar --target x86_64-unknown-linux-musl   # binário estático da imagem: fase N5, ainda não compilado
+```
+
+O `panic = "abort"` fica só nesse perfil. O `release` das máquinas mantém o unwind, porque o motor isola os provedores de IA com `catch_unwind` (`nexobar-motor`, `consultar` e `atividade`); com abort, o panic de um parser derrubaria o serviço inteiro da máquina. O `nexobar central` instala ainda um gancho de panic que aborta o processo, então a regra "panic derruba o processo e o container reinicia" vale em qualquer perfil. O Cargo ignora o `panic` nos alvos de teste.
+
+Os testes do central (`cargo test -p nexobar-central`) não abrem SSH nem rede fora do `127.0.0.1`. Eles usam três binários do próprio crate: `nexobar-central-ssh-falso` (os verbos `atual`, `confirmar` e `-O exit`, com máquina desligada, lenta e `confirmar` que cai), `nexobar-central-rsync-falso` e `nexobar-central-teste` (o `nexobar central` para os testes de processo: `--uma-vez`, configuração inválida e o cão de guarda saindo com 70). O teste `lote_com_o_rsync_do_sistema` usa o `rsync` 3.x do `PATH` atrás do `ssh` falso; sem ele, imprime `PULADO`. O prazo curto do cão de guarda e o laço travado de propósito só existem com as variáveis `NEXOBAR_CENTRAL_TESTE_GUARDA_MS` e `NEXOBAR_CENTRAL_TESTE_TRAVAR`; não as defina em produção.
+
+O crate `nexobar-remotos` ganhou o módulo `unico` (comando curto com prazo, teto de saída e batida por fatia), que o central usa no `ssh` e no `rsync`.
 
 Regras do workspace:
 
