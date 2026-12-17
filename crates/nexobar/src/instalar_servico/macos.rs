@@ -275,8 +275,8 @@ mod testes {
     #[test]
     fn plist_basico() {
         let p = plist(
-            Path::new("/Users/u/.local/bin/nexobar-telemetria"),
-            Path::new("/Users/u"),
+            Path::new("/h/.local/bin/nexobar-telemetria"),
+            Path::new("/h"),
             None,
             None,
         )
@@ -287,12 +287,12 @@ mod testes {
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
 <plist version=\"1.0\">\n<dict>\n\
 \t<key>Label</key>\n\t<string>com.nexobar.telemetria</string>\n\
-\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/Users/u/.local/bin/nexobar-telemetria</string>\n\t\t<string>servico</string>\n\t</array>\n\
-\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>PATH</key>\n\t\t<string>/Users/u/.local/bin:/Users/u/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n\t</dict>\n\
+\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/h/.local/bin/nexobar-telemetria</string>\n\t\t<string>servico</string>\n\t</array>\n\
+\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>PATH</key>\n\t\t<string>/h/.local/bin:/h/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n\t</dict>\n\
 \t<key>RunAtLoad</key>\n\t<true/>\n\
 \t<key>KeepAlive</key>\n\t<true/>\n\
 \t<key>ThrottleInterval</key>\n\t<integer>10</integer>\n\
-\t<key>StandardErrorPath</key>\n\t<string>/Users/u/Library/Logs/nexobar-telemetria.log</string>\n\
+\t<key>StandardErrorPath</key>\n\t<string>/h/Library/Logs/nexobar-telemetria.log</string>\n\
 </dict>\n</plist>\n"
         );
     }
@@ -300,22 +300,22 @@ mod testes {
     #[test]
     fn plist_escapa_xml_e_leva_as_pastas_de_teste() {
         let p = plist(
-            Path::new("/Users/a&b/<x>/nexobar-telemetria"),
-            Path::new("/Users/a&b"),
+            Path::new("/x/a&b/<x>/nexobar-telemetria"),
+            Path::new("/x/a&b"),
             Some(Path::new("/t/a&b/tel")),
             Some(Path::new("/t/cfg")),
         )
         .unwrap();
-        assert!(p.contains("<string>/Users/a&amp;b/&lt;x&gt;/nexobar-telemetria</string>"));
+        assert!(p.contains("<string>/x/a&amp;b/&lt;x&gt;/nexobar-telemetria</string>"));
         assert!(p.contains("<key>TELEMETRIA_DIR</key>\n\t\t<string>/t/a&amp;b/tel</string>"));
         assert!(p.contains("<key>NEXOBAR_CONFIG</key>\n\t\t<string>/t/cfg</string>"));
-        assert!(p.contains("/Users/a&amp;b/.local/bin:"));
+        assert!(p.contains("/x/a&amp;b/.local/bin:"));
         assert!(!p.contains("a&b"), "o & cru não pode sobrar no XML");
     }
 
     #[test]
     fn plist_recusa_caminho_ruim() {
-        let home = Path::new("/Users/u");
+        let home = Path::new("/h");
         for ruim in ["relativo/nexobar", "/a\nb", "/a\u{0}b"] {
             assert!(plist(Path::new(ruim), home, None, None).is_err(), "{ruim}");
         }
@@ -514,7 +514,7 @@ mod testes {
 
     #[test]
     fn ambiente_do_plist_volta_as_pastas_gravadas() {
-        let home = Path::new("/Users/u");
+        let home = Path::new("/h");
         let p = plist(
             Path::new("/b/x"),
             home,
