@@ -25,18 +25,24 @@
 //! - macOS: grava `~/Library/LaunchAgents/com.nexobar.telemetria.plist` e carrega o serviço com
 //!   `launchctl enable` e `bootstrap gui/<uid>`; com binário ou plist mudados, `bootout` antes.
 //! - Migração: se existir o nome antigo (`nexobar.service`; no macOS `com.nexobar.servico`), o
-//!   serviço antigo é parado, desabilitado e removido ANTES de o novo ser ativado: os dois
-//!   brigariam pela `servico.lock`. A telemetria e o `servico.json` nunca são tocados. Não há
-//!   volta automática: se um passo seguinte falhar (o `systemctl` ou o `launchctl` recusa o novo,
-//!   o disco enche, a cópia do binário falha), a máquina fica sem serviço até a instalação rodar
-//!   de novo, que termina o que faltou (os passos são idempotentes).
+//!   serviço novo é gravado primeiro (binário, unidade ou plist e, no Linux, o `link`); só então
+//!   o antigo é parado, desabilitado e removido, imediatamente antes do `daemon-reload` e do
+//!   `enable` (Linux) ou do `bootstrap` (macOS): os dois nunca rodam juntos, e brigariam pela
+//!   `servico.lock`. Um disco cheio ou uma cópia que falha deixam o antigo intacto, e a nova
+//!   chamada herda as pastas dele. A telemetria e o `servico.json` nunca são tocados. Não há
+//!   volta automática depois da remoção: se o `systemctl` ou o `launchctl` recusar o novo nesse
+//!   ponto, a máquina fica sem serviço até a instalação rodar de novo, que termina o que faltou
+//!   (os passos são idempotentes). No macOS o `bootstrap` repete até 5 vezes, com 1 s de espera,
+//!   porque o `launchd` ainda desmontando o serviço logo após o `bootout` o recusa ("Bootstrap
+//!   failed: 5").
 //! - Pastas: sem `--telemetria-dir` e `--config-dir`, o serviço herda `TELEMETRIA_DIR` e
 //!   `NEXOBAR_CONFIG` do que já está instalado (o nome novo; na migração, o antigo). Assim um
 //!   serviço que roda numa pasta de teste (a sombra do `telemetria.sh`) não volta para a pasta
 //!   real ao ser reinstalado ou migrado. Para trocar as pastas, passe as opções. No Linux a
 //!   herança vem do gerenciador (`systemctl --user show`: `Environment` efetivo, com a unidade
 //!   vinculada de outra pasta e os drop-ins já somados); sem gerenciador, do arquivo da pasta de
-//!   `XDG_CONFIG_HOME`. No macOS vem do plist. `--imprimir`, `--verificar` e a instalação usam a
+//!   `XDG_CONFIG_HOME`, com `%h` (home, do `HOME`) e `%%` resolvidos; outro especificador não
+//!   é herdado. No macOS vem do plist. `--imprimir`, `--verificar` e a instalação usam a
 //!   mesma regra (o `--imprimir` de outra plataforma, via `--para`, não herda nada).
 //! - Rodar de novo com o mesmo binário e as mesmas opções não muda nada (idempotente).
 //! - `--imprimir`: escreve a unidade (ou o plist) na saída e não grava nada; `--para` escolhe a
@@ -70,6 +76,7 @@ mod macos;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
 
 /// O binário instalado do serviço.
 const BINARIO: &str = "nexobar-telemetria";
@@ -267,7 +274,7 @@ fn herdadas_linux(pasta: &Path) -> Vec<ParDePastas> {
                 .map(|saida| linux::visao(&saida).ambiente)
                 .or_else(|| {
                     let texto = std::fs::read_to_string(pasta.join(nome)).ok()?;
-                    Some(linux::ambiente_da_unidade(&texto))
+                    Some(linux::ambiente_da_unidade(&texto, home().as_deref()))
                 })
         })
         .collect()
@@ -429,18 +436,58 @@ fn instalar_binario(origem: &Path, destino: &Path) -> std::io::Result<()> {
 // --- Executor ---------------------------------------------------------------------------
 
 fn gerenciador(programa: &str, prefixo: &[&str], args: &[String]) -> Result<(), String> {
-    let s = Command::new(programa)
-        .args(prefixo)
-        .args(args)
-        .status()
-        .map_err(|e| format!("{programa} não executou ({})", e.kind()))?;
-    s.success().then_some(()).ok_or_else(|| {
-        format!(
-            "{programa} {}{} falhou ({s})",
-            prefixo.iter().map(|p| format!("{p} ")).collect::<String>(),
-            args.join(" ")
-        )
-    })
+    gerenciador_com_tentativas(programa, prefixo, args, 1, Duration::ZERO)
+}
+
+/// Tentativas e espera do `launchctl bootstrap` logo depois do `bootout`: o `launchd` ainda
+/// desmonta o serviço e recusa o `bootstrap` ("Bootstrap failed: 5", erro de E/S).
+const TENTATIVAS_BOOTSTRAP: u32 = 5;
+const ESPERA_BOOTSTRAP: Duration = Duration::from_secs(1);
+
+/// Só o `bootstrap` repete; `bootout`, `enable` e os demais falham na primeira.
+fn tentativas_do_launchctl(c: &[String]) -> u32 {
+    if c.first().is_some_and(|a| a == "bootstrap") {
+        TENTATIVAS_BOOTSTRAP
+    } else {
+        1
+    }
+}
+
+/// Roda o comando até `tentativas` vezes, esperando `espera` entre elas; o erro devolvido é o da
+/// última. O `stderr` do programa é herdado, então o código de saída é o único sinal: qualquer
+/// falha repete.
+fn gerenciador_com_tentativas(
+    programa: &str,
+    prefixo: &[&str],
+    args: &[String],
+    tentativas: u32,
+    espera: Duration,
+) -> Result<(), String> {
+    let mut n = 1;
+    loop {
+        let s = Command::new(programa)
+            .args(prefixo)
+            .args(args)
+            .status()
+            .map_err(|e| format!("{programa} não executou ({})", e.kind()))?;
+        if s.success() {
+            return Ok(());
+        }
+        if n >= tentativas {
+            return Err(format!(
+                "{programa} {}{} falhou ({s})",
+                prefixo.iter().map(|p| format!("{p} ")).collect::<String>(),
+                args.join(" ")
+            ));
+        }
+        eprintln!(
+            "{programa} {}falhou ({s}); nova tentativa {}/{tentativas}",
+            args.first().map_or(String::new(), |a| format!("{a} ")),
+            n + 1
+        );
+        std::thread::sleep(espera);
+        n += 1;
+    }
 }
 
 /// Saída de uma consulta ao gerenciador (o erro do programa vai ao `stderr` do chamador).
@@ -522,7 +569,15 @@ fn aplicar(passo: &Passo) -> Result<(), String> {
             );
         }
         Passo::Systemctl(c) => gerenciador("systemctl", &["--user"], c)?,
-        Passo::Launchctl(c) => gerenciador("launchctl", &[], c)?,
+        Passo::Launchctl(c) => {
+            gerenciador_com_tentativas(
+                "launchctl",
+                &[],
+                c,
+                tentativas_do_launchctl(c),
+                ESPERA_BOOTSTRAP,
+            )?;
+        }
     }
     Ok(())
 }
@@ -1366,5 +1421,138 @@ mod testes {
             binarios_a_remover(&com, dela, outro()),
             [dela.to_path_buf()]
         );
+    }
+
+    /// O `launchctl` de mentira: um `sh` que conta as chamadas num arquivo e sai com 5 até a
+    /// `falhas`-ésima (o "Bootstrap failed: 5" do `launchd` ainda desmontando o serviço).
+    #[cfg(unix)]
+    fn chamadas_ate_dar_certo(nome: &str, falhas: u32, tentativas: u32) -> (Result<(), String>, u32) {
+        let pasta = temporaria(nome);
+        let roteiro = pasta.join("launchctl-de-mentira.sh");
+        std::fs::write(
+            &roteiro,
+            "n=$(cat \"$1\" 2>/dev/null || echo 0); n=$((n+1)); echo $n > \"$1\"; \
+             [ \"$n\" -gt \"$2\" ] && exit 0; exit 5\n",
+        )
+        .unwrap();
+        let contador = pasta.join("n");
+        let r = gerenciador_com_tentativas(
+            "/bin/sh",
+            &[roteiro.to_str().unwrap()],
+            &[
+                contador.to_str().unwrap().to_string(),
+                falhas.to_string(),
+            ],
+            tentativas,
+            Duration::ZERO,
+        );
+        let n = std::fs::read_to_string(&contador).unwrap().trim().parse().unwrap();
+        let _ = std::fs::remove_dir_all(&pasta);
+        (r, n)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bootstrap_repete_ate_o_launchd_aceitar() {
+        let (r, n) = chamadas_ate_dar_certo("retry-ok", 2, TENTATIVAS_BOOTSTRAP);
+        assert_eq!((r, n), (Ok(()), 3));
+        let (r, n) = chamadas_ate_dar_certo("retry-nunca", 99, TENTATIVAS_BOOTSTRAP);
+        assert_eq!(n, TENTATIVAS_BOOTSTRAP, "o limite de tentativas vale");
+        assert!(r.unwrap_err().contains("falhou"));
+        // Uma tentativa só: a primeira falha é a última.
+        let (r, n) = chamadas_ate_dar_certo("retry-uma", 1, 1);
+        assert!(r.is_err() && n == 1);
+    }
+
+    #[test]
+    fn so_o_bootstrap_do_launchctl_repete() {
+        let c = |a: &[&str]| comando(a);
+        assert_eq!(
+            tentativas_do_launchctl(&c(&["bootstrap", "gui/501", "/x.plist"])),
+            TENTATIVAS_BOOTSTRAP
+        );
+        for outro in ["bootout", "enable", "print"] {
+            assert_eq!(tentativas_do_launchctl(&c(&[outro, "gui/501/x"])), 1);
+        }
+        assert!(TENTATIVAS_BOOTSTRAP > 1 && ESPERA_BOOTSTRAP <= Duration::from_secs(2));
+    }
+
+    /// Para o plano antes do primeiro passo do gerenciador: o teste nunca chama `systemctl` nem
+    /// `launchctl`, mesmo que a gravação passasse.
+    fn so_ate_o_gerenciador(plano: &[Passo]) -> &[Passo] {
+        let fim = plano
+            .iter()
+            .position(|p| matches!(p, Passo::Systemctl(_) | Passo::Launchctl(_)))
+            .unwrap_or(plano.len());
+        &plano[..fim]
+    }
+
+    /// Uma pasta com o executável de origem, o nome antigo no disco e um destino impossível: o
+    /// pai do arquivo novo é um arquivo comum, então a gravação falha em qualquer sistema.
+    fn cenario_de_falha_na_gravacao(nome: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+        let pasta = temporaria(nome);
+        let exe = pasta.join("origem");
+        std::fs::write(&exe, b"binario").unwrap();
+        let antigo = pasta.join("antigo");
+        std::fs::write(&antigo, b"unidade antiga").unwrap();
+        let ocupado = pasta.join("ocupado");
+        std::fs::write(&ocupado, b"arquivo, nao pasta").unwrap();
+        let destino = ocupado.join("novo");
+        let bin = pasta.join("bin").join(BINARIO);
+        (pasta, exe, antigo, destino, bin)
+    }
+
+    #[test]
+    fn linux_falha_na_gravacao_deixa_o_nome_antigo_intacto() {
+        let (pasta, exe, antigo, destino, bin) = cenario_de_falha_na_gravacao("falha-linux");
+        let plano = linux::plano_de_instalacao(&linux::Instalacao {
+            executavel: &exe,
+            bin_destino: &bin,
+            bin_em_dia: false,
+            destino: &destino,
+            texto: "u\n",
+            unidade_em_dia: false,
+            antiga: linux::Existente {
+                nome: linux::UNIDADE_ANTIGA,
+                arquivo: antigo.clone(),
+                situacao: linux::Situacao {
+                    carregada: false,
+                    com_arquivo: false,
+                },
+                no_disco: true,
+            },
+            vincular: None,
+            sem_ativar: false,
+        });
+        let erro = rodar(so_ate_o_gerenciador(&plano)).unwrap_err();
+        assert!(erro.contains("não gravou"), "{erro}");
+        assert_eq!(std::fs::read(&antigo).unwrap(), b"unidade antiga");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn macos_falha_na_gravacao_deixa_o_rotulo_antigo_intacto() {
+        let (pasta, exe, antigo, destino, bin) = cenario_de_falha_na_gravacao("falha-macos");
+        let plano = macos::plano_de_instalacao(&macos::Instalacao {
+            uid: "501",
+            executavel: &exe,
+            bin_destino: &bin,
+            bin_em_dia: false,
+            destino: &destino,
+            texto: "p\n",
+            plist_em_dia: false,
+            carregado: false,
+            antigo: macos::Existente {
+                rotulo: macos::ROTULO_ANTIGO,
+                arquivo: antigo.clone(),
+                carregado: false,
+                no_disco: true,
+            },
+            sem_ativar: false,
+        });
+        let erro = rodar(so_ate_o_gerenciador(&plano)).unwrap_err();
+        assert!(erro.contains("não gravou"), "{erro}");
+        assert_eq!(std::fs::read(&antigo).unwrap(), b"unidade antiga");
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 }

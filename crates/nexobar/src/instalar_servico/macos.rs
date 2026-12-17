@@ -244,16 +244,15 @@ pub(super) struct Instalacao<'a> {
     pub(super) sem_ativar: bool,
 }
 
-/// Passos da instalação: (1) `bootout` e remoção do rótulo antigo, se houver; (2) copia o binário;
-/// (3) grava o plist; (4) `enable` e `bootstrap` se o serviço não está carregado, ou `bootout` e
-/// `bootstrap` se binário ou plist mudaram (o `launchd` lê o plist só ao carregar). Em dia e
-/// carregado, o plano é vazio: reinstalar não mexe no serviço.
+/// Passos da instalação: (1) copia o binário; (2) grava o plist; (3) `bootout` e remoção do rótulo
+/// antigo, se houver; (4) `enable` e `bootstrap` se o serviço não está carregado, ou `bootout` e
+/// `bootstrap` se binário ou plist mudaram (o `launchd` lê o plist só ao carregar). O rótulo antigo
+/// só sai depois de o novo estar gravado: um disco cheio deixa o antigo intacto, e os dois nunca
+/// ficam carregados juntos (o antigo sai antes do `bootstrap` do novo). Em dia e carregado, o
+/// plano é vazio: reinstalar não mexe no serviço.
 pub(super) fn plano_de_instalacao(i: &Instalacao<'_>) -> Vec<Passo> {
     let alvo = format!("{}/{ROTULO}", dominio(i.uid));
     let mut v = Vec::new();
-    if i.antigo.presente() {
-        v.extend(passos_de_remocao(i.uid, &i.antigo));
-    }
     if !i.bin_em_dia {
         v.push(Passo::InstalarBinario {
             origem: i.executavel.to_path_buf(),
@@ -265,6 +264,9 @@ pub(super) fn plano_de_instalacao(i: &Instalacao<'_>) -> Vec<Passo> {
             destino: i.destino.to_path_buf(),
             conteudo: i.texto.to_string(),
         });
+    }
+    if i.antigo.presente() {
+        v.extend(passos_de_remocao(i.uid, &i.antigo));
     }
     if i.sem_ativar {
         return v;
@@ -449,20 +451,30 @@ mod testes {
     }
 
     #[test]
-    fn migracao_remove_o_rotulo_antigo_antes_de_carregar_o_novo() {
+    fn migracao_grava_o_novo_antes_de_remover_o_antigo_e_o_remove_antes_do_bootstrap() {
         let (bin, dest) = (Path::new("/b/x"), Path::new("/h/x.plist"));
         let velho = Path::new("/h/Library/LaunchAgents/com.nexobar.servico.plist");
         let i = base("p\n", bin, dest, antigo(true, true, velho));
         let p = plano_de_instalacao(&i);
-        assert_eq!(
-            &p[..2],
-            &[
-                lc(&["bootout", "gui/501/com.nexobar.servico"]),
-                Passo::Remover(velho.to_path_buf())
-            ]
+        let pos = |alvo: &dyn Fn(&Passo) -> bool| p.iter().position(alvo).unwrap();
+        let copiar = pos(&|x| matches!(x, Passo::InstalarBinario { .. }));
+        let gravar = pos(&|x| matches!(x, Passo::Gravar { .. }));
+        let sair = pos(&|x| *x == lc(&["bootout", "gui/501/com.nexobar.servico"]));
+        let remover = pos(&|x| *x == Passo::Remover(velho.to_path_buf()));
+        let entrar = pos(&|x| matches!(x, Passo::Launchctl(c) if c[0] == "bootstrap"));
+        assert!(
+            copiar < gravar && gravar < sair && sair + 1 == remover && remover < entrar,
+            "{p:?}"
         );
-        let ultimo = p.last().unwrap();
-        assert!(matches!(ultimo, Passo::Launchctl(c) if c[0] == "bootstrap"));
+        assert!(matches!(p.last().unwrap(), Passo::Launchctl(c) if c[0] == "bootstrap"));
+        // Com `--sem-ativar` o antigo também sai, depois de gravar o novo.
+        let mut i = base("p\n", bin, dest, antigo(true, true, velho));
+        i.sem_ativar = true;
+        let p = plano_de_instalacao(&i);
+        assert!(matches!(p[0], Passo::InstalarBinario { .. }));
+        assert!(matches!(p[1], Passo::Gravar { .. }));
+        assert_eq!(p[2], lc(&["bootout", "gui/501/com.nexobar.servico"]));
+        assert_eq!(p.len(), 4);
     }
 
     #[test]

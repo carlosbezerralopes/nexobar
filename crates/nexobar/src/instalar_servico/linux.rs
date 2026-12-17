@@ -84,7 +84,8 @@ pub(super) fn unidade(
 }
 
 /// As atribuições `CHAVE=valor` de uma linha `Environment=`: cada uma entre aspas duplas (a forma
-/// que este instalador grava) ou solta, separada por espaço (a forma comum à mão). `%%` volta a `%`.
+/// que este instalador grava) ou solta, separada por espaço (a forma comum à mão). Os
+/// especificadores (`%%`, `%h`) seguem crus: [`resolver_especificadores`] os resolve.
 fn atribuicoes(resto: &str) -> Vec<String> {
     let mut v = Vec::new();
     let mut r = resto.trim();
@@ -99,17 +100,41 @@ fn atribuicoes(resto: &str) -> Vec<String> {
                 None => (r, ""),
             },
         };
-        v.push(item.replace("%%", "%"));
+        v.push(item.to_string());
         r = fim.trim_start();
     }
     v
 }
 
+/// Resolve os especificadores do `systemd` num valor de `Environment=` lido do arquivo: `%%` vira
+/// `%` e `%h` vira a home do usuário (a unidade gravada por este instalador usa `%h` no `PATH`).
+/// Qualquer outro especificador, ou `%h` sem home, não tem valor conhecido: `None`.
+fn resolver_especificadores(valor: &str, home: Option<&Path>) -> Option<String> {
+    let mut r = String::new();
+    let mut cs = valor.chars();
+    while let Some(c) = cs.next() {
+        if c != '%' {
+            r.push(c);
+            continue;
+        }
+        match cs.next()? {
+            '%' => r.push('%'),
+            'h' => r.push_str(home?.to_str()?),
+            _ => return None,
+        }
+    }
+    Some(r)
+}
+
 /// As pastas `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` de uma unidade já gravada, na ordem
 /// `(telemetria, config)`. A reinstalação e a migração as herdam quando a chamada não traz as
 /// opções: sem isso, uma unidade que roda numa pasta de teste passaria a gravar na pasta real.
-/// Só caminho absoluto vale.
-pub(super) fn ambiente_da_unidade(texto: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+/// `%%` e `%h` (home) são resolvidos; só caminho absoluto vale, e valor com outro especificador
+/// não é herdado.
+pub(super) fn ambiente_da_unidade(
+    texto: &str,
+    home: Option<&Path>,
+) -> (Option<PathBuf>, Option<PathBuf>) {
     let todas: Vec<String> = texto
         .lines()
         .filter_map(|l| l.trim().strip_prefix("Environment="))
@@ -117,7 +142,8 @@ pub(super) fn ambiente_da_unidade(texto: &str) -> (Option<PathBuf>, Option<PathB
         .collect();
     let valor = |chave: &str| {
         todas.iter().rev().find_map(|a| {
-            let caminho = a.strip_prefix(chave)?.strip_prefix('=')?;
+            let bruto = a.strip_prefix(chave)?.strip_prefix('=')?;
+            let caminho = resolver_especificadores(bruto, home)?;
             caminho.starts_with('/').then(|| PathBuf::from(caminho))
         })
     };
@@ -320,16 +346,16 @@ pub(super) struct Instalacao<'a> {
     pub(super) sem_ativar: bool,
 }
 
-/// Passos da instalação, nesta ordem: (1) desfaz o nome antigo, se existir; (2) copia o binário;
-/// (3) grava a unidade; (4) `link`, se a pasta está fora do caminho de busca; (5) `daemon-reload`;
-/// (6) `enable --now` e, com binário ou unidade mudados, `restart`: `enable --now` não reinicia
-/// unidade já ativa, e só o `restart` faz o processo ler o `ExecStart` e o `Environment` novos.
-/// Sem nada mudado e sem nome antigo, o plano só recarrega e ativa (idempotente).
+/// Passos da instalação, nesta ordem: (1) copia o binário; (2) grava a unidade; (3) `link`, se a
+/// pasta está fora do caminho de busca; (4) desfaz o nome antigo, se existir (`stop`, `disable`,
+/// remoção do arquivo); (5) `daemon-reload`; (6) `enable --now` e, com binário ou unidade
+/// mudados, `restart`: `enable --now` não reinicia unidade já ativa, e só o `restart` faz o
+/// processo ler o `ExecStart` e o `Environment` novos. O nome antigo só sai depois de o novo
+/// estar gravado e vinculado: um disco cheio ou um `link` recusado deixam o antigo intacto, e as
+/// duas unidades nunca ficam ativas juntas (a antiga para antes do `enable --now` da nova). Sem
+/// nada mudado e sem nome antigo, o plano só recarrega e ativa (idempotente).
 pub(super) fn plano_de_instalacao(i: &Instalacao<'_>) -> Vec<Passo> {
     let mut v = Vec::new();
-    if i.antiga.presente() {
-        v.extend(passos_de_remocao(&i.antiga));
-    }
     if !i.bin_em_dia {
         v.push(Passo::InstalarBinario {
             origem: i.executavel.to_path_buf(),
@@ -347,6 +373,9 @@ pub(super) fn plano_de_instalacao(i: &Instalacao<'_>) -> Vec<Passo> {
             "link".to_string(),
             arquivo.to_string_lossy().into_owned(),
         ]));
+    }
+    if i.antiga.presente() {
+        v.extend(passos_de_remocao(&i.antiga));
     }
     v.push(Passo::Systemctl(comando(&["daemon-reload"])));
     if !i.sem_ativar {
@@ -537,32 +566,40 @@ mod testes {
     }
 
     #[test]
-    fn migracao_para_e_desabilita_o_nome_antigo_antes_de_copiar_e_ativar() {
+    fn migracao_grava_o_novo_antes_de_desfazer_o_antigo_e_o_desfaz_antes_de_ativar() {
         let (bin, dest) = (
             Path::new("/b/nexobar-telemetria"),
             Path::new("/tmp/xdg/systemd/user/nexobar-telemetria.service"),
         );
         let antiga = existente(ANTIGO, true, true, true);
         let arquivo_antigo = antiga.arquivo.clone();
-        let i = instalacao("u\n", bin, dest, antiga);
+        let mut i = instalacao("u\n", bin, dest, antiga);
+        let vinculo = Path::new("/tmp/xdg/systemd/user/nexobar-telemetria.service");
+        i.vincular = Some(vinculo);
         let p = plano_de_instalacao(&i);
-        assert_eq!(
-            &p[..3],
-            &[
-                sc(&["stop", ANTIGO]),
-                sc(&["disable", ANTIGO]),
-                Passo::Remover(arquivo_antigo),
-            ]
-        );
         let pos = |f: &dyn Fn(&Passo) -> bool| p.iter().position(f).unwrap();
-        let parar = pos(&|x| *x == sc(&["stop", ANTIGO]));
         let copiar = pos(&|x| matches!(x, Passo::InstalarBinario { .. }));
+        let gravar = pos(&|x| matches!(x, Passo::Gravar { .. }));
+        let vincular = pos(&|x| matches!(x, Passo::Systemctl(c) if c[0] == "link"));
+        let parar = pos(&|x| *x == sc(&["stop", ANTIGO]));
+        let desabilitar = pos(&|x| *x == sc(&["disable", ANTIGO]));
+        let remover = pos(&|x| *x == Passo::Remover(arquivo_antigo.clone()));
+        let recarregar = pos(&|x| *x == sc(&["daemon-reload"]));
         let ativar = pos(&|x| *x == sc(&["enable", "--now", NOVO]));
-        assert!(parar < copiar && copiar < ativar, "{p:?}");
+        assert!(
+            copiar < gravar
+                && gravar < vincular
+                && vincular < parar
+                && parar < desabilitar
+                && desabilitar < remover
+                && remover < recarregar
+                && recarregar < ativar,
+            "{p:?}"
+        );
         // Só o arquivo antigo no disco, sem o gerenciador conhecer: remove o arquivo e nada mais.
         let so_arquivo = instalacao("u\n", bin, dest, existente(ANTIGO, false, false, true));
         let p = plano_de_instalacao(&so_arquivo);
-        assert!(matches!(&p[0], Passo::Remover(a) if a.ends_with(ANTIGO)));
+        assert!(matches!(&p[2], Passo::Remover(a) if a.ends_with(ANTIGO)), "{p:?}");
         assert!(
             !p.iter()
                 .any(|x| *x == sc(&["stop", ANTIGO]) || *x == sc(&["disable", ANTIGO]))
@@ -672,20 +709,47 @@ mod testes {
             Some(Path::new("/t/cfg")),
         )
         .unwrap();
-        let (tel, cfg) = ambiente_da_unidade(&u);
+        let (tel, cfg) = ambiente_da_unidade(&u, None);
         assert_eq!(tel, Some(PathBuf::from("/t/a b%/c$d")));
         assert_eq!(cfg, Some(PathBuf::from("/t/cfg")));
         let sem = unidade(Path::new("/b/nexobar"), None, None).unwrap();
-        assert_eq!(ambiente_da_unidade(&sem), (None, None));
+        assert_eq!(ambiente_da_unidade(&sem, None), (None, None));
         // Unidade escrita à mão: sem aspas, várias atribuições na mesma linha, a última vale.
         let a_mao = "[Service]\nEnvironment=TELEMETRIA_DIR=/t/a NEXOBAR_CONFIG=/t/c\nEnvironment=TELEMETRIA_DIR=/t/b\n";
         assert_eq!(
-            ambiente_da_unidade(a_mao),
+            ambiente_da_unidade(a_mao, None),
             (Some(PathBuf::from("/t/b")), Some(PathBuf::from("/t/c")))
         );
         // Ambiente com caminho relativo ou outra variável não é herdado.
         let estranha = "Environment=\"TELEMETRIA_DIR=rel\"\nEnvironment=\"OUTRA=/x\"\n";
-        assert_eq!(ambiente_da_unidade(estranha), (None, None));
+        assert_eq!(ambiente_da_unidade(estranha, None), (None, None));
+    }
+
+    #[test]
+    fn ambiente_da_unidade_resolve_h_e_percentual() {
+        let h = Some(Path::new("/h/u"));
+        let tel = |t: &str, home: Option<&Path>| ambiente_da_unidade(t, home).0;
+        assert_eq!(
+            tel("Environment=\"TELEMETRIA_DIR=%h/tel\"\n", h),
+            Some(PathBuf::from("/h/u/tel"))
+        );
+        assert_eq!(
+            tel("Environment=TELEMETRIA_DIR=%h/tel\n", h),
+            Some(PathBuf::from("/h/u/tel"))
+        );
+        // `%%h` é o texto `%h`, não a home; o resultado não é absoluto.
+        assert_eq!(tel("Environment=\"TELEMETRIA_DIR=%%h/x\"\n", h), None);
+        assert_eq!(
+            tel("Environment=\"TELEMETRIA_DIR=/t/100%%/tel\"\n", h),
+            Some(PathBuf::from("/t/100%/tel"))
+        );
+        // Outro especificador, ou `%h` sem home, não tem valor conhecido.
+        assert_eq!(tel("Environment=\"TELEMETRIA_DIR=%u/x\"\n", h), None);
+        assert_eq!(tel("Environment=\"TELEMETRIA_DIR=%h/x\"\n", None), None);
+        assert_eq!(tel("Environment=\"TELEMETRIA_DIR=/t/x%\"\n", h), None);
+        // A unidade que este instalador grava volta inteira, com a home resolvida só onde há `%h`.
+        let u = unidade(Path::new("/b/x"), Some(Path::new("/t/100%/tel")), None).unwrap();
+        assert_eq!(ambiente_da_unidade(&u, h).0, Some(PathBuf::from("/t/100%/tel")));
     }
 
     #[test]
