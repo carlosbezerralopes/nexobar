@@ -32,6 +32,8 @@ public sealed class Preferences
     public bool DetailedCountdown { get; set; }
     public bool ShowQuotaReset { get; set; } = true;
     public bool ResetAlerts { get; set; }
+    // Opt-in, off by default: writes only the current physical reading to atual.json every 5 s (see TelemetryExport).
+    public bool ExportTelemetry { get; set; }
     public List<IndicatorPreference> Indicators { get; set; } = Defaults();
     public static readonly string[] Providers = ["claude", "codex", "kiro", "copilot", "antigravity", "cursor", "grok", "opencode", "glm"];
     public static List<IndicatorPreference> Defaults() => [new("cpu", "CPU"), new("memory", "RAM"),

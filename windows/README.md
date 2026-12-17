@@ -30,7 +30,16 @@ O [instalador de arquivo único](setup/README.md), `NexoBar-Setup-x64.exe`, incl
 - **Widget:** os indicadores ocupam a largura do próprio conteúdo e são alinhados à esquerda por padrão; centralizado e à direita são opções em Personalizar.
 - **Ícone:** `scripts/generate-app-icon.ps1` gera `app/NexoBar.ico` (16–256 px), usado no executável, no atalho do menu Iniciar, na bandeja e no instalador.
 
-Preferências em `%LOCALAPPDATA%\NexoBar\indicators.json`, gravadas por substituição atômica. `--data-directory <pasta-absoluta>` isola preferências, inclusive as pastas das CLIs. A barra não grava quotas, logs de conversa, atividade, histórico físico ou credenciais.
+Preferências em `%LOCALAPPDATA%\NexoBar\indicators.json`, gravadas por substituição atômica. `--data-directory <pasta-absoluta>` isola preferências, inclusive as pastas das CLIs. A barra não grava quotas, logs de conversa, atividade, histórico físico ou credenciais, com uma exceção opt-in descrita a seguir.
+
+## Exportar a leitura atual para o Mac (opt-in)
+
+**Desligada por padrão.** Em **Personalizar barra**, marque **Exportar a leitura atual para o Mac** (`ExportTelemetry` em `indicators.json`), ou abra o app com `--export-telemetry <arquivo-absoluto>` (liga a exportação só nessa sessão, no arquivo indicado). Com a opção ligada, o app grava a cada 5 s, por substituição atômica (arquivo temporário na mesma pasta e `File.Move` com sobrescrita), `%USERPROFILE%\.local\state\telemetria\atual.json`. Com `--data-directory`, o padrão é `<pasta>\telemetria\atual.json`, nunca a home real. Desligar a opção apaga o arquivo que o app gravou.
+
+- **Pequeno e sobrescrito:** uma linha de JSON, UTF-8 sem BOM, terminada em LF, bem abaixo de 64 KiB (cerca de 1 KiB). Não há histórico, fila, log nem arquivo acumulado.
+- **Só o estado físico atual:** CPU (uso, temperatura), RAM (usada, total), discos (tempo ativo, leitura/escrita, espaço livre, temperatura), GPUs (uso, temperatura, VRAM), `uptime_s`, `host`, `ts` e `hora`. Nunca cotas ou planos de IA, contas, conteúdo de conversa, caminhos ou credenciais. Dado sem leitura vira `null` ou fica ausente, nunca zero; leitura do sensor com mais de 15 s sai do arquivo.
+- **Mesmo esquema do worker Ubuntu** (`atual.json` v1, rev 2, [contrato](../docs/SERVICO-TELEMETRIA.md)): o leitor do Mac (`WorkerReading`) decodifica o arquivo sem adaptação. `gpu` e `ssd` trazem o primeiro dispositivo (a GPU dedicada, quando há); `gpus[]` e `discos[]` trazem todos. Referência: `fixtures/telemetria/atual-rev2-windows-exportado.json`, gerada pelo `TelemetryExport` e conferida byte a byte pelo teste do core e decodificada pelos testes Swift.
+- **Não inclui `top_cpu`, `ventoinhas_rpm`, `claude_sessoes` nem `ia`.** Quem leva o arquivo ao Mac é o coletor do `~/.agents` (SSH); o app não abre rede nem envia nada.
 
 ## IA pela sessão existente
 

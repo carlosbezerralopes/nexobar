@@ -37,9 +37,16 @@ internal sealed class BarWindow : Window, IDisposable
     private AppBarDock? docking;
     private int openMenus;
     private readonly bool isolated;
-    internal BarWindow(string directory, bool isolated = false)
+    private readonly string? exportOverride;
+    private readonly string exportDefault;
+    private readonly DispatcherTimer exportTimer;
+    private string? exportedPath;
+    internal BarWindow(string directory, bool isolated = false, string? exportTelemetryPath = null)
     {
         this.isolated = isolated;
+        exportOverride = exportTelemetryPath;
+        // Isolated runs (--data-directory) never write to the real home folder.
+        exportDefault = isolated ? Path.Combine(directory, "telemetria", "atual.json") : TelemetryExport.DefaultPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         preferencesPath = Path.Combine(directory, "indicators.json");
         preferences = Preferences.Load(preferencesPath);
         ai = new(preferences);
@@ -68,6 +75,8 @@ internal sealed class BarWindow : Window, IDisposable
         displayBridge = new DisplayBridgeServer(() => Volatile.Read(ref displaySnapshot), isolated ? Path.GetFullPath(directory) : null);
         refresh = new DispatcherTimer(TimeSpan.FromSeconds(3), DispatcherPriority.Background, (_, _) => Tick(), Dispatcher);
         refresh.Start();
+        exportTimer = new DispatcherTimer(TimeSpan.FromSeconds(TelemetryExport.CadenceSeconds), DispatcherPriority.Background, (_, _) => ExportTelemetry(), Dispatcher);
+        exportTimer.Start();
     }
     internal void Start()
     {
@@ -94,6 +103,28 @@ internal sealed class BarWindow : Window, IDisposable
         UpdateDisplays();
         Render();
         detail?.Refresh();
+    }
+    // Opt-in: only the latest physical readings, no history; turning it off removes the file this process wrote.
+    private void ExportTelemetry()
+    {
+        if (disposed) return;
+        bool enabled = exportOverride is not null || preferences.ExportTelemetry;
+        string path = exportOverride ?? exportDefault;
+        if (!enabled)
+        {
+            if (exportedPath is { } old) { exportedPath = null; _ = Task.Run(() => { try { File.Delete(old); } catch (Exception) { } }); }
+            return;
+        }
+        string json;
+        try
+        {
+            var version = typeof(BarWindow).Assembly.GetName().Version;
+            json = TelemetryExport.Build(readings.Values.ToArray(), Environment.MachineName, DateTimeOffset.Now, Environment.TickCount64 / 1000d,
+                "nexobar-windows/" + (version is null ? "0" : $"{version.Major}.{version.Minor}.{version.Build}"));
+        }
+        catch (Exception) { return; }
+        exportedPath = path;
+        _ = Task.Run(() => TelemetryExport.Write(path, json));
     }
     private async Task ReadSensors()
     {
@@ -332,7 +363,7 @@ internal sealed class BarWindow : Window, IDisposable
     public void Dispose()
     {
         if (disposed) return;
-        disposed = true; refresh.Stop(); lifetime.Cancel(); ai.Dispose(); docking?.Dispose(); displayBridge.Dispose(); indicatorTray.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
+        disposed = true; refresh.Stop(); exportTimer.Stop(); lifetime.Cancel(); ai.Dispose(); docking?.Dispose(); displayBridge.Dispose(); indicatorTray.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
         // Sensor update owns the hardware lock; disposal runs off-dispatcher and cannot freeze shutdown.
         _ = Task.Run(hardware.Dispose);
         detail?.Close(); settings?.Close();

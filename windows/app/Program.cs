@@ -44,6 +44,13 @@ internal static class Program
             }
             catch (Exception) { return 1; }
         }
+        string? exportPath = null;
+        int exportIndex = Array.IndexOf(args, "--export-telemetry");
+        if (exportIndex >= 0)
+        {
+            if (exportIndex + 1 >= args.Length || !Path.IsPathFullyQualified(args[exportIndex + 1])) return 2;
+            exportPath = args[exportIndex + 1];
+        }
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.DispatcherUnhandledException += (_, e) =>
         {
@@ -51,7 +58,7 @@ internal static class Program
             e.Handled = true;
             app.Shutdown(1);
         };
-        using var bar = new BarWindow(directory, dataIndex >= 0);
+        using var bar = new BarWindow(directory, dataIndex >= 0, exportPath);
         app.Exit += (_, _) => bar.Dispose();
         bar.Start();
         if (args.Contains("--settings")) bar.OpenSettings();

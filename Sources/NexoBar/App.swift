@@ -552,8 +552,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         let sleeping = currentWorker.flatMap { w -> (id: String, name: String)? in
             w.isStale(at: Date()) && WorkerWaker.canWake(w.id) ? (w.id, w.displayName) : nil
         }
-        let options = shown.sorted { $0.id < $1.id }.map { (id: $0.id, name: WorkerSnapshot.defaultName(id: $0.id, host: $0.reading?.host)) }
-        let selected = config.ordem.indices.contains(position) ? config.ordem[position] ?? "" : ""
+        let options = WorkersLayout.pickerOptions(shown)
+        let selected = WorkersLayout.pickerSelection(config: config, position: position, present: Set(options.map(\.id)))
         // No automático, a janela mostra (desabilitados) o apelido e as contas do PC que está no cartão.
         let shownID = selected.isEmpty ? (current ?? "") : selected
         let present = Dictionary(shown.map { w in (w.id, Set((w.reading?.ia?.contas ?? []).compactMap(\.cliente))) }, uniquingKeysWith: { a, _ in a })

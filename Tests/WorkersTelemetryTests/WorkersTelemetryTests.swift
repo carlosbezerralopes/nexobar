@@ -242,12 +242,47 @@ final class WorkersLayoutTests: XCTestCase {
         XCTAssertEqual(WorkersLayout.arrange(all.map { worker($0) }, config: config).last?.displayName, "GPU")
     }
 
-    func testChosenPCMissingFromFolderStaysVisibleWithoutReading() {
+    func testChosenPCWithoutFilesInFolderIsIgnoredAndItsPositionGoesAutomatic() {
         var config = WidgetLayoutConfig(); config.assign(position: 1, worker: "worker-z", nickname: "Desk")
-        let result = WorkersLayout.arrange([worker("mac")], config: config)
-        XCTAssertEqual(result.map(\.displayName), ["MacBook Pro", "Desk"])
+        let result = WorkersLayout.arrange([worker("mac"), worker("worker-a")], config: config)
+        XCTAssertEqual(result.map(\.id), ["mac", "worker-a"], "worker-z saiu da pasta: não vira cartão sem leitura")
         XCTAssertEqual(result.map(\.position), [0, 1])
-        XCTAssertNil(result[1].reading)
+        XCTAssertEqual(config.ordem[1], "worker-z", "só a exibição ignora: o arquivo de posições não é reescrito")
+        XCTAssertEqual(config.apelidos["worker-z"], "Desk")
+        let back = WorkersLayout.arrange([worker("mac"), worker("worker-a"), worker("worker-z")], config: config)
+        XCTAssertEqual(back.map(\.id), ["mac", "worker-z", "worker-a"], "o PC que volta reocupa a posição e o apelido")
+    }
+
+    func testOrphanIDDoesNotReserveItsPCOrBlockAutomaticFill() {
+        let config = WidgetLayoutConfig(ordem: ["mac", "worker-aurora-note", "worker-b", nil])
+        let result = WorkersLayout.arrange(["mac", "worker-a", "worker-b"].map { worker($0) }, config: config)
+        XCTAssertEqual(result.map(\.id), ["mac", "worker-a", "worker-b"])
+        XCTAssertEqual(result.map(\.position), [0, 1, 2])
+    }
+
+    func testPickerListsOnlyPresentIDsAndOrphanSelectionBecomesAutomatic() {
+        let shown = WorkersLayout.arrange([worker("mac"), worker("worker-a")], config: WidgetLayoutConfig(ordem: [nil, "worker-aurora-note", nil, nil]))
+        let options = WorkersLayout.pickerOptions(shown)
+        XCTAssertEqual(options.map(\.id), ["mac", "worker-a"])
+        let present = Set(options.map(\.id))
+        let config = WidgetLayoutConfig(ordem: ["worker-a", "worker-aurora-note", nil, nil])
+        XCTAssertEqual(WorkersLayout.pickerSelection(config: config, position: 0, present: present), "worker-a")
+        XCTAssertEqual(WorkersLayout.pickerSelection(config: config, position: 1, present: present), "", "id órfão no seletor vira Automático")
+        XCTAssertEqual(WorkersLayout.pickerSelection(config: config, position: 2, present: present), "")
+        XCTAssertEqual(WorkersLayout.pickerSelection(config: config, position: 9, present: present), "")
+    }
+
+    func testOnlyFilesInTheFolderDecidePresenceThroughLoadAndSignatures() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("NexoBar/orfaos-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workers = root.appendingPathComponent("workers"), app = root.appendingPathComponent("app")
+        try FileManager.default.createDirectory(at: workers, withIntermediateDirectories: true)
+        try Data(#"{"v":1,"host":"a","ts":1000,"recebido":1000}"#.utf8).write(to: workers.appendingPathComponent("worker-a.json"))
+        try Data(#"{"estado":"desconectado","detalhe":"ssh","desde":1}"#.utf8).write(to: workers.appendingPathComponent("worker-off.estado.json"))
+        try WidgetLayoutConfig(ordem: ["worker-aurora-note", "worker-off", nil, nil]).save(directory: app)
+        let shown = WorkersLayout.arrange(WorkersTelemetry.loadAll(workers: workers, app: app, now: Date(timeIntervalSince1970: 1000)), config: WidgetLayoutConfig.load(directory: app))
+        XCTAssertEqual(shown.map(\.id), ["worker-a", "worker-off"], "só estado.json já conta como presente; o órfão some")
+        XCTAssertFalse(WorkersTelemetry.signatures(workers: workers, app: app, now: Date(timeIntervalSince1970: 1000)).reading.contains("worker-aurora-note"))
     }
 
     func testConfigRoundTripsAndLoadAllAddsTheMacFromTheAppFolder() throws {
@@ -527,5 +562,52 @@ final class QueueTelemetryTests: XCTestCase {
         XCTAssertEqual(h(.init(desliga_em: at(9, 0, dayOffset: 2)), short: true), "em 15/11 09:00")
         // sem next24h (rodapé), o dia seguinte mantém dd/MM
         XCTAssertEqual(off(.init(manter_ate: at(3, 0, dayOffset: 1))), "mantido até 14/11 03:00")
+    }
+}
+
+/// Leitura exportada pelo NexoBar Windows (`TelemetryExport`): o mesmo JSON que o teste do core confere byte a byte.
+final class WindowsExportedReadingTests: XCTestCase {
+    private func fixture() throws -> Data {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("fixtures/telemetria/atual-rev2-windows-exportado.json")
+        return try Data(contentsOf: url)
+    }
+
+    func testDecodesTheWindowsExportWithoutInventingMissingFields() throws {
+        let reading = try JSONDecoder().decode(WorkerReading.self, from: try fixture())
+        XCTAssertEqual(reading.v, 1)
+        XCTAssertEqual(reading.host, "host-exemplo-win")
+        XCTAssertEqual(reading.ts, 1797274800)
+        XCTAssertEqual(reading.cpu?.uso, 12.3)
+        XCTAssertEqual(reading.cpu?.temp, 54)
+        XCTAssertNil(reading.cpu?.load1, "Windows não tem load1: ausente, não zero")
+        XCTAssertEqual(reading.ram?.usada_gb, 21.4)
+        XCTAssertEqual(reading.ram?.displayTotal, 64)
+        XCTAssertNil(reading.ram?.swap_gb)
+        XCTAssertEqual(reading.ssd?.ativo, 3)
+        XCTAssertEqual(reading.ssd?.leitura_bs, 120000)
+        XCTAssertEqual(reading.ssd?.livre_gb, 140)
+        XCTAssertEqual(reading.ssd?.temp, 41)
+        XCTAssertEqual(reading.gpu?.uso, 7)
+        XCTAssertEqual(reading.gpu?.vram_total_mb, 24576)
+        XCTAssertNil(reading.gpu?.watts)
+        XCTAssertEqual(reading.uptime_s, 86400)
+        XCTAssertNil(reading.ia, "a exportação não leva cotas de IA")
+        XCTAssertNil(reading.top_cpu)
+        XCTAssertNil(reading.claude_sessoes)
+    }
+
+    func testAnExportedFileInTheWorkerFolderShowsAsAFreshCard() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("NexoBar/win-export-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var object = try JSONSerialization.jsonObject(with: try fixture()) as! [String: Any]
+        object["recebido"] = 1797274801
+        try JSONSerialization.data(withJSONObject: object).write(to: directory.appendingPathComponent("worker-promaxt2.json"))
+        let card = try XCTUnwrap(WorkersTelemetry.load(directory: directory).first)
+        XCTAssertEqual(card.id, "worker-promaxt2")
+        XCTAssertEqual(card.displayName, "promaxt2")
+        XCTAssertFalse(card.isStale(at: Date(timeIntervalSince1970: 1797274810)))
+        XCTAssertTrue(card.isStale(at: Date(timeIntervalSince1970: 1797274801 + WorkersTelemetry.staleAfter + 1)))
     }
 }

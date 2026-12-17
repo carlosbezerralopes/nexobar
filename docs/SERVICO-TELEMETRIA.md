@@ -91,7 +91,7 @@ Exemplo normativo: `servico-padrao.json`.
 - Uma consulta de Claude por vez, com trava por cliente `ia.<cliente>.lock` durante a consulta.
 - Na partida, o serviço carrega o `ia.json` existente. Conta com `erro == null` e `agora < proximo` não é consultada de novo.
 
-**`atual.json` (`v: 1`, `rev: 2`).** Uma linha de JSON, UTF-8 sem BOM, terminada em `\n`, até 64 KiB. Exemplos: `atual-rev1-linux.json` (formato anterior, sem `rev`), `atual-rev2-windows.json`, `atual-rev2-complementos.json` (Linux, com os blocos `fila`, `zscaler`, `ltx` e `perfil` no formato do `telemetria.sh`).
+**`atual.json` (`v: 1`, `rev: 2`).** Uma linha de JSON, UTF-8 sem BOM, terminada em `\n`, até 64 KiB. Exemplos: `atual-rev1-linux.json` (formato anterior, sem `rev`), `atual-rev2-windows.json`, `atual-rev2-windows-exportado.json` (saída do exportador opt-in do NexoBar Windows, conferida byte a byte pelo teste do core), `atual-rev2-complementos.json` (Linux, com os blocos `fila`, `zscaler`, `ltx` e `perfil` no formato do `telemetria.sh`).
 
 - Campos v1 que os leitores já usam: `v, host, ts, hora, cpu, ram, ssd, gpu, ventoinhas_rpm, perfil, top_cpu, claude_sessoes, uptime_s, fila, ia`.
 - Campos novos e opcionais: `rev`, `produtor`, `cadencia_s`, `gpus[]`, `discos[]`.
@@ -136,6 +136,7 @@ Vetores da `chave`, da máscara e do `id` de conta: `vetor-chave-mascara.json`. 
 | `fixtures/telemetria/atual-rev1-linux.json` | `df9ed28cb0d938c6b60348574a21abad243ce248bdfeb480f0ac7bfe6c8e87d8` |
 | `fixtures/telemetria/atual-rev2-complementos.json` | `71f2ac435ca8fcf8dd3ac12644a13499ff739cee2f2aa2afd6ad70f489cb8827` |
 | `fixtures/telemetria/atual-rev2-windows.json` | `45c4df8af59e20d204892978f3136b41f4c865e7385d550bbc5ba2b101ce825d` |
+| `fixtures/telemetria/atual-rev2-windows-exportado.json` | `11b5995647757200c8ac2604790b605296799a5be16eb33c919cf215a300f654` |
 | `fixtures/telemetria/complemento-reservado.json` | `1b47a61cd5e6d994c548315fe3ae515fc0dc799dae4ac3f2e6fa33508025de61` |
 | `fixtures/telemetria/ia-invalido.json` | `df83704b1f8a7de52e8fa4aca39b7131b1fdaa1d37acc4349aab916596e346e6` |
 | `fixtures/telemetria/ia-rev1.json` | `3aed0609f322e12cbae10755fec455bcd6b5538e18c9dea5ca1037a6115fc7e4` |

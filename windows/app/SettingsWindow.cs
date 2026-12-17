@@ -75,6 +75,8 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(Toggle("Mostrar tempo até a renovação", preferences.ShowQuotaReset, v => { preferences.ShowQuotaReset = v; PreviewWidget(); }));
         panel.Children.Add(Toggle("Detalhar tempo restante (2h13m, 3d4h)", preferences.DetailedCountdown, v => { preferences.DetailedCountdown = v; PreviewWidget(); }));
         panel.Children.Add(Toggle("Avisar renovação confirmada pela fonte", preferences.ResetAlerts, v => preferences.ResetAlerts = v));
+        panel.Children.Add(Toggle("Exportar a leitura atual para o Mac (desligado por padrão)", preferences.ExportTelemetry, v => preferences.ExportTelemetry = v));
+        panel.Children.Add(Label("Grava a cada 5 s, por substituição, só o estado atual de CPU, memória, discos e GPUs em %USERPROFILE%\\.local\\state\\telemetria\\atual.json. Sem histórico, cotas de IA ou conversas; desligar apaga o arquivo."));
         panel.Children.Add(Label("Tema acompanha o sistema; GPU usa a identidade física informada pelo monitor de hardware."));
         panel.Children.Add(Label("Pastas das CLIs", 17));
         panel.Children.Add(Label("Claude exige uma pasta já confiável no cliente. Escolher aqui não concede confiança; login, trust e setup interrompem a consulta. Nenhuma pasta pessoal é escolhida automaticamente."));
