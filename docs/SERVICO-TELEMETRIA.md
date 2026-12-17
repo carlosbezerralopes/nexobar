@@ -286,7 +286,7 @@ Cada máquina tem duas threads: a do `atual` e a do `lote`. Falha, prazo ou trav
   1. `rsync -rt --timeout=120 --rsync-path=lote -e "<ssh>" <destino>: <storage>/.recebendo/<máquina>/`. A saída 24 (arquivo que sumiu na origem) conta como sucesso.
   2. Só arquivo regular com nome `AAAA-MM-DD.jsonl` ou `otel-AAAA-MM-DD.jsonl` segue; o resto sai com a pasta temporária.
   3. Cada arquivo vai a `<storage>/<máquina>/telemetria/` ou `<storage>/<máquina>/otel/` com `0600`, `fsync` do arquivo, `rename` e `fsync` da pasta. Destino já presente com o mesmo SHA-256 conta como gravado. Destino com outro SHA-256 fica como está, não é confirmado e vira erro do lote.
-  4. O SHA-256 é relido do arquivo já no destino. Só esses arquivos vão ao `confirmar` (`<sha256>  <nome>`, até 1000 linhas por chamada). A resposta `ok` conta como confirmada; `diverge`, `ausente`, `invalido <n>` e `limite` viram erro do lote. Arquivo não gravado nunca é confirmado: a máquina apaga a origem 2 dias depois da confirmação.
+  4. O SHA-256 é relido do arquivo já no destino. Só esses arquivos vão ao `confirmar` (`<sha256>  <nome>`, até 1000 linhas por chamada). O central escreve as linhas e fecha o stdin; o script lê tudo até o EOF e só então responde. A resposta `ok` conta como confirmada; `diverge`, `ausente`, `invalido <n>`, `limite` e `tempo` viram erro do lote. Arquivo não gravado nunca é confirmado: a máquina apaga a origem 2 dias depois da confirmação.
 - Retenção: a cada hora, a thread do `lote` apaga do `storage/<máquina>/` o histórico e o OTel com a data do nome a mais de `retencao_dias`.
 
 ### API

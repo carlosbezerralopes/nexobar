@@ -6,7 +6,7 @@
 //! - `falha`: erro de conexão no stderr e saída 255 (máquina desligada);
 //! - `lento-ms`: espera esse tanto antes de responder (máquina lenta ou travada);
 //! - `atual`: os bytes devolvidos pelo verbo `atual` (o envelope);
-//! - `saida/`: a caixa de saída; o `confirmar` compara o SHA-256 com ela e grava as linhas
+//! - `saida/`: a caixa de saída; o `confirmar` lê o stdin até o EOF, compara o SHA-256 com ela e grava as linhas
 //!   recebidas em `confirmados.txt`;
 //! - `confirmar-falha`: o `confirmar` cai com 255 sem responder.
 //!
@@ -99,8 +99,13 @@ fn main() {
                 .append(true)
                 .open(pasta.join("confirmados.txt"))
                 .unwrap();
-            for linha in std::io::stdin().lock().lines() {
-                let Ok(linha) = linha else { break };
+            // Como o script de entrega: lê a entrada inteira (até o EOF) antes de responder.
+            let linhas: Vec<String> = std::io::stdin()
+                .lock()
+                .lines()
+                .map_while(Result::ok)
+                .collect();
+            for linha in linhas {
                 let _ = writeln!(registro, "{linha}");
                 let Some((sha, nome)) = linha.split_once("  ") else {
                     println!("invalido");

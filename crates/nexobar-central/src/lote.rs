@@ -8,8 +8,9 @@
 //!    (mesmo sistema de arquivos), com `fsync` da pasta. Destino já existente com o mesmo
 //!    SHA-256 conta como gravado; com outro SHA-256, fica como está e não é confirmado.
 //! 4. O SHA-256 é relido do arquivo já no destino, e só essas linhas vão ao `confirmar`, em
-//!    blocos de até 1000. A máquina apaga a origem 2 dias depois da confirmação; por isso nada
-//!    que não foi gravado é confirmado.
+//!    blocos de até 1000. O stdin fecha depois das linhas: o script lê até o EOF antes de
+//!    responder (stdin aberto custa 30 s e a resposta `tempo`). A máquina apaga a origem 2 dias
+//!    depois da confirmação; por isso nada que não foi gravado é confirmado.
 //!
 //! O laço só chama a máquina quando o `atual` dela está `conectado` (nada acorda máquina),
 //! roda a cada `intervalos.lote_s` e, em falha, tenta de novo com espera dobrando a partir de
@@ -405,11 +406,11 @@ mod testes {
     fn resposta_do_confirmar() {
         let mut outros = Vec::new();
         let n = ler_resposta(
-            b"ok 2026-12-01.jsonl\ndiverge 2026-12-02.jsonl\nok otel-2026-12-01.jsonl\ninvalido 4\nlimite\n",
+            b"ok 2026-12-01.jsonl\ndiverge 2026-12-02.jsonl\nok otel-2026-12-01.jsonl\ninvalido 4\nlimite\ntempo\n",
             &mut outros,
         );
         assert_eq!(n, 2);
-        assert_eq!(outros.len(), 3);
+        assert_eq!(outros.len(), 4);
         let g = [Gravado {
             nome: "2026-12-01.jsonl".into(),
             sha: "a".repeat(64),
