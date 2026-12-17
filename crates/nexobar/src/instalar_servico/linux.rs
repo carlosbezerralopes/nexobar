@@ -348,12 +348,14 @@ pub(super) struct Instalacao<'a> {
 
 /// Passos da instalação, nesta ordem: (1) copia o binário; (2) grava a unidade; (3) `link`, se a
 /// pasta está fora do caminho de busca; (4) desfaz o nome antigo, se existir (`stop`, `disable`,
-/// remoção do arquivo); (5) `daemon-reload`; (6) `enable --now` e, com binário ou unidade
-/// mudados, `restart`: `enable --now` não reinicia unidade já ativa, e só o `restart` faz o
-/// processo ler o `ExecStart` e o `Environment` novos. O nome antigo só sai depois de o novo
-/// estar gravado e vinculado: um disco cheio ou um `link` recusado deixam o antigo intacto, e as
-/// duas unidades nunca ficam ativas juntas (a antiga para antes do `enable --now` da nova). Sem
-/// nada mudado e sem nome antigo, o plano só recarrega e ativa (idempotente).
+/// remoção do arquivo); (5) `daemon-reload`; (6) sem binário nem unidade mudados, `enable --now`;
+/// com algum deles mudado, `enable` (sem `--now`) seguido de `restart`. `enable --now` não
+/// reinicia unidade já ativa, e só o `restart` faz o processo ler o `ExecStart` e o `Environment`
+/// novos. O `restart` também inicia unidade parada, então o `--now` seria um início a mais, e o
+/// log registraria "serviço iniciado" duas vezes. O nome antigo só sai depois de o novo estar
+/// gravado e vinculado: um disco cheio ou um `link` recusado deixam o antigo intacto, e as duas
+/// unidades nunca ficam ativas juntas (a antiga para antes do `enable` da nova). Sem nada mudado e
+/// sem nome antigo, o plano só recarrega e ativa (idempotente).
 pub(super) fn plano_de_instalacao(i: &Instalacao<'_>) -> Vec<Passo> {
     let mut v = Vec::new();
     if !i.bin_em_dia {
@@ -379,8 +381,10 @@ pub(super) fn plano_de_instalacao(i: &Instalacao<'_>) -> Vec<Passo> {
     }
     v.push(Passo::Systemctl(comando(&["daemon-reload"])));
     if !i.sem_ativar {
-        v.push(Passo::Systemctl(comando(&["enable", "--now", UNIDADE])));
-        if !i.bin_em_dia || !i.unidade_em_dia {
+        if i.bin_em_dia && i.unidade_em_dia {
+            v.push(Passo::Systemctl(comando(&["enable", "--now", UNIDADE])));
+        } else {
+            v.push(Passo::Systemctl(comando(&["enable", UNIDADE])));
             v.push(Passo::Systemctl(comando(&["restart", UNIDADE])));
         }
     }
@@ -489,7 +493,7 @@ mod testes {
                     conteudo: "u\n".into()
                 },
                 sc(&["daemon-reload"]),
-                sc(&["enable", "--now", NOVO]),
+                sc(&["enable", NOVO]),
                 sc(&["restart", NOVO]),
             ]
         );
@@ -508,10 +512,13 @@ mod testes {
             plano_de_instalacao(&i),
             vec![sc(&["daemon-reload"]), sc(&["enable", "--now", NOVO])]
         );
-        // Binário novo com a unidade igual: precisa reiniciar para executar o binário novo.
+        // Binário novo com a unidade igual: precisa reiniciar para executar o binário novo, e o
+        // `enable` não leva `--now`, que iniciaria a unidade antes do `restart`.
         i.bin_em_dia = false;
         let p = plano_de_instalacao(&i);
         assert!(matches!(p[0], Passo::InstalarBinario { .. }));
+        assert!(p.contains(&sc(&["enable", NOVO])));
+        assert!(!p.contains(&sc(&["enable", "--now", NOVO])));
         assert_eq!(p.last(), Some(&sc(&["restart", NOVO])));
         // Unidade nova com o binário igual: idem.
         i.bin_em_dia = true;
@@ -551,7 +558,7 @@ mod testes {
                 },
                 sc(&["link", "/tmp/xdg/systemd/user/nexobar-telemetria.service"]),
                 sc(&["daemon-reload"]),
-                sc(&["enable", "--now", NOVO]),
+                sc(&["enable", NOVO]),
                 sc(&["restart", NOVO]),
             ]
         );
@@ -585,7 +592,7 @@ mod testes {
         let desabilitar = pos(&|x| *x == sc(&["disable", ANTIGO]));
         let remover = pos(&|x| *x == Passo::Remover(arquivo_antigo.clone()));
         let recarregar = pos(&|x| *x == sc(&["daemon-reload"]));
-        let ativar = pos(&|x| *x == sc(&["enable", "--now", NOVO]));
+        let ativar = pos(&|x| *x == sc(&["enable", NOVO]));
         assert!(
             copiar < gravar
                 && gravar < vincular

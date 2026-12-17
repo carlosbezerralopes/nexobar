@@ -20,8 +20,8 @@
 //!   build. Se o executável já é o destino, ou tem os mesmos bytes, não copia.
 //! - Linux: grava `$XDG_CONFIG_HOME/systemd/user/nexobar-telemetria.service` (padrão
 //!   `~/.config/systemd/user`), roda `systemctl --user daemon-reload` e `enable --now`. Com
-//!   binário ou unidade mudados, também `restart`. Pasta fora do caminho de busca: roda
-//!   `systemctl --user link` antes do `enable` (veja `linux.rs`).
+//!   binário ou unidade mudados, roda `enable` sem `--now` e `restart`. Pasta fora do caminho
+//!   de busca: roda `systemctl --user link` antes do `enable` (veja `linux.rs`).
 //! - macOS: grava `~/Library/LaunchAgents/com.nexobar.telemetria.plist` e carrega o serviço com
 //!   `launchctl enable` e `bootstrap gui/<uid>`; com binário ou plist mudados, `bootout` antes.
 //! - Migração: se existir o nome antigo (`nexobar.service`; no macOS `com.nexobar.servico`), o
