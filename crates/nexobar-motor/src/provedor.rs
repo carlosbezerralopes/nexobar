@@ -119,6 +119,12 @@ pub trait Provedor: Send + Sync + Debug {
     /// recarga do `servico.json` e a cada minuto, então a descoberta precisa ser barata.
     fn contas(&self, cfg: &Servico) -> Vec<ContaAlvo>;
 
+    /// Avisos para o log do serviço, desde a última chamada. O motor grava cada um uma vez e
+    /// o provedor esquece o que entregou. Sem aviso por padrão.
+    fn drenar_avisos(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Consulta uma conta. Roda numa thread própria: pode demorar, mas o provedor impõe o próprio
     /// tempo limite e encerra os processos que abriu. `agora` é o epoch do início da consulta.
     fn consultar(&self, conta: &ContaAlvo, agora: i64) -> Result<LeituraIa, Falha>;
