@@ -13,8 +13,8 @@
 //!   sensores e provedores fictícios e exige `TELEMETRIA_DIR` e `NEXOBAR_CONFIG`, para que dado
 //!   falso nunca chegue à pasta que os visualizadores leem. Sem `--sintetico` o serviço usa os
 //!   sensores e os clientes de IA reais, no Windows (R4a, R4b, R2a a R2e) e no macOS (R5a, R5c);
-//!   no Linux recusa até a unidade R3a. No macOS o Claude responde "terminal indisponível" até o
-//!   PTY do Unix; os sensores e os outros clientes são reais.
+//!   no Linux recusa até a unidade R3a. No macOS o `/usage` do Claude falha até haver PTY no
+//!   Unix (a conta sai com `erro`); os sensores e os outros clientes são reais.
 //! - `--linha`, `--conky`, `--json`: leitores do `atual.json` (ver `leitor.rs`).
 //! - `estado`, `config`, `pedir`: visualizam e editam o que o contrato deixa para a CLI.
 //! - `diagnosticar-claude`: consulta real do `/usage` por conta, sob a trava `ia.claude.lock`, sem

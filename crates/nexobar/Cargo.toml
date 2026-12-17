@@ -19,7 +19,8 @@ nexobar-motor = { version = "0.0.0", path = "../nexobar-motor" }
 nexobar-pty = { version = "0.0.0", path = "../nexobar-pty" }
 serde_json = "1"
 
-# Os sensores reais só existem no Windows e no macOS; no Linux eles chegam pela R2c.
+# Os sensores reais só existem no Windows e no macOS. Ao ligar os do Linux, acrescente
+# `target_os = "linux"` a este cfg e aos de `main.rs` e `real.rs`.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 nexobar-sensores = { version = "0.0.0", path = "../nexobar-sensores" }
 

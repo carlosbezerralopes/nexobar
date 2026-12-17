@@ -4,7 +4,7 @@
 //! com a temperatura da CPU pelo pipe do serviço de sensores), as sessões e os clientes de IA
 //! (`nexobar-ia`) e o terminal do Claude (`nexobar-pty`, por `claude.rs`). O que difere por
 //! sistema fica nas funções `cfg`: os sensores, o nome do host e a descoberta do Claude. No
-//! macOS o terminal do Claude ainda não existe: a consulta devolve "terminal indisponível".
+//! macOS o terminal do Claude ainda não existe: a consulta do `/usage` falha.
 
 use crate::claude::ProvedorClaude;
 use nexobar_ia::clientes::provedores_sem_terminal_com_atividade;
