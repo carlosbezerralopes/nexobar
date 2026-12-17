@@ -188,6 +188,7 @@ Cotas mostram somente janelas informadas pela fonte. Layout horizontal é padrã
 - **`--imprimir`** mostra o plist (e, com `--para`, o texto de outra plataforma) sem tocar no sistema, em qualquer sistema. **`--verificar`** compara o plist e o binário instalados com o que a chamada geraria e sai com 1 se divergem ou se o rótulo antigo existe.
 - **Migração.** O rótulo antigo `com.nexobar.servico` (só existia no contrato; nenhum comando o gravava) é descarregado (`bootout`) e removido antes de o novo ser carregado. **Desinstalar** (`desinstalar-servico`) remove os dois rótulos e o binário.
 - **Limite.** O `KeepAlive` do launchd reinicia o serviço em qualquer saída; não há equivalente do `RestartPreventExitStatus` do systemd. Um segundo serviço (saída 3, por causa do `servico.lock`) é reiniciado a cada `ThrottleInterval`, sem efeito além do log.
+- **Um espaço de nomes por usuário.** O launchd, como o `systemd --user`, não separa serviços por `HOME`: `desinstalar-servico` com um `HOME` de teste descarrega o rótulo real se ele estiver carregado na sessão. Teste só onde o rótulo não existe, ou use `--imprimir`.
 - **Prova.** Nos testes, só `--imprimir` e `--verificar` e o executor com `HOME` de teste e `--sem-ativar` (grava o plist e o binário em pasta de teste e confere com `plutil -lint`). O `launchctl bootstrap`/`bootout` só roda no Mac do usuário, com a conta real.
 
 ## Pendências da fase 6 (empacotamento)
