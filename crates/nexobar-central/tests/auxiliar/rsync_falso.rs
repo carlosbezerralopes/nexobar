@@ -4,9 +4,14 @@
 //! último argumento), copia os arquivos regulares de `<controle>/<host>/saida/` para o destino e
 //! sai com o código de `<controle>/<host>/rsync-codigo` (padrão 0). Registra os argumentos em
 //! `<controle>/rsync.txt` (separados por U+001F).
+//!
+//! Respeita o filtro e o teto do central: com `--include-from=-`, lê do stdin os nomes (`/<nome>`)
+//! e só copia esses (o `--exclude=*` do central exclui o resto); com `--max-size=<bytes>`, não
+//! copia arquivo maior. Os nomes recebidos ficam em `<controle>/rsync-incluidos.txt`, uma linha
+//! por chamada (separados por vírgula).
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 
 fn main() {
@@ -29,7 +34,27 @@ fn main() {
         .append(true)
         .open(controle.join("rsync.txt"))
     {
-        let _ = writeln!(f, "{}", args.join("\u{1f}"));
+        let _ = f.write_all(format!("{}\n", args.join("\u{1f}")).as_bytes());
+    }
+    let max_size: Option<u64> = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--max-size="))
+        .and_then(|v| v.parse().ok());
+    let incluidos: Option<Vec<String>> = args.iter().any(|a| a == "--include-from=-").then(|| {
+        let mut t = String::new();
+        let _ = std::io::stdin().read_to_string(&mut t);
+        t.lines()
+            .map(|l| l.strip_prefix('/').unwrap_or(l).to_string())
+            .collect()
+    });
+    if let (Some(n), Ok(mut f)) = (
+        &incluidos,
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(controle.join("rsync-incluidos.txt")),
+    ) {
+        let _ = f.write_all(format!("{}\n", n.join(",")).as_bytes());
     }
     let Some(origem) = args
         .iter()
@@ -52,6 +77,12 @@ fn main() {
     }
     if let Ok(entradas) = fs::read_dir(pasta.join("saida")) {
         for e in entradas.flatten() {
+            let nome = e.file_name().to_string_lossy().into_owned();
+            let filtrado = incluidos.as_ref().is_some_and(|n| !n.contains(&nome));
+            let grande = max_size.is_some_and(|m| e.metadata().is_ok_and(|x| x.len() > m));
+            if filtrado || grande {
+                continue;
+            }
             if e.file_type().is_ok_and(|t| t.is_file()) {
                 let _ = fs::copy(e.path(), destino.join(e.file_name()));
             } else if e.file_type().is_ok_and(|t| t.is_dir()) {

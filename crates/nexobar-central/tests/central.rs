@@ -3,13 +3,14 @@
 
 #![cfg(unix)]
 
-use nexobar_central::config::{self, Tempos};
+use nexobar_armazem::data::Data;
+use nexobar_central::config::{self, Limites, Tempos};
 use nexobar_central::{Ajustes, Central};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 const SSH: &str = env!("CARGO_BIN_EXE_nexobar-central-ssh-falso");
 const RSYNC: &str = env!("CARGO_BIN_EXE_nexobar-central-rsync-falso");
 const BIN: &str = env!("CARGO_BIN_EXE_nexobar-central-teste");
+const BIN_PRODUCAO: &str = env!("CARGO_BIN_EXE_nexobar-central-producao");
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -205,6 +207,13 @@ fn pedir(addr: SocketAddr, metodo: &str, caminho: &str, inm: Option<&str>) -> Ht
         "{metodo} {caminho} HTTP/1.1\r\nHost: teste\r\n{extra}\r\n"
     )
     .unwrap();
+    ler_resposta(&mut s)
+}
+
+/// Lê a resposta até o servidor fechar. Sem pedir nada antes: o `403` do accept sai sem ler o
+/// pedido, e um fechamento com dados não lidos viraria RST.
+fn ler_resposta(s: &mut TcpStream) -> Http {
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut b = Vec::new();
     s.read_to_end(&mut b).unwrap();
     let fim = b.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
@@ -528,8 +537,12 @@ fn cliente_fora_das_faixas_recebe_403() {
     let mut aj = ajustes();
     aj.loopback = false;
     let central = Central::iniciar(c.config(&["a"]), aj).unwrap();
-    let r = pedir(central.endereco(), "GET", "/v1/saude", None);
+    // O 403 vem do accept, antes de qualquer byte do cliente.
+    let inicio = Instant::now();
+    let mut s = TcpStream::connect(central.endereco()).unwrap();
+    let r = ler_resposta(&mut s);
     assert_eq!(r.codigo, 403);
+    assert!(inicio.elapsed() < Duration::from_secs(2));
     central.parar();
     let cfg = config::ler(c.json(&["a"], RSYNC, &["127.0.0.0/8"]).as_bytes()).unwrap();
     let mut aj = ajustes();
@@ -711,4 +724,326 @@ fn cao_de_guarda_nao_dispara_com_tudo_batendo() {
     );
     let _ = filho.kill();
     let _ = filho.wait();
+}
+
+fn limites(cfg: &mut config::Config, arquivo: u64, rodada: u64) {
+    cfg.limites = Limites { arquivo, rodada };
+}
+
+fn incluidos(c: &Cenario) -> Vec<String> {
+    fs::read_to_string(c.controle.join("rsync-incluidos.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn tamanhos(saida: &std::path::Path, nomes: &[(&str, usize)]) {
+    for (n, t) in nomes {
+        fs::write(saida.join(n), vec![b'x'; *t]).unwrap();
+    }
+}
+
+#[test]
+fn lote_para_no_teto_da_rodada_e_a_proxima_continua() {
+    let c = Cenario::novo("teto");
+    c.atual("a", ATUAL);
+    tamanhos(
+        &c.host("a").join("saida"),
+        &[
+            ("2026-12-01.jsonl", 100),
+            ("2026-12-02.jsonl", 100),
+            ("2026-12-03.jsonl", 100),
+            ("2026-12-04.jsonl", 100),
+            ("otel-2026-12-01.jsonl", 50),
+        ],
+    );
+    let mut cfg = c.config(&["a"]);
+    limites(&mut cfg, 100, 250);
+    let central = Central::iniciar(cfg.clone(), ajustes()).unwrap();
+    assert!(esperar(15, || !maquina(&central, "a")["coleta"]["lote"].is_null()));
+    let l = maquina(&central, "a")["coleta"]["lote"].clone();
+    // Do mais antigo ao mais novo: 12-01, otel 12-01 e 12-02 somam 250; o resto fica.
+    assert_eq!(l["gravados"], 3, "{l}");
+    assert_eq!(l["confirmados"], 3);
+    assert_eq!(l["adiados"], 2);
+    assert_eq!(l["ok"], true, "o teto não é falha: {l}");
+    assert!(l["erro"].is_null());
+    central.parar();
+    assert_eq!(
+        incluidos(&c),
+        ["2026-12-01.jsonl,otel-2026-12-01.jsonl,2026-12-02.jsonl"]
+    );
+    let args = fs::read_to_string(c.controle.join("rsync.txt")).unwrap();
+    for esperado in ["--max-size=100", "--include-from=-", "--exclude=*"] {
+        assert!(args.contains(esperado), "{esperado} em {args:?}");
+    }
+    let st = c.storage().join("a");
+    assert!(st.join("telemetria/2026-12-02.jsonl").exists());
+    assert!(!st.join("telemetria/2026-12-03.jsonl").exists());
+    let conf = fs::read_to_string(c.host("a").join("confirmados.txt")).unwrap();
+    assert_eq!(conf.lines().count(), 3, "{conf}");
+    assert!(!conf.contains("2026-12-03"));
+    // O adiado continua na máquina e entra na rodada seguinte.
+    assert!(c.host("a").join("saida/2026-12-03.jsonl").exists());
+    let (todas, _) = nexobar_central::uma_vez(cfg, ajustes()).unwrap();
+    assert!(todas);
+    assert!(st.join("telemetria/2026-12-03.jsonl").exists());
+    assert!(st.join("telemetria/2026-12-04.jsonl").exists());
+    assert_eq!(incluidos(&c).len(), 2);
+    assert_eq!(
+        incluidos(&c)[1],
+        "2026-12-03.jsonl,2026-12-04.jsonl",
+        "{:?}",
+        incluidos(&c)
+    );
+}
+
+#[test]
+fn arquivo_acima_do_limite_fica_na_maquina_e_vai_ao_estado() {
+    let c = Cenario::novo("grande");
+    c.atual("a", ATUAL);
+    let mib = 1024 * 1024;
+    tamanhos(
+        &c.host("a").join("saida"),
+        &[
+            ("2026-12-01.jsonl", 10),
+            ("2026-12-02.jsonl", mib + 1),
+            ("2026-12-03.jsonl", 10),
+        ],
+    );
+    let mut cfg = c.config(&["a"]);
+    limites(&mut cfg, mib as u64, 4 * mib as u64);
+    let central = Central::iniciar(cfg, ajustes()).unwrap();
+    assert!(esperar(15, || !maquina(&central, "a")["coleta"]["lote"].is_null()));
+    let l = maquina(&central, "a")["coleta"]["lote"].clone();
+    assert_eq!(l["gravados"], 2, "{l}");
+    assert_eq!(l["confirmados"], 2);
+    assert_eq!(l["adiados"], 0);
+    assert_eq!(l["ok"], false);
+    assert_eq!(l["grandes"], serde_json::json!(["2026-12-02.jsonl"]));
+    assert!(
+        l["erro"].as_str().unwrap().contains("acima de 1 MiB"),
+        "{l}"
+    );
+    central.parar();
+    assert_eq!(incluidos(&c), ["2026-12-01.jsonl,2026-12-03.jsonl"]);
+    assert!(!c.storage().join("a/telemetria/2026-12-02.jsonl").exists());
+    let conf = fs::read_to_string(c.host("a").join("confirmados.txt")).unwrap();
+    assert!(!conf.contains("2026-12-02"), "{conf}");
+    // Nunca confirmado, então a máquina não o limpa.
+    assert!(c.host("a").join("saida/2026-12-02.jsonl").exists());
+}
+
+#[test]
+fn lote_com_o_rsync_do_sistema_so_traz_o_plano_e_respeita_o_max_size() {
+    if rsync_real().is_none() {
+        eprintln!("PULADO: rsync 3.x ausente");
+        return;
+    }
+    let c = Cenario::novo("rsync-real-plano");
+    c.atual("a", ATUAL);
+    let saida = c.host("a").join("saida");
+    tamanhos(
+        &saida,
+        &[
+            ("2026-12-01.jsonl", 100),
+            ("2026-12-02.jsonl", 100),
+            // Acima do limite por arquivo (100 B): fora do plano.
+            ("2026-12-03.jsonl", 500),
+            // A máquina "mente" na lista (diz 10 bytes): entra no plano, e o `--max-size=100`
+            // do rsync real o pula (segunda guarda).
+            ("2026-12-04.jsonl", 500),
+            // Tamanho verdadeiro, mas o teto da rodada (250 B) o adia: só o filtro
+            // (`--include-from=-` com `--exclude=*`) o mantém fora, porque ele cabe no
+            // `--max-size`.
+            ("2026-12-05.jsonl", 100),
+        ],
+    );
+    // Plano: 12-01 (100) + 12-02 (100) + 12-04 (10) = 210; 12-05 passaria de 250 e é adiado.
+    fs::write(
+        c.host("a").join("lote-lista"),
+        "2026-12-01.jsonl 100\n2026-12-02.jsonl 100\n2026-12-03.jsonl 500\n2026-12-04.jsonl 10\n2026-12-05.jsonl 100\n",
+    )
+    .unwrap();
+    let mut cfg = config::ler(c.json(&["a"], "rsync", &["10.0.0.0/8"]).as_bytes()).unwrap();
+    limites(&mut cfg, 100, 250);
+    let central = Central::iniciar(cfg, ajustes()).unwrap();
+    assert!(esperar(15, || !maquina(&central, "a")["coleta"]["lote"].is_null()));
+    let l = maquina(&central, "a")["coleta"]["lote"].clone();
+    central.parar();
+    let st = c.storage().join("a/telemetria");
+    assert!(st.join("2026-12-01.jsonl").exists(), "{l}");
+    assert!(st.join("2026-12-02.jsonl").exists(), "{l}");
+    assert!(!st.join("2026-12-03.jsonl").exists(), "grande: {l}");
+    assert!(
+        !st.join("2026-12-04.jsonl").exists(),
+        "o --max-size do rsync real é a segunda guarda: {l}"
+    );
+    assert!(
+        !st.join("2026-12-05.jsonl").exists(),
+        "só o filtro do plano explica a ausência: {l}"
+    );
+    assert_eq!(l["gravados"], 2, "{l}");
+    assert_eq!(l["adiados"], 1, "{l}");
+    assert_eq!(l["grandes"], serde_json::json!(["2026-12-03.jsonl"]));
+    // Nada que ficou de fora foi confirmado, então a máquina o guarda na caixa de saída.
+    for ficou in ["2026-12-03", "2026-12-04", "2026-12-05"] {
+        assert!(c.host("a").join(format!("saida/{ficou}.jsonl")).exists());
+    }
+    assert!(!c.host("a").join("saida/2026-12-01.jsonl").exists());
+}
+
+fn nome_do_dia(epoch: i64) -> String {
+    format!("{}.jsonl", Data::de_epoch_utc(epoch))
+}
+
+fn agora_epoch() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn gravar_storage(c: &Cenario, maquina: &str, nome: &str) -> PathBuf {
+    let p = c.storage().join(maquina).join("telemetria");
+    fs::create_dir_all(&p).unwrap();
+    fs::write(p.join(nome), b"x\n").unwrap();
+    p.join(nome)
+}
+
+#[test]
+fn retencao_roda_com_o_relogio_em_dia_mesmo_se_so_outra_maquina_tem_arquivo_novo() {
+    let c = Cenario::novo("retencao-ok");
+    c.atual("a", ATUAL);
+    c.atual("b", ATUAL);
+    // `a` só tem arquivo velho; `b` tem o de ontem: o relógio do central está em dia.
+    let velho = gravar_storage(&c, "a", "2020-01-01.jsonl");
+    let recente = gravar_storage(&c, "a", "2026-12-01.jsonl");
+    let ontem = gravar_storage(&c, "b", &nome_do_dia(agora_epoch() - 86_400));
+    let central = Central::iniciar(c.config(&["a", "b"]), ajustes()).unwrap();
+    assert!(esperar(10, || !velho.exists()));
+    assert!(ontem.exists());
+    // 2026-12-01 está dentro dos 400 dias.
+    assert!(recente.exists());
+    assert!(maquina(&central, "a")["coleta"]["retencao"].is_null());
+    central.parar();
+}
+
+#[test]
+fn retencao_suspensa_com_arquivo_do_futuro_e_o_estado_mostra() {
+    let c = Cenario::novo("retencao-futuro");
+    c.atual("a", ATUAL);
+    c.atual("b", ATUAL);
+    // Um arquivo de 2099 (relógio da máquina adiantado) deixa o `hoje` "antes" do mais novo.
+    let velho = gravar_storage(&c, "a", "2020-01-01.jsonl");
+    let futuro = gravar_storage(&c, "b", "2099-01-01.jsonl");
+    let central = Central::iniciar(c.config(&["a", "b"]), ajustes()).unwrap();
+    assert!(esperar(10, || {
+        maquina(&central, "a")["coleta"]["retencao"].is_string()
+            && maquina(&central, "b")["coleta"]["retencao"].is_string()
+    }));
+    let v = maquina(&central, "a");
+    // Texto fixo: o ETag não muda a cada hora.
+    assert_eq!(
+        v["coleta"]["retencao"],
+        "suspensa: data do central fora do esperado"
+    );
+    // Deixa passar mais uma volta do laço: nada é apagado.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(velho.exists());
+    assert!(futuro.exists());
+    central.parar();
+}
+
+#[test]
+fn retencao_suspensa_quando_o_storage_ficou_parado_ha_mais_de_dois_dias() {
+    let c = Cenario::novo("retencao-parado");
+    c.atual("a", ATUAL);
+    let velho = gravar_storage(&c, "a", "2020-01-01.jsonl");
+    let parado = gravar_storage(&c, "a", &nome_do_dia(agora_epoch() - 5 * 86_400));
+    let central = Central::iniciar(c.config(&["a"]), ajustes()).unwrap();
+    assert!(esperar(10, || maquina(&central, "a")["coleta"]["retencao"]
+        .is_string()));
+    assert!(velho.exists() && parado.exists());
+    central.parar();
+}
+
+#[test]
+fn producao_nao_le_as_variaveis_de_teste() {
+    // O `nexobar` de produção chama `executar`: as variáveis que armam o cão de guarda e o laço
+    // travado só valem no binário de teste. Com elas definidas, o processo segue vivo.
+    let c = Cenario::novo("producao");
+    c.atual("a", ATUAL);
+    c.atual("b", ATUAL);
+    let cfg = escrever_config(&c, &["a", "b"]);
+    let mut filho = Command::new(BIN_PRODUCAO)
+        .args(["--config", cfg.to_str().unwrap()])
+        .env("NEXOBAR_CENTRAL_TESTE_GUARDA_MS", "300")
+        .env("NEXOBAR_CENTRAL_TESTE_TRAVAR", "b")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    let vivo = filho.try_wait().unwrap().is_none();
+    let _ = filho.kill();
+    let mut log = String::new();
+    let _ = filho.stderr.take().unwrap().read_to_string(&mut log);
+    let _ = filho.wait();
+    assert!(vivo, "a produção leu o gancho de teste: {log}");
+    assert!(!log.contains("de propósito"), "{log}");
+    // As duas máquinas foram coletadas: nenhum laço travou.
+    assert!(c.contar("a", "atual") >= 1 && c.contar("b", "atual") >= 1);
+}
+
+#[test]
+fn conexoes_ociosas_de_fora_das_faixas_nao_causam_503_a_quem_pode() {
+    // Dois IPs de origem sem alias de interface: IPv4 (dentro de 127.0.0.0/8) e IPv6 `::1`
+    // (fora das faixas, e sem a regra do loopback). Escuta dupla em `[::]`.
+    if TcpListener::bind("[::1]:0").is_err() {
+        eprintln!("PULADO: sem IPv6 no loopback");
+        return;
+    }
+    let c = Cenario::novo("ociosas");
+    c.atual("a", ATUAL);
+    let mut cfg = config::ler(c.json(&["a"], RSYNC, &["127.0.0.0/8"]).as_bytes()).unwrap();
+    cfg.escuta = "[::]:0".parse().unwrap();
+    let mut aj = ajustes();
+    aj.loopback = false;
+    let central = match Central::iniciar(cfg, aj) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("PULADO: escuta em [::] indisponível ({e})");
+            return;
+        }
+    };
+    let porta = central.endereco().port();
+    // Dá o 403 ao `::1`? Só vale se o sistema entrega IPv4 na escuta dupla.
+    let v4 = SocketAddr::from(([127, 0, 0, 1], porta));
+    let v6: SocketAddr = format!("[::1]:{porta}").parse().unwrap();
+    if TcpStream::connect(v4).is_err() {
+        eprintln!("PULADO: a escuta em [::] não aceita IPv4");
+        central.parar();
+        return;
+    }
+    // Muito mais que 4 trabalhadores + 16 vagas, só abertas e mudas.
+    let mut mudas: Vec<TcpStream> = (0..60).map(|_| TcpStream::connect(v6).unwrap()).collect();
+    let inicio = Instant::now();
+    let r = pedir(v4, "GET", "/v1/saude", None);
+    assert_eq!(r.codigo, 200);
+    assert!(
+        inicio.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        inicio.elapsed()
+    );
+    // O servidor fecha as recusadas na hora, com o 403, sem esperar o cabeçalho.
+    for s in &mut mudas {
+        assert_eq!(ler_resposta(s).codigo, 403);
+    }
+    assert!(
+        inicio.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        inicio.elapsed()
+    );
+    central.parar();
 }

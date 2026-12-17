@@ -38,6 +38,8 @@ struct Bruto {
     intervalos: Intervalos,
     #[serde(default)]
     prazos: Prazos,
+    #[serde(default)]
+    limites: LimitesMib,
     #[serde(default = "retencao_padrao")]
     retencao_dias: i64,
     maquinas: Vec<MaquinaBruta>,
@@ -91,6 +93,35 @@ impl Default for Prazos {
     }
 }
 
+/// Limites do `lote`, em MiB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LimitesMib {
+    /// Maior arquivo aceito (`--max-size`). Padrão 256, de 1 a 4096.
+    pub arquivo_mib: i64,
+    /// Total recebido por rodada e por máquina. Padrão 1024, de 1 a 1048576, e não menor que
+    /// `arquivo_mib`: assim todo arquivo aceito cabe numa rodada vazia e a fila sempre anda.
+    pub rodada_mib: i64,
+}
+
+impl Default for LimitesMib {
+    fn default() -> Self {
+        Self {
+            arquivo_mib: 256,
+            rodada_mib: 1024,
+        }
+    }
+}
+
+/// Os limites do `lote`, em bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limites {
+    pub arquivo: u64,
+    pub rodada: u64,
+}
+
+pub(crate) const MIB: u64 = 1024 * 1024;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MaquinaBruta {
@@ -140,6 +171,7 @@ pub struct Config {
     pub rsync: PathBuf,
     pub intervalos: Intervalos,
     pub prazos: Prazos,
+    pub limites: Limites,
     pub retencao_dias: i64,
     pub maquinas: Vec<Maquina>,
 }
@@ -261,6 +293,16 @@ pub fn ler(bytes: &[u8]) -> Result<Config, String> {
     if p.atual_s <= p.conexao_s {
         return Err("prazos.atual_s precisa ser maior que prazos.conexao_s".to_string());
     }
+    let l = b.limites;
+    faixa("limites.arquivo_mib", l.arquivo_mib, 1, 4096)?;
+    faixa("limites.rodada_mib", l.rodada_mib, 1, 1_048_576)?;
+    if l.rodada_mib < l.arquivo_mib {
+        return Err("limites.rodada_mib não pode ser menor que limites.arquivo_mib".to_string());
+    }
+    let limites = Limites {
+        arquivo: u64::try_from(l.arquivo_mib).unwrap_or(1) * MIB,
+        rodada: u64::try_from(l.rodada_mib).unwrap_or(1) * MIB,
+    };
     faixa("retencao_dias", b.retencao_dias, 1, 3650)?;
     if b.maquinas.len() > 64 {
         return Err("maquinas: até 64".to_string());
@@ -302,6 +344,7 @@ pub fn ler(bytes: &[u8]) -> Result<Config, String> {
         rsync,
         intervalos: i,
         prazos: p,
+        limites,
         retencao_dias: b.retencao_dias,
         maquinas,
     })
@@ -377,6 +420,13 @@ mod testes {
         let c = com(|_| {}).unwrap();
         assert_eq!(c.intervalos, Intervalos::default());
         assert_eq!(c.prazos, Prazos::default());
+        assert_eq!(
+            c.limites,
+            Limites {
+                arquivo: 256 * MIB,
+                rodada: 1024 * MIB
+            }
+        );
         assert_eq!(c.retencao_dias, 400);
         assert_eq!(c.maquinas[0].porta, 22);
         assert!(c.maquinas[0].lote);
@@ -431,6 +481,28 @@ mod testes {
                 "prazos",
                 Box::new(|v| v["prazos"] = serde_json::json!({"conexao_s": 20, "atual_s": 20})),
             ),
+            (
+                "arquivo_mib zero",
+                Box::new(|v| v["limites"] = serde_json::json!({"arquivo_mib": 0})),
+            ),
+            (
+                "arquivo_mib alto",
+                Box::new(|v| v["limites"] = serde_json::json!({"arquivo_mib": 4097})),
+            ),
+            (
+                "rodada_mib zero",
+                Box::new(|v| v["limites"] = serde_json::json!({"rodada_mib": 0})),
+            ),
+            (
+                "rodada menor que o arquivo",
+                Box::new(|v| {
+                    v["limites"] = serde_json::json!({"arquivo_mib": 512, "rodada_mib": 256})
+                }),
+            ),
+            (
+                "limites desconhecido",
+                Box::new(|v| v["limites"] = serde_json::json!({"total": 1})),
+            ),
             ("retencao", Box::new(|v| v["retencao_dias"] = 0.into())),
             (
                 "nome",
@@ -461,6 +533,24 @@ mod testes {
         for (nome, f) in casos {
             assert!(com(f).is_err(), "{nome}");
         }
+    }
+
+    #[test]
+    fn limites_validos() {
+        let c =
+            com(|v| v["limites"] = serde_json::json!({"arquivo_mib": 1, "rodada_mib": 1})).unwrap();
+        assert_eq!(
+            c.limites,
+            Limites {
+                arquivo: MIB,
+                rodada: MIB
+            }
+        );
+        // Só um dos dois: o outro fica no padrão, e a regra rodada >= arquivo vale com ele.
+        let c = com(|v| v["limites"] = serde_json::json!({"rodada_mib": 300})).unwrap();
+        assert_eq!(c.limites.arquivo, 256 * MIB);
+        assert_eq!(c.limites.rodada, 300 * MIB);
+        assert!(com(|v| v["limites"] = serde_json::json!({"arquivo_mib": 2000})).is_err());
     }
 
     #[test]

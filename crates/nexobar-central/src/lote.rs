@@ -1,7 +1,13 @@
 //! O laço do `lote` de uma máquina: histórico e OTel fechados para o `storage`.
 //!
-//! 1. `rsync -rt --rsync-path=lote -e "<ssh>" <destino>: <storage>/.recebendo/<máquina>/`
-//!    (saída 24, arquivo que sumiu na origem, conta como sucesso).
+//! 0. `ssh <destino> lote` lista `<nome> <bytes>` do que está pendente. O plano escolhe, do dia
+//!    mais antigo ao mais novo, o que cabe em `limites.rodada_mib`; o que passa de
+//!    `limites.arquivo_mib` fica na máquina (nunca é recebido nem confirmado) e vai ao estado.
+//!    O resto do que passa do teto fica para a próxima rodada: o teto não é falha.
+//! 1. `rsync -rt --max-size=<bytes> --rsync-path=lote -e "<ssh>" --include-from=- --exclude=*
+//!    <destino>: <storage>/.recebendo/<máquina>/`, com os nomes do plano (`/<nome>`) no stdin.
+//!    O disco só recebe o que o plano permitiu. Saída 24 (arquivo que sumiu na origem) conta
+//!    como sucesso.
 //! 2. Só arquivo regular com nome `AAAA-MM-DD.jsonl` ou `otel-AAAA-MM-DD.jsonl` segue; o resto é
 //!    descartado com a pasta temporária.
 //! 3. Cada arquivo vai a `<storage>/<máquina>/telemetria/` ou `.../otel/` por `fsync` e `rename`
@@ -14,9 +20,11 @@
 //!
 //! O laço só chama a máquina quando o `atual` dela está `conectado` (nada acorda máquina),
 //! roda a cada `intervalos.lote_s` e, em falha, tenta de novo com espera dobrando a partir de
-//! `nova_tentativa_s`. A retenção do `storage` roda a cada hora.
+//! `nova_tentativa_s`. A retenção do `storage` roda a cada hora e só vale com o relógio do
+//! central plausível ([`aplicar_retencao`]).
 
 use crate::coleta::{Contexto, Maq};
+use crate::config::{Limites, MIB};
 use crate::guarda::Batida;
 use crate::log::{agora, curto, registrar};
 use crate::painel::{Estado, ResumoLote};
@@ -36,6 +44,20 @@ const CONFIRMAR_BLOCO: usize = 1000;
 
 /// Intervalo da retenção.
 const RETENCAO_CADA: Duration = Duration::from_secs(3600);
+
+/// Teto da lista do verbo `lote` (uma linha `<nome> <bytes>` por arquivo).
+const LISTA_MAX: usize = 1024 * 1024;
+
+/// Nomes de arquivos acima do limite que o estado mostra.
+const GRANDES_MOSTRADOS: usize = 8;
+
+/// Quantos dias o `hoje` do central pode passar do arquivo mais novo do `storage` sem a retenção
+/// parar. Os nomes usam a data da máquina (fuso dela) e o arquivo fechado é o de antes de hoje,
+/// então um `storage` em dia fica entre 0 e 2 dias atrás.
+const FOLGA_RELOGIO_DIAS: i64 = 2;
+
+/// Texto fixo do estado quando a retenção está suspensa (o `ETag` não muda a cada hora).
+pub(crate) const RETENCAO_SUSPENSA: &str = "suspensa: data do central fora do esperado";
 
 /// Pasta temporária do `rsync`, dentro do `storage` (mesmo sistema de arquivos do destino).
 pub(crate) fn pasta_recebendo(storage: &Path, nome: &str) -> PathBuf {
@@ -128,6 +150,73 @@ pub(crate) struct Rodada {
     pub(crate) gravados: Vec<Gravado>,
     pub(crate) falhas: Vec<String>,
     pub(crate) confirmados: usize,
+    /// Arquivos que o teto da rodada deixou para a próxima.
+    pub(crate) adiados: usize,
+    /// Arquivos acima de `limites.arquivo_mib`, que ficam na máquina.
+    pub(crate) grandes: Vec<String>,
+}
+
+/// O que uma rodada vai buscar.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Plano {
+    /// Nomes a receber, do dia mais antigo ao mais novo.
+    pub(crate) enviar: Vec<String>,
+    /// Acima de `limites.arquivo`: nunca recebidos.
+    pub(crate) grandes: Vec<String>,
+    /// Fora do teto da rodada: ficam para a próxima.
+    pub(crate) adiados: usize,
+}
+
+/// Lê a saída do verbo `lote`: uma linha `<nome> <bytes>` por arquivo. Linha com nome que não
+/// é de telemetria ou OTel, ou sem tamanho, é ignorada.
+pub(crate) fn ler_lista(saida: &[u8]) -> Vec<(String, u64)> {
+    String::from_utf8_lossy(saida)
+        .lines()
+        .filter_map(|l| {
+            let (nome, bytes) = l.split_once(' ')?;
+            classificar(nome)?;
+            Some((nome.to_string(), bytes.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+/// Escolhe o que a rodada recebe. Do dia mais antigo ao mais novo: o arquivo acima de
+/// `l.arquivo` vira `grandes`; o primeiro que estoura `l.rodada` e todos depois dele viram
+/// `adiados` (a rodada para: a ordem do histórico se mantém). Como `l.rodada >= l.arquivo`
+/// (a configuração garante), todo arquivo aceito cabe numa rodada vazia e a fila sempre anda.
+pub(crate) fn planejar(lista: &[(String, u64)], l: Limites) -> Plano {
+    let mut v: Vec<(i64, &str, u64)> = lista
+        .iter()
+        .filter_map(|(n, b)| classificar(n).map(|(_, d)| (d.dias(), n.as_str(), *b)))
+        .collect();
+    v.sort_unstable();
+    v.dedup_by_key(|x| x.1);
+    let mut p = Plano::default();
+    let (mut soma, mut cheio) = (0u64, false);
+    for (_, nome, bytes) in v {
+        if bytes > l.arquivo {
+            p.grandes.push(nome.to_string());
+        } else if cheio || soma.saturating_add(bytes) > l.rodada {
+            cheio = true;
+            p.adiados += 1;
+        } else {
+            soma += bytes;
+            p.enviar.push(nome.to_string());
+        }
+    }
+    p
+}
+
+/// Stdin do `--include-from=-`: `/<nome>` por linha (ancorado na raiz da transferência). Os
+/// nomes passaram por [`classificar`]: só dígitos, letras minúsculas, `-` e `.`, sem curinga.
+pub(crate) fn filtro_include(enviar: &[String]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(enviar.len() * 30);
+    for n in enviar {
+        b.push(b'/');
+        b.extend_from_slice(n.as_bytes());
+        b.push(b'\n');
+    }
+    b
 }
 
 /// Passo 2 e 3: os arquivos da pasta temporária para o destino definitivo.
@@ -184,26 +273,60 @@ pub(crate) fn ler_resposta(saida: &[u8], outros: &mut Vec<String>) -> usize {
     ok
 }
 
+fn listar(
+    ctx: &Contexto,
+    maq: &Maq,
+    prazo: Duration,
+    batida: &Batida,
+) -> Result<Vec<(String, u64)>, String> {
+    let mut c = ssh::comando(&ctx.cfg, &maq.cfg, ctx.t.conexao, ctx.t.atual, "lote");
+    let s = unico::executar(
+        &mut c,
+        None,
+        LISTA_MAX,
+        prazo.max(Duration::from_secs(5)),
+        &|_| false,
+        &mut || batida.bater(),
+    )
+    .map_err(|e| format!("ssh não iniciou ({:?})", e.kind()))?;
+    if s.prazo_esgotado || s.excedeu || s.codigo != Some(0) {
+        return Err(curto(&format!("lote: {}", s.motivo())));
+    }
+    Ok(ler_lista(&s.stdout))
+}
+
 fn rsync(
     ctx: &Contexto,
     maq: &Maq,
     recebendo: &Path,
+    enviar: &[String],
     prazo: Duration,
     batida: &Batida,
 ) -> Result<(), String> {
     let m = &maq.cfg;
     let mut c = Command::new(&ctx.cfg.rsync);
+    // `--max-size` em bytes (o sufixo `M` do rsync tem outra semântica) é a segunda guarda: o
+    // plano já deixou de fora o que passa dele. O filtro (`--include-from=-` e `--exclude=*`)
+    // viaja pelo protocolo, então o `rrsync -ro` da máquina não o vê como opção.
     c.arg("-rt")
         .arg("--timeout=120")
+        .arg(format!("--max-size={}", ctx.cfg.limites.arquivo))
         .arg("--rsync-path=lote")
         .arg("-e")
         .arg(ssh::texto_e(&ctx.cfg, m, ctx.t.conexao, ctx.t.atual))
+        .arg("--include-from=-")
+        .arg("--exclude=*")
         .arg(format!("{}:", m.destino))
         .arg(format!("{}/", recebendo.to_string_lossy()))
         .env("WORKER_NAO_ACORDAR", "1");
-    let s = unico::executar(&mut c, None, 1024 * 1024, prazo, &|_| false, &mut || {
-        batida.bater()
-    })
+    let s = unico::executar(
+        &mut c,
+        Some(filtro_include(enviar)),
+        1024 * 1024,
+        prazo,
+        &|_| false,
+        &mut || batida.bater(),
+    )
     .map_err(|e| format!("rsync não iniciou ({:?})", e.kind()))?;
     if s.prazo_esgotado {
         return Err("rsync sem fim no prazo".to_string());
@@ -246,11 +369,25 @@ fn confirmar(
 pub(crate) fn rodar(ctx: &Contexto, maq: &Maq, batida: &Batida) -> Result<Rodada, String> {
     let inicio = Instant::now();
     let resta = || ctx.t.prazo_lote.saturating_sub(inicio.elapsed());
+    let lista = listar(ctx, maq, resta(), batida)?;
+    let Plano {
+        enviar,
+        grandes,
+        adiados,
+    } = planejar(&lista, ctx.cfg.limites);
+    let mut rodada = Rodada {
+        adiados,
+        grandes,
+        ..Rodada::default()
+    };
+    if enviar.is_empty() {
+        return Ok(rodada);
+    }
     let recebendo = pasta_recebendo(&ctx.cfg.storage, &maq.cfg.nome);
     let _ = fs::remove_dir_all(&recebendo);
     criar_pasta(&recebendo).map_err(|e| format!("storage: {:?}", e.kind()))?;
-    let r = (|| {
-        rsync(ctx, maq, &recebendo, resta(), batida)?;
+    let r = (|| -> Result<_, String> {
+        rsync(ctx, maq, &recebendo, &enviar, resta(), batida)?;
         let (gravados, mut falhas) =
             gravar_recebidos(&recebendo, &ctx.cfg.storage.join(&maq.cfg.nome), batida)
                 .map_err(|e| format!("storage: {:?}", e.kind()))?;
@@ -259,14 +396,14 @@ pub(crate) fn rodar(ctx: &Contexto, maq: &Maq, batida: &Batida) -> Result<Rodada
         } else {
             confirmar(ctx, maq, &gravados, resta(), batida, &mut falhas)?
         };
-        Ok(Rodada {
-            gravados,
-            falhas,
-            confirmados,
-        })
+        Ok((gravados, falhas, confirmados))
     })();
     let _ = fs::remove_dir_all(&recebendo);
-    r
+    let (gravados, falhas, confirmados) = r?;
+    rodada.gravados = gravados;
+    rodada.falhas = falhas;
+    rodada.confirmados = confirmados;
+    Ok(rodada)
 }
 
 /// Apaga do `storage/<máquina>/` o histórico e o OTel com data no nome a mais de `dias` de
@@ -296,6 +433,79 @@ pub(crate) fn reter(maquina: &Path, hoje: &Data, dias: i64) -> usize {
     n
 }
 
+/// O dia mais novo entre os nomes de `telemetria/` e `otel/` de TODAS as máquinas do `storage`.
+pub(crate) fn dia_mais_novo(storage: &Path, maquinas: &[&str]) -> Option<Data> {
+    let mut novo: Option<Data> = None;
+    for m in maquinas {
+        for sub in ["telemetria", "otel"] {
+            let Ok(entradas) = fs::read_dir(storage.join(m).join(sub)) else {
+                continue;
+            };
+            for e in entradas.flatten() {
+                let Ok(nome) = e.file_name().into_string() else {
+                    continue;
+                };
+                if let Some((s, dia)) = classificar(&nome)
+                    && s == sub
+                    && novo.is_none_or(|n| dia > n)
+                {
+                    novo = Some(dia);
+                }
+            }
+        }
+    }
+    novo
+}
+
+/// A retenção só roda com o relógio do central plausível: `hoje` no máximo
+/// [`FOLGA_RELOGIO_DIAS`] dias depois do arquivo mais novo recebido de qualquer máquina, e nunca
+/// antes dele. Um relógio adiantado (ou um `hoje` de 1970 ou de 2099) apagaria o histórico
+/// inteiro; sem arquivo no `storage` não há o que apagar. Suspensa: `Err` com o motivo para o log.
+pub(crate) fn aplicar_retencao(
+    storage: &Path,
+    maquinas: &[&str],
+    nome: &str,
+    hoje: &Data,
+    dias: i64,
+) -> Result<usize, String> {
+    let Some(novo) = dia_mais_novo(storage, maquinas) else {
+        return Ok(0);
+    };
+    let atraso = hoje.dias() - novo.dias();
+    if !(0..=FOLGA_RELOGIO_DIAS).contains(&atraso) {
+        return Err(format!(
+            "hoje é {hoje} e o arquivo mais novo do storage é de {novo}"
+        ));
+    }
+    Ok(reter(&storage.join(nome), hoje, dias))
+}
+
+/// A retenção da hora de uma máquina, com o estado e o log.
+fn retencao_da_hora(ctx: &Contexto, maq: &Maq, hoje: &Data) {
+    let nome = &maq.cfg.nome;
+    let todas: Vec<&str> = ctx.cfg.maquinas.iter().map(|m| m.nome.as_str()).collect();
+    let r = aplicar_retencao(&ctx.cfg.storage, &todas, nome, hoje, ctx.cfg.retencao_dias);
+    let estado = r.is_err().then_some(RETENCAO_SUSPENSA);
+    let mudou = maq
+        .mudar(&ctx.painel, |s| {
+            if s.retencao == estado {
+                return false;
+            }
+            s.retencao = estado;
+            true
+        })
+        .is_some();
+    match r {
+        Ok(n) if n > 0 => registrar(&format!("{nome}: retenção apagou {n} arquivos do storage")),
+        Ok(_) if mudou => registrar(&format!("{nome}: retenção retomada")),
+        Ok(_) => {}
+        Err(motivo) if mudou => registrar(&format!(
+            "{nome}: retenção suspensa, relógio fora do esperado: {motivo}"
+        )),
+        Err(_) => {}
+    }
+}
+
 /// O laço do `lote`. `uma_vez`: um `lote` se a máquina estiver conectada, e sai.
 pub(crate) fn laco(ctx: &Contexto, maq: &Maq, batida: &Batida, uma_vez: bool) {
     let nome = &maq.cfg.nome;
@@ -311,14 +521,7 @@ pub(crate) fn laco(ctx: &Contexto, maq: &Maq, batida: &Batida, uma_vez: bool) {
         batida.bater();
         if !uma_vez && ultima_retencao.is_none_or(|t| t.elapsed() >= RETENCAO_CADA) {
             ultima_retencao = Some(Instant::now());
-            let n = reter(
-                &ctx.cfg.storage.join(nome),
-                &Data::de_epoch_utc(agora()),
-                ctx.cfg.retencao_dias,
-            );
-            if n > 0 {
-                registrar(&format!("{nome}: retenção apagou {n} arquivos do storage"));
-            }
+            retencao_da_hora(ctx, maq, &Data::de_epoch_utc(agora()));
         }
         let espera = proximo.saturating_duration_since(Instant::now());
         if !espera.is_zero() {
@@ -340,9 +543,32 @@ pub(crate) fn laco(ctx: &Contexto, maq: &Maq, batida: &Batida, uma_vez: bool) {
             Ok(x) => {
                 falhas_seguidas = 0;
                 proximo = Instant::now() + ctx.t.lote;
-                let erro = (!x.falhas.is_empty()).then(|| curto(&x.falhas.join("; ")));
+                let mut partes = Vec::new();
+                if !x.grandes.is_empty() {
+                    partes.push(format!(
+                        "{} arquivo(s) acima de {} MiB ficaram na máquina",
+                        x.grandes.len(),
+                        ctx.cfg.limites.arquivo / MIB
+                    ));
+                }
+                partes.extend(x.falhas.iter().cloned());
+                let erro = (!partes.is_empty()).then(|| curto(&partes.join("; ")));
+                let adiados = if x.adiados > 0 {
+                    format!(
+                        "; teto da rodada ({} MiB): {} ficam para a próxima",
+                        ctx.cfg.limites.rodada / MIB,
+                        x.adiados
+                    )
+                } else {
+                    String::new()
+                };
+                let grandes = if x.grandes.is_empty() {
+                    String::new()
+                } else {
+                    format!("; acima do limite por arquivo: {}", x.grandes.join(", "))
+                };
                 registrar(&format!(
-                    "{nome}: lote gravou {}, confirmou {}{}",
+                    "{nome}: lote gravou {}, confirmou {}{adiados}{grandes}{}",
                     x.gravados.len(),
                     x.confirmados,
                     erro.as_deref()
@@ -354,6 +580,8 @@ pub(crate) fn laco(ctx: &Contexto, maq: &Maq, batida: &Batida, uma_vez: bool) {
                     ok: erro.is_none(),
                     gravados: x.gravados.len(),
                     confirmados: x.confirmados,
+                    adiados: x.adiados,
+                    grandes: x.grandes.iter().take(GRANDES_MOSTRADOS).cloned().collect(),
                     erro,
                 }
             }
@@ -367,6 +595,8 @@ pub(crate) fn laco(ctx: &Contexto, maq: &Maq, batida: &Batida, uma_vez: bool) {
                     ok: false,
                     gravados: 0,
                     confirmados: 0,
+                    adiados: 0,
+                    grandes: Vec::new(),
                     erro: Some(e.clone()),
                 }
             }
@@ -443,6 +673,184 @@ mod testes {
         // Nome de telemetria dentro de otel/ não é desta pasta: fica.
         assert!(raiz.join("otel/2026-01-01.jsonl").exists());
         let _ = fs::remove_dir_all(&raiz);
+    }
+
+    fn lim(arquivo: u64, rodada: u64) -> Limites {
+        Limites { arquivo, rodada }
+    }
+
+    fn l(v: &[(&str, u64)]) -> Vec<(String, u64)> {
+        v.iter().map(|(n, b)| ((*n).to_string(), *b)).collect()
+    }
+
+    #[test]
+    fn lista_do_verbo_lote() {
+        let r = ler_lista(
+            b"2026-12-01.jsonl 10\notel-2026-12-01.jsonl 20\nlixo.txt 5\n2026-12-02.jsonl\n../2026-12-03.jsonl 1\n2026-12-04.jsonl x\n",
+        );
+        assert_eq!(
+            r,
+            l(&[("2026-12-01.jsonl", 10), ("otel-2026-12-01.jsonl", 20)])
+        );
+        assert!(ler_lista(b"").is_empty());
+    }
+
+    #[test]
+    fn plano_do_mais_antigo_ao_mais_novo_ate_o_teto() {
+        // Fora de ordem de propósito; o OTel do mesmo dia vem depois da telemetria.
+        let lista = l(&[
+            ("2026-12-03.jsonl", 100),
+            ("otel-2026-12-01.jsonl", 50),
+            ("2026-12-01.jsonl", 100),
+            ("2026-12-02.jsonl", 100),
+        ]);
+        let p = planejar(&lista, lim(100, 250));
+        assert_eq!(
+            p.enviar,
+            [
+                "2026-12-01.jsonl",
+                "otel-2026-12-01.jsonl",
+                "2026-12-02.jsonl"
+            ]
+        );
+        assert_eq!(p.adiados, 1);
+        assert!(p.grandes.is_empty());
+        // Teto exato cabe; um byte a mais, não.
+        assert_eq!(planejar(&lista, lim(100, 350)).adiados, 0);
+        assert_eq!(planejar(&lista, lim(100, 349)).adiados, 1);
+    }
+
+    #[test]
+    fn plano_para_no_primeiro_que_nao_cabe_e_separa_os_grandes() {
+        let lista = l(&[
+            ("2026-12-01.jsonl", 60),
+            ("2026-12-02.jsonl", 90),
+            ("2026-12-03.jsonl", 5),
+            ("2026-12-04.jsonl", 101),
+            ("2026-12-05.jsonl", 1),
+        ]);
+        let p = planejar(&lista, lim(100, 100));
+        // 12-02 estoura o teto: a rodada para (12-03 e 12-05 esperam, mesmo pequenos).
+        assert_eq!(p.enviar, ["2026-12-01.jsonl"]);
+        assert_eq!(p.adiados, 3);
+        // Acima de `arquivo`: nunca vai, e não conta no teto nem nos adiados.
+        assert_eq!(p.grandes, ["2026-12-04.jsonl"]);
+    }
+
+    #[test]
+    fn plano_sempre_anda_com_rodada_igual_ao_arquivo() {
+        // `rodada >= arquivo` (a configuração garante): todo aceito cabe numa rodada vazia.
+        let lista = l(&[("2026-12-01.jsonl", 100), ("2026-12-02.jsonl", 100)]);
+        for _ in 0..2 {
+            let p = planejar(&lista, lim(100, 100));
+            assert_eq!(p.enviar, ["2026-12-01.jsonl"]);
+            assert_eq!(p.adiados, 1);
+        }
+        let p = planejar(&l(&[("2026-12-01.jsonl", 0)]), lim(1, 1));
+        assert_eq!(p.enviar, ["2026-12-01.jsonl"]);
+        // Nome repetido na lista conta uma vez; nome inválido some.
+        let p = planejar(
+            &l(&[("2026-12-01.jsonl", 5), ("2026-12-01.jsonl", 5), ("x", 1)]),
+            lim(10, 10),
+        );
+        assert_eq!(p.enviar, ["2026-12-01.jsonl"]);
+        assert_eq!(planejar(&[], lim(10, 10)), Plano::default());
+    }
+
+    #[test]
+    fn filtro_ancorado_na_raiz() {
+        let f = filtro_include(&[
+            "2026-12-01.jsonl".to_string(),
+            "otel-2026-12-01.jsonl".to_string(),
+        ]);
+        assert_eq!(f, b"/2026-12-01.jsonl\n/otel-2026-12-01.jsonl\n");
+        assert!(filtro_include(&[]).is_empty());
+    }
+
+    fn montar_storage(nome: &str, arquivos: &[(&str, &str, &str)]) -> PathBuf {
+        let raiz =
+            std::env::temp_dir().join(format!("nexobar-central-rel-{nome}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&raiz);
+        for (maq, sub, arq) in arquivos {
+            fs::create_dir_all(raiz.join(maq).join(sub)).unwrap();
+            fs::write(raiz.join(maq).join(sub).join(arq), b"x").unwrap();
+        }
+        raiz
+    }
+
+    fn d(a: i32, m: u32, dia: u32) -> Data {
+        Data::nova(a, m, dia).unwrap()
+    }
+
+    #[test]
+    fn retencao_com_relogio_simulado() {
+        // `a` só tem arquivo velho; `b` tem o de ontem. O mais novo vale para TODAS as máquinas.
+        let raiz = montar_storage(
+            "simulado",
+            &[
+                ("a", "telemetria", "2025-01-01.jsonl"),
+                ("a", "otel", "otel-2025-01-02.jsonl"),
+                ("b", "telemetria", "2026-12-13.jsonl"),
+            ],
+        );
+        let todas = ["a", "b"];
+        assert_eq!(dia_mais_novo(&raiz, &todas), Some(d(2026, 12, 13)));
+        assert_eq!(dia_mais_novo(&raiz, &["a"]), Some(d(2025, 1, 2)));
+        assert_eq!(dia_mais_novo(&raiz, &["nenhuma"]), None);
+        // Olhando só `a`, o relógio de 2026 parece adiantado e a retenção para; olhando todas as
+        // máquinas, ele está em dia (hoje 14 = mais novo + 1) e a retenção apaga os 2 velhos de `a`.
+        assert!(aplicar_retencao(&raiz, &["a"], "a", &d(2026, 12, 14), 30).is_err());
+        assert!(raiz.join("a/telemetria/2025-01-01.jsonl").exists());
+        assert_eq!(
+            aplicar_retencao(&raiz, &todas, "a", &d(2026, 12, 14), 30),
+            Ok(2)
+        );
+        assert!(raiz.join("b/telemetria/2026-12-13.jsonl").exists());
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn retencao_recusa_relogio_fora_do_esperado() {
+        let raiz = montar_storage(
+            "fora",
+            &[
+                ("a", "telemetria", "2025-01-01.jsonl"),
+                ("a", "telemetria", "2026-12-13.jsonl"),
+            ],
+        );
+        let velho = raiz.join("a/telemetria/2025-01-01.jsonl");
+        for (hoje, ok) in [
+            (d(2026, 12, 13), true), // mesmo dia (fuso à frente): em dia
+            (d(2026, 12, 14), true),
+            (d(2026, 12, 15), true),  // 2 dias: o limite
+            (d(2026, 12, 16), false), // 3 dias: parado ou relógio adiantado
+            (d(2026, 12, 12), false), // antes do arquivo mais novo
+            (d(2099, 1, 1), false),   // relógio adiantado: apagaria tudo
+            (d(1970, 1, 1), false),   // epoch zero
+        ] {
+            fs::write(&velho, b"x").unwrap();
+            let r = aplicar_retencao(&raiz, &["a"], "a", &hoje, 30);
+            assert_eq!(r.is_ok(), ok, "{hoje}: {r:?}");
+            // Suspensa: nada foi apagado; em dia: o velho saiu.
+            assert_eq!(velho.exists(), !ok, "{hoje}");
+        }
+        let motivo = aplicar_retencao(&raiz, &["a"], "a", &d(2099, 1, 1), 30).unwrap_err();
+        assert!(
+            motivo.contains("2099-01-01") && motivo.contains("2026-12-13"),
+            "{motivo}"
+        );
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn retencao_sem_arquivo_nenhum_nao_faz_nada() {
+        let raiz =
+            std::env::temp_dir().join(format!("nexobar-central-rel-vazio-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&raiz);
+        assert_eq!(
+            aplicar_retencao(&raiz, &["a"], "a", &d(2026, 12, 14), 30),
+            Ok(0)
+        );
     }
 
     // No Windows, `File::open(origem)?.sync_all()` (FlushFileBuffers num handle só de leitura)

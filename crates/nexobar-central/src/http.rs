@@ -3,10 +3,15 @@
 //! - Uma thread de accept (listener não bloqueante, em fatias que batem no cão de guarda) e um
 //!   pool fixo de [`TRABALHADORES`], cada um com fila própria (sem trava entre eles, para que
 //!   todos batam); [`FILA`] conexões à espera no total. Filas cheias: `503` e fecha.
+//! - Cliente fora das faixas da configuração (loopback sempre passa: o `healthcheck`): a thread
+//!   de accept decide pelo IP de origem, antes de ler qualquer byte. Ela escreve um `403` curto
+//!   sem esperar e fecha; a conexão nunca ocupa trabalhador nem vaga de fila, e quem abre
+//!   conexões e não manda nada (slowloris) não atrasa um cliente permitido.
 //! - Uma requisição por conexão (`Connection: close`). Só `GET` e `HEAD`; corpo na requisição
 //!   recusa (`400`). Cabeçalho até [`CABECALHO_MAX`] bytes e [`CAMPOS_MAX`] campos (`431`).
-//!   Prazo total de leitura de [`PRAZO_CONEXAO`] por conexão (`408`).
-//! - Cliente fora das faixas da configuração: `403` (loopback sempre passa: o `healthcheck`).
+//!   Prazo total de leitura de [`PRAZO_CONEXAO`] por conexão (`408`) e prazo total de escrita de
+//!   [`PRAZO_CONEXAO`] por resposta: um cliente que lê devagar não prende o trabalhador nem
+//!   deixa o cão de guarda sem batida.
 //! - Respostas prontas na memória, com `ETag`, `Cache-Control: no-cache` e `304` para
 //!   `If-None-Match` que casa.
 
@@ -15,7 +20,7 @@ use crate::guarda::{Batida, Guarda};
 use crate::painel::{Painel, Resposta};
 use nexobar_remotos::nome_valido;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -27,6 +32,9 @@ pub const FILA: usize = 16;
 pub const CABECALHO_MAX: usize = 8 * 1024;
 pub const CAMPOS_MAX: usize = 32;
 pub const PRAZO_CONEXAO: Duration = Duration::from_secs(5);
+
+/// Bytes por escrita: cada uma é uma volta do laço de prazo, que bate no cão de guarda.
+const BLOCO_ESCRITA: usize = 16 * 1024;
 
 /// Quem pode consultar.
 #[derive(Debug, Clone)]
@@ -253,23 +261,74 @@ fn ler_cabecalho(s: &mut TcpStream, batida: &Batida) -> Result<Vec<u8>, Option<u
     }
 }
 
-fn atender(mut s: TcpStream, permite: bool, painel: &Painel, batida: &Batida) {
+/// Destino de bytes com prazo de escrita por chamada (o socket; nos testes, um escritor lento).
+trait Escritor: Write {
+    /// Prazo máximo de uma escrita.
+    fn prazo_de_escrita(&mut self, prazo: Duration);
+}
+
+impl Escritor for TcpStream {
+    fn prazo_de_escrita(&mut self, prazo: Duration) {
+        let _ = self.set_write_timeout(Some(prazo));
+    }
+}
+
+/// Escreve `dados` com prazo TOTAL de `prazo`. O `write_all` com `set_write_timeout` renova o
+/// prazo a cada escrita parcial: um cliente que lê um byte por vez prenderia o trabalhador (e
+/// deixaria o cão de guarda sem batida) por muito mais que o prazo. Aqui cada volta escreve um
+/// bloco, ajusta o prazo da escrita ao que resta (no máximo 1 s) e bate no cão de guarda.
+/// Passado o prazo: `TimedOut`.
+fn escrever_com_prazo<W: Escritor>(
+    w: &mut W,
+    dados: &[u8],
+    prazo: Duration,
+    bater: &mut dyn FnMut(),
+) -> io::Result<()> {
+    let fim = Instant::now() + prazo;
+    let mut feito = 0;
+    while feito < dados.len() {
+        bater();
+        let resta = fim.saturating_duration_since(Instant::now());
+        if resta.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        w.prazo_de_escrita(resta.min(Duration::from_secs(1)));
+        let ate = dados.len().min(feito + BLOCO_ESCRITA);
+        match w.write(&dados[feito..ate]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => feito += n,
+            // Unix: `WouldBlock`; Windows: `TimedOut`.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    bater();
+    w.flush()
+}
+
+fn atender(mut s: TcpStream, painel: &Painel, batida: &Batida) {
     let _ = s.set_nonblocking(false);
-    let _ = s.set_write_timeout(Some(PRAZO_CONEXAO));
     let resposta = match ler_cabecalho(&mut s, batida) {
-        Ok(_) if !permite => erro(403, true),
         Ok(cab) => responder(painel, &cab),
         Err(Some(c)) => erro(c, true),
         Err(None) => return,
     };
-    let _ = s.write_all(&resposta);
-    let _ = s.flush();
+    if escrever_com_prazo(&mut s, &resposta, PRAZO_CONEXAO, &mut || batida.bater()).is_err() {
+        return;
+    }
     let _ = s.shutdown(Shutdown::Write);
     // Esvazia o que o cliente ainda mandou: fechar com dados não lidos vira RST e pode apagar a
     // resposta antes de ele ler.
     let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
     let mut lixo = [0u8; 512];
     for _ in 0..8 {
+        batida.bater();
         match s.read(&mut lixo) {
             Ok(n) if n > 0 => {}
             _ => break,
@@ -277,16 +336,11 @@ fn atender(mut s: TcpStream, permite: bool, painel: &Painel, batida: &Batida) {
     }
 }
 
-fn trabalhador(
-    rx: &Receiver<(TcpStream, bool)>,
-    painel: &Painel,
-    batida: &Batida,
-    parar: &AtomicBool,
-) {
+fn trabalhador(rx: &Receiver<TcpStream>, painel: &Painel, batida: &Batida, parar: &AtomicBool) {
     while !parar.load(Ordering::Relaxed) {
         batida.bater();
         match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok((s, permite)) => atender(s, permite, painel, batida),
+            Ok(s) => atender(s, painel, batida),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -295,9 +349,9 @@ fn trabalhador(
 
 /// Entrega a conexão à primeira fila com vaga, a partir de `vez` (rodízio).
 fn despachar(
-    filas: &[SyncSender<(TcpStream, bool)>],
+    filas: &[SyncSender<TcpStream>],
     vez: &mut usize,
-    mut item: (TcpStream, bool),
+    mut item: TcpStream,
 ) -> Option<TcpStream> {
     for _ in 0..filas.len() {
         let i = *vez % filas.len();
@@ -307,25 +361,36 @@ fn despachar(
             Err(TrySendError::Full(x) | TrySendError::Disconnected(x)) => item = x,
         }
     }
-    Some(item.0)
+    Some(item)
+}
+
+/// Escreve `resposta` sem esperar, avisa o fim da escrita e fecha. Uma leitura sem espera tira
+/// da fila o pedido que já chegou, para o fechamento não virar RST e apagar a resposta.
+fn responder_e_fechar(mut s: TcpStream, resposta: &[u8]) {
+    let _ = s.set_nonblocking(true);
+    let _ = s.write_all(resposta);
+    let _ = s.shutdown(Shutdown::Write);
+    let mut lixo = [0u8; 2048];
+    let _ = s.read(&mut lixo);
 }
 
 fn aceitar(
     l: &TcpListener,
-    filas: &[SyncSender<(TcpStream, bool)>],
-    acesso: &Acesso,
+    filas: &[SyncSender<TcpStream>],
+    permite: &dyn Fn(SocketAddr) -> bool,
     batida: &Batida,
     parar: &AtomicBool,
 ) {
+    let (r403, r503) = (erro(403, true), erro(503, true));
     let mut vez = 0;
     while !parar.load(Ordering::Relaxed) {
         batida.bater();
         match l.accept() {
             Ok((s, par)) => {
-                let permite = acesso.permite(par.ip());
-                if let Some(mut s) = despachar(filas, &mut vez, (s, permite)) {
-                    let _ = s.set_nonblocking(true);
-                    let _ = s.write_all(&erro(503, true));
+                if !permite(par) {
+                    responder_e_fechar(s, &r403);
+                } else if let Some(s) = despachar(filas, &mut vez, s) {
+                    responder_e_fechar(s, &r503);
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -341,6 +406,24 @@ pub fn iniciar(
     l: TcpListener,
     painel: Arc<Painel>,
     acesso: Acesso,
+    guarda: &Guarda,
+    parar: Arc<AtomicBool>,
+) -> io::Result<Vec<JoinHandle<()>>> {
+    iniciar_com(
+        l,
+        painel,
+        Box::new(move |origem| acesso.permite(origem.ip())),
+        guarda,
+        parar,
+    )
+}
+
+/// [`iniciar`] com a decisão de acesso dada por `permite` sobre a origem da conexão (os testes
+/// escolhem pela porta de origem, porque todos os clientes de teste vêm do mesmo IP).
+fn iniciar_com(
+    l: TcpListener,
+    painel: Arc<Painel>,
+    permite: Box<dyn Fn(SocketAddr) -> bool + Send>,
     guarda: &Guarda,
     parar: Arc<AtomicBool>,
 ) -> io::Result<Vec<JoinHandle<()>>> {
@@ -364,7 +447,7 @@ pub fn iniciar(
         std::thread::Builder::new()
             .name("http-accept".to_string())
             .stack_size(128 * 1024)
-            .spawn(move || aceitar(&l, &filas, &acesso, &batida, &parar))?,
+            .spawn(move || aceitar(&l, &filas, &*permite, &batida, &parar))?,
     );
     Ok(threads)
 }
@@ -374,6 +457,7 @@ mod testes {
     use super::*;
     use crate::envelope::{Arquivo, Pasta};
     use crate::painel::{Estado, Situacao};
+    use std::sync::atomic::AtomicUsize;
 
     fn painel() -> Painel {
         let mut s = Situacao::inicial(10);
@@ -523,6 +607,151 @@ mod testes {
             ..a
         };
         assert!(!sem.permite("127.0.0.1".parse().unwrap()));
+    }
+
+    /// Escritor de teste: cada escrita espera `espera` e aceita até `aceita` bytes (0: recusa com
+    /// `WouldBlock`, como um socket cujo cliente não lê).
+    struct Lento {
+        espera: Duration,
+        aceita: usize,
+        escritos: usize,
+    }
+
+    impl Write for Lento {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            std::thread::sleep(self.espera);
+            if self.aceita == 0 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let n = b.len().min(self.aceita);
+            self.escritos += n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Escritor for Lento {
+        fn prazo_de_escrita(&mut self, _: Duration) {}
+    }
+
+    #[test]
+    fn escrita_tem_prazo_total_e_bate() {
+        let dados = vec![7u8; 4 * 1024 * 1024];
+        // Cliente que não lê: toda escrita estoura; o prazo total corta.
+        // Cliente que lê um byte por vez: cada escrita "progride", e o prazo total corta do mesmo jeito.
+        for aceita in [0usize, 1] {
+            let mut w = Lento {
+                espera: Duration::from_millis(40),
+                aceita,
+                escritos: 0,
+            };
+            let mut batidas = 0;
+            let t = Instant::now();
+            let r = escrever_com_prazo(&mut w, &dados, Duration::from_millis(400), &mut || {
+                batidas += 1;
+            });
+            let gasto = t.elapsed();
+            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::TimedOut, "{aceita}");
+            assert!(gasto >= Duration::from_millis(400), "{gasto:?}");
+            assert!(gasto < Duration::from_millis(900), "{gasto:?}");
+            assert!(w.escritos < dados.len());
+            // Uma batida por volta: o cão de guarda não fica 400 ms sem sinal.
+            assert!(batidas >= 5, "{batidas}");
+        }
+    }
+
+    #[test]
+    fn escrita_rapida_completa_em_blocos() {
+        let dados = vec![1u8; BLOCO_ESCRITA * 3 + 5];
+        let mut w = Lento {
+            espera: Duration::ZERO,
+            aceita: usize::MAX,
+            escritos: 0,
+        };
+        let mut batidas = 0;
+        escrever_com_prazo(&mut w, &dados, Duration::from_secs(5), &mut || batidas += 1).unwrap();
+        assert_eq!(w.escritos, dados.len());
+        // 4 blocos, mais a batida final.
+        assert_eq!(batidas, 5);
+    }
+
+    #[test]
+    fn escrita_que_devolve_zero_falha() {
+        struct Zero;
+        impl Write for Zero {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Ok(0)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Escritor for Zero {
+            fn prazo_de_escrita(&mut self, _: Duration) {}
+        }
+        let r = escrever_com_prazo(&mut Zero, b"x", Duration::from_secs(1), &mut || {});
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::WriteZero);
+    }
+
+    fn lido_ate_fechar(s: &mut TcpStream) -> Vec<u8> {
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut b = Vec::new();
+        let _ = s.read_to_end(&mut b);
+        b
+    }
+
+    /// Conexões ociosas de fora das faixas não ocupam trabalhador nem fila: o `403` sai no
+    /// accept, antes de ler o cabeçalho. Todos os clientes de teste vêm do mesmo IP, e o Linux
+    /// escolhe portas de origem pares para `connect`, então nem o IP nem a porta separam os dois
+    /// grupos: a decisão é pela ordem de chegada (a fila do accept é FIFO). As `RECUSADAS`
+    /// primeiras ficam fora das faixas; a seguinte, dentro.
+    #[test]
+    fn ociosas_de_fora_nao_causam_503_a_um_cliente_permitido() {
+        const RECUSADAS: usize = 3 * (TRABALHADORES + FILA);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let parar = Arc::new(AtomicBool::new(false));
+        let guarda = Guarda::nova();
+        let vistas = Arc::new(AtomicUsize::new(0));
+        let contador = Arc::clone(&vistas);
+        let threads = iniciar_com(
+            l,
+            Arc::new(painel()),
+            Box::new(move |_| contador.fetch_add(1, Ordering::Relaxed) >= RECUSADAS),
+            &guarda,
+            Arc::clone(&parar),
+        )
+        .unwrap();
+        // Bem mais que TRABALHADORES + FILA, só abertas e mudas.
+        let mut recusadas: Vec<TcpStream> = (0..RECUSADAS)
+            .map(|_| TcpStream::connect(addr).unwrap())
+            .collect();
+        // Cliente permitido: 200, e depressa.
+        let inicio = Instant::now();
+        let mut permitido = TcpStream::connect(addr).unwrap();
+        permitido
+            .write_all(b"GET /v1/saude HTTP/1.1\r\nHost: x\r\n\r\n")
+            .unwrap();
+        let r = String::from_utf8(lido_ate_fechar(&mut permitido)).unwrap();
+        assert_eq!(status(&r), "200", "{r}");
+        assert!(
+            inicio.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            inicio.elapsed()
+        );
+        // As recusadas receberam o 403 sem mandar nada, e o servidor as fechou.
+        for s in &mut recusadas {
+            let r = String::from_utf8(lido_ate_fechar(s)).unwrap();
+            assert_eq!(status(&r), "403", "{r}");
+        }
+        assert_eq!(vistas.load(Ordering::Relaxed), RECUSADAS + 1);
+        parar.store(true, Ordering::Relaxed);
+        for t in threads {
+            t.join().unwrap();
+        }
     }
 
     #[test]

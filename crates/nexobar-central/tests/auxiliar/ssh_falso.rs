@@ -6,8 +6,10 @@
 //! - `falha`: erro de conexão no stderr e saída 255 (máquina desligada);
 //! - `lento-ms`: espera esse tanto antes de responder (máquina lenta ou travada);
 //! - `atual`: os bytes devolvidos pelo verbo `atual` (o envelope);
-//! - `saida/`: a caixa de saída; o `confirmar` lê o stdin até o EOF, compara o SHA-256 com ela e grava as linhas
-//!   recebidas em `confirmados.txt`;
+//! - `saida/`: a caixa de saída. O verbo `lote` sem argumentos lista `<nome> <bytes>` dela, em ordem de nome. O
+//!   `confirmar` lê o stdin até o EOF, compara o SHA-256 com ela, grava as linhas recebidas em `confirmados.txt` e,
+//!   no `ok`, tira o arquivo da saída (como o script de entrega). `lote-lista`, se existir, é a lista que o `lote`
+//!   imprime no lugar da real;
 //! - `confirmar-falha`: o `confirmar` cai com 255 sem responder.
 //!
 //! `-O exit` (encerrar o master) sai 0. `lote --server --sender ...` roda o `rsync --server`
@@ -66,7 +68,8 @@ fn main() {
         } else {
             comando.as_str()
         };
-        let _ = writeln!(f, "{host}\u{1f}{marca}");
+        // Uma só escrita: duas máquinas no mesmo instante não misturam as linhas.
+        let _ = f.write_all(format!("{host}\u{1f}{marca}\n").as_bytes());
     }
     if controle_master {
         std::process::exit(0);
@@ -118,6 +121,7 @@ fn main() {
                             .map(|x| format!("{x:02x}"))
                             .collect();
                         if h == sha {
+                            let _ = fs::remove_file(pasta.join("saida").join(nome));
                             println!("ok {nome}");
                         } else {
                             println!("diverge {nome}");
@@ -125,6 +129,29 @@ fn main() {
                     }
                     Err(_) => println!("ausente {nome}"),
                 }
+            }
+        }
+        "lote" if pasta.join("lote-lista").exists() => {
+            // Lista fixa (a máquina "mente" sobre os tamanhos): prova a segunda guarda do `--max-size`.
+            print!(
+                "{}",
+                fs::read_to_string(pasta.join("lote-lista")).unwrap_or_default()
+            );
+        }
+        "lote" => {
+            let mut v: Vec<(String, u64)> = fs::read_dir(pasta.join("saida"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .filter_map(|e| {
+                    let n = e.file_name().into_string().ok()?;
+                    Some((n, e.metadata().ok()?.len()))
+                })
+                .collect();
+            v.sort();
+            for (n, b) in v {
+                println!("{n} {b}");
             }
         }
         c if c.starts_with("lote --server --sender ") => {

@@ -42,6 +42,11 @@ pub struct ResumoLote {
     pub gravados: usize,
     /// Arquivos com `ok` do `confirmar`.
     pub confirmados: usize,
+    /// Arquivos que o teto de `limites.rodada_mib` deixou para a próxima rodada. Não é falha.
+    pub adiados: usize,
+    /// Os primeiros nomes dos arquivos acima de `limites.arquivo_mib`: a máquina os guarda e o
+    /// central nunca os recebe nem os confirma.
+    pub grandes: Vec<String>,
     pub erro: Option<String>,
 }
 
@@ -63,6 +68,8 @@ pub struct Situacao {
     pub lote: Option<ResumoLote>,
     /// Falha ao gravar a última leitura no `work`.
     pub gravacao: Option<String>,
+    /// Texto fixo quando a retenção do `storage` está suspensa (relógio fora do esperado).
+    pub retencao: Option<&'static str>,
     /// Cresce a cada mudança: o painel ignora uma publicação mais velha que a que já tem.
     pub versao: u64,
 }
@@ -79,6 +86,7 @@ impl Situacao {
             arquivos: None,
             lote: None,
             gravacao: None,
+            retencao: None,
             versao: 0,
         }
     }
@@ -91,11 +99,14 @@ impl Situacao {
             "recebido": self.recebido,
             "antigo": self.antigo,
             "gravacao": self.gravacao,
+            "retencao": self.retencao,
             "lote": self.lote.as_ref().map(|l| json!({
                 "fim": l.fim,
                 "ok": l.ok,
                 "gravados": l.gravados,
                 "confirmados": l.confirmados,
+                "adiados": l.adiados,
+                "grandes": l.grandes,
                 "erro": l.erro,
             })),
         })

@@ -249,16 +249,16 @@ fn config_padrao() -> Option<PathBuf> {
     nexobar_armazem::pastas::Pastas::do_ambiente().map(|p| p.config.join("central.json"))
 }
 
-fn variavel_ms(nome: &str) -> Option<std::time::Duration> {
-    std::env::var(nome)
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|&v| v > 0)
-        .map(std::time::Duration::from_millis)
+/// `nexobar central`. Não lê variável de ambiente: o binário de produção só se ajusta pela
+/// configuração.
+pub fn executar(args: &[String]) -> ExitCode {
+    executar_com(args, |_| {})
 }
 
-/// `nexobar central`.
-pub fn executar(args: &[String]) -> ExitCode {
+/// [`executar`] com um retoque dos [`Ajustes`] antes de subir. Só os binários de teste do crate
+/// o usam (`tests/auxiliar/central_teste.rs`, para o prazo curto do cão de guarda e o laço
+/// travado de propósito); o `nexobar` chama [`executar`].
+pub fn executar_com(args: &[String], retocar: impl FnOnce(&mut Ajustes)) -> ExitCode {
     let (mut caminho, mut so_uma) = (None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -308,11 +308,7 @@ pub fn executar(args: &[String]) -> ExitCode {
         std::process::abort();
     }));
     let mut aj = Ajustes::de(&cfg);
-    // Só teste: prazo curto do cão de guarda e um laço travado de propósito.
-    if let Some(g) = variavel_ms("NEXOBAR_CENTRAL_TESTE_GUARDA_MS") {
-        aj.tempos.guarda = g;
-        aj.travar = std::env::var("NEXOBAR_CENTRAL_TESTE_TRAVAR").ok();
-    }
+    retocar(&mut aj);
     if so_uma {
         return match uma_vez(cfg, aj) {
             Ok((todas, lista)) => {

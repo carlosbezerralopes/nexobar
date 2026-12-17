@@ -50,13 +50,16 @@ Regra: o serviço fica no ar enquanto o NAS estiver ligado e coleta de toda máq
 | Processo trava (deadlock, laço preso) | Cão de guarda interno: uma thread confere o batimento do laço de coleta e do HTTP e encerra o processo (exit 70) após 60 s sem batimento. O restart sobe de novo. O `healthcheck` do Docker só marca `unhealthy`, porque o restart policy do Docker não reinicia container `unhealthy`. | Teste com batimento simulado parado: o processo sai e volta. |
 | Máquina desligada, dormindo ou com SSH recusado | Cada máquina tem laço e estado próprios. Erro de uma não afeta as outras nem o HTTP. Nova tentativa a cada 60 s, sem limite. | Desligar o Latitude: as outras máquinas seguem; ele volta sozinho ao ligar. |
 | Reinício com a API vazia | A última leitura de cada máquina persiste no volume `work` e é carregada na partida, marcada como antiga até a coleta seguinte. | Reiniciar o container: `/v1/maquinas` responde na hora com os últimos dados. |
-| Disco cheio | Histórico só no `storage`, com retenção. Log do Docker com rotação (`max-size: 5m`, `max-file: 3`). Falha de escrita não derruba a coleta nem o HTTP. | — |
+| Disco cheio | Histórico só no `storage`, com retenção. O `lote` recebe só o plano: no máximo `limites.arquivo_mib` por arquivo (256) e `limites.rodada_mib` por rodada e por máquina (1024). A retenção só roda com a data do central em dia. Log do Docker com rotação (`max-size: 5m`, `max-file: 3`). Falha de escrita não derruba a coleta nem o HTTP. | Máquina com atraso maior que o teto: o `storage` cresce no máximo `rodada_mib` por `lote_s`, e o estado mostra `adiados`. Data do central 3 dias à frente do arquivo mais novo: a retenção não apaga nada e `coleta.retencao` avisa. |
 | Falta de memória no NAS | `mem_limit: 64m` no Compose, para o serviço nunca pressionar o NAS. Meta de RSS: 15 MB. | Medir RSS por 24 h na N9. |
 | Atualização da imagem | Tag com versão (sem `latest`) e troca pelo projeto no UGOS. Rollback: voltar à tag anterior. | Troca de versão sem perder os dados persistidos. |
 
 Compose (esboço; o UGOS publica pela tela Projeto):
-- uma imagem `nexobar-telemetria-central:<versão>` (binário musl estático + `openssh-client`), entregue como `.tar` em "Adicionar imagem" ou por um registro;
-- `restart: always`, `mem_limit: 64m`, `read_only: true` com `tmpfs` para `/tmp`, usuário sem root, `cap_drop: [ALL]`;
+- uma imagem `nexobar-telemetria-central:<versão>` (binário musl estático + `openssh-client` + `rsync` 3.4.0 ou mais novo), entregue como `.tar` em "Adicionar imagem" ou por um registro. O `rsync` 3.4.0 corrige as falhas de segurança divulgadas em janeiro de 2025. Confira com `rsync --version` no build da imagem;
+- `restart: always`, `init: true`, `mem_limit: 64m`, `read_only: true` com `tmpfs` para `/tmp`, usuário sem root, `cap_drop: [ALL]`;
+  - `init: true` põe um `tini` como PID 1. Ele recolhe os filhos que o central deixa para trás (o master do `ssh` com `ControlPersist` e o `rsync` morto por prazo) e repassa o `SIGTERM`. Sem ele, o binário vira PID 1 e acumula zumbis;
+  - o usuário do container precisa ter linha no `/etc/passwd` da imagem (com home gravável ou `HOME=/tmp`): o cliente `ssh` recusa rodar com um uid sem entrada ("No user exists for uid");
+  - a chave do perfil `telemetria` precisa de modo `0600` e do mesmo dono (uid) do processo do central. O `ssh` recusa chave com modo aberto e não lê chave de outro dono com `0600`. Ajuste dono e modo no host antes de subir o volume;
 - `network_mode: host` ou porta publicada só na LAN (decidir na N5 pelo que o UGOS aceita);
 - volumes: `work/nexobar-telemetria` (última leitura), `storage/telemetria` (histórico e OTel), a chave SSH só para leitura e o `known_hosts` das máquinas;
 - `healthcheck` em `/v1/saude`; logging `json-file` com rotação.
@@ -65,6 +68,18 @@ Compose (esboço; o UGOS publica pela tela Projeto):
 - Fonte configurável: `local` (o próprio `atual.json`, padrão) ou `nas` (URL da API). No `nas`, a lista de máquinas vem da API, e não do coletor por SSH do Mac.
 - O widget do Mac lê pelo app, que grava o que veio do NAS no container do widget, como faz hoje.
 - O `telemetria-workers.sh` do Mac é aposentado quando o NAS estiver estável, depois da sombra.
+
+### Teste e2e na N5
+
+Antes de ligar o central às máquinas reais, rode um teste de ponta a ponta com a mesma imagem. Ele troca os falsos do repositório (`ssh` e `rsync` falsos) pelo caminho real:
+
+1. Suba um `sshd` de teste que autentica só a chave de teste e força `command="<entregar-telemetria.sh> --estado <pasta de teste>"` (a mesma linha do `authorized_keys` que `instalar-chave-telemetria.ps1` grava, com `restrict`).
+2. Ponha na pasta de estado arquivos `AAAA-MM-DD.jsonl` e `otel-AAAA-MM-DD.jsonl` de dias anteriores, com `mtime` de mais de 10 minutos, um deles maior que `limites.arquivo_mib` e vários que passam de `limites.rodada_mib`.
+3. Rode `nexobar central --uma-vez` na imagem. O `lote` usa o `rsync` do container contra o `rrsync -ro` real da máquina (o mesmo `entregar-telemetria.sh`).
+4. Confira: `exit 0`; só os arquivos do plano chegaram ao `storage`, com `0600` e o SHA-256 igual; o arquivo grande ficou na máquina e `lote.grandes` o lista; os adiados entram na rodada seguinte; `confirmar` marcou só o que foi gravado; uma opção que o `rrsync -ro` proíbe (por exemplo `--copy-devices`) é recusada.
+5. Repita com a chave de outro dono ou com modo `0644` e com um uid sem linha no `/etc/passwd`: o `ssh` deve recusar, e o `lote` deve falhar sem derrubar o `atual` de outra máquina.
+
+Prova local desta fase (macOS, `rsync` 3.5.2, `rrsync -ro` real): sem `--max-size` o `lote` entrega os 4 arquivos de teste; com `--max-size` e o filtro, só o selecionado chega; o `--max-size` não aparece no argv que o servidor recebe (o lado receptor o aplica), e, injetado à mão no argv do servidor, o `rrsync -ro` o aceita.
 
 ## Fases
 

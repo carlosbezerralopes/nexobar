@@ -23,6 +23,11 @@ name = "nexobar-central-teste"
 path = "tests/auxiliar/central_teste.rs"
 test = false
 
+[[bin]]
+name = "nexobar-central-producao"
+path = "tests/auxiliar/central_producao.rs"
+test = false
+
 [dependencies]
 nexobar-armazem = { version = "0.0.0", path = "../nexobar-armazem" }
 nexobar-contrato = { version = "0.0.0", path = "../nexobar-contrato" }
