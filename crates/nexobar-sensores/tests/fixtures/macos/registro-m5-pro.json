@@ -1,0 +1,67 @@
+{
+ "origem": "Derivado, nao captura: a S3 ainda nao rodou no Mac. Chaves e tipos seguem HardwareSensors.swift, GPUEnergy.swift e SSDMonitor.swift; os valores dos testes do Swift (Device Utilization % 51,5; Renderer Utilization % 60) e valores plausiveis para o resto. `$dados_hex` e um CFData (o `model` do IOAccelerator vem assim, terminado em NUL).",
+ "aceleradores": [
+  {
+   "model": {
+    "$dados_hex": "4170706c65204d352050726f00"
+   },
+   "PerformanceStatistics": {
+    "Device Utilization %": 51.5,
+    "Renderer Utilization %": 60,
+    "Tiler Utilization %": 12,
+    "In use system memory": 3221225472,
+    "Alloc system memory": 6442450944
+   }
+  }
+ ],
+ "blocos": [
+  {
+   "nome": "ssd interno",
+   "Statistics": {
+    "Bytes (Read)": 52428800000,
+    "Bytes (Write)": 31457280000,
+    "Total Time (Read)": 41000000000,
+    "Total Time (Write)": 22000000000
+   },
+   "Protocol Characteristics": {
+    "Physical Interconnect Location": "Internal",
+    "Physical Interconnect": "Apple Fabric"
+   },
+   "Device Characteristics": {
+    "Product Name": "APPLE SSD AP2048Z",
+    "Medium Type": "Solid State"
+   }
+  },
+  {
+   "nome": "leitor de cartao SD (interno, mas nao e SSD)",
+   "Statistics": {
+    "Bytes (Read)": 900000000000,
+    "Bytes (Write)": 900000000000,
+    "Total Time (Read)": 1,
+    "Total Time (Write)": 1
+   },
+   "Protocol Characteristics": {
+    "Physical Interconnect Location": "Internal"
+   },
+   "Device Characteristics": {
+    "Product Name": "Built In SDXC Reader"
+   }
+  },
+  {
+   "nome": "disco externo USB",
+   "Statistics": {
+    "Bytes (Read)": 9000000000000,
+    "Bytes (Write)": 9000000000000,
+    "Total Time (Read)": 5,
+    "Total Time (Write)": 5
+   },
+   "Protocol Characteristics": {
+    "Physical Interconnect Location": "External"
+   },
+   "Device Characteristics": {
+    "Product Name": "Portable SSD T7",
+    "Medium Type": "Solid State"
+   }
+  }
+ ]
+}

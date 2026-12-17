@@ -15,12 +15,13 @@
 //! - `servico`: o serviço de telemetria. `--uma-vez` roda um passo e sai. `--sintetico` usa
 //!   sensores e provedores fictícios e exige `TELEMETRIA_DIR` e `NEXOBAR_CONFIG`, para que dado
 //!   falso nunca chegue à pasta que os visualizadores leem. Sem `--sintetico` o serviço usa os
-//!   sensores e os clientes de IA reais, no Windows (R4a, R4b, R2a a R2e) e no Linux (R2c, R3a);
-//!   no macOS recusa até a unidade R5a.
+//!   sensores e os clientes de IA reais, no Windows (R4a, R4b, R2a a R2e), no Linux (R2c, R3a) e
+//!   no macOS (R2c, R5a, R5c); em outro sistema recusa. O `/usage` do Claude roda no ConPTY do
+//!   Windows e no pty Unix do Linux e do macOS.
 //! - `--linha`, `--conky`, `--json`: leitores do `atual.json` (ver `leitor.rs`).
 //! - `estado`, `config`, `pedir`: visualizam e editam o que o contrato deixa para a CLI.
 //! - `diagnosticar-claude`: consulta real do `/usage` por conta, sob a trava `ia.claude.lock`, sem
-//!   gravar na pasta canônica (Windows e Linux).
+//!   gravar na pasta canônica (Windows, Linux e macOS).
 //! - `instalar-servico`, `desinstalar-servico`: gravam e ativam, ou param e removem, a unidade
 //!   `systemd --user` `nexobar.service` (só Linux; `--imprimir` vale em qualquer sistema).
 //!
@@ -28,7 +29,10 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
 mod claude;
 mod config;
 mod diagnostico;
@@ -36,7 +40,7 @@ mod estado;
 mod instalar_servico;
 mod leitor;
 mod pedir;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod real;
 
 use nexobar_armazem::pastas::{Pastas, So};
@@ -196,26 +200,26 @@ fn diagnosticar_claude(args: &[String]) -> ExitCode {
     )
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn provedor_claude_real() -> Result<Arc<dyn nexobar_motor::Provedor>, &'static str> {
     real::provedor_claude()
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn provedor_claude_real() -> Result<Arc<dyn nexobar_motor::Provedor>, &'static str> {
-    Err("ainda não há terminal do Claude para esta plataforma (macOS: R5a)")
+    Err("ainda não há terminal do Claude para esta plataforma")
 }
 
-/// Host e dependências reais (Windows e Linux).
-#[cfg(any(windows, target_os = "linux"))]
+/// Host e dependências reais (Windows, Linux e macOS).
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn dependencias_reais(aquecer: bool) -> Result<(String, Dependencias), &'static str> {
     let deps = real::dependencias(aquecer)?;
     Ok((real::nome_do_host(), deps))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn dependencias_reais(_aquecer: bool) -> Result<(String, Dependencias), &'static str> {
-    Err("ainda não há sensores reais para esta plataforma (macOS: R5a); use --sintetico")
+    Err("ainda não há sensores reais para esta plataforma; use --sintetico")
 }
 
 /// Pastas do ambiente, ou erro de uso para o chamador imprimir.

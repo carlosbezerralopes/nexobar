@@ -6,9 +6,14 @@
 //! exige o serviço elevado (pipe `NexoBar.Sensors.v1`, lido por `windows::pipe` e interpretado por [`protocolo`])
 //! e entra por [`SensoresWindows::com_servico_de_sensores`].
 //!
+//! No macOS, [`macos`] porta `HardwareSensors.swift`, `GPUEnergy.swift`, `MachineMonitor.swift`,
+//! `SSDMonitor.swift` e `MacTelemetry.swift`: AppleSMC, IOReport, IOKit, `IOBlockStorageDriver`,
+//! Metal e mach, com o `unsafe` isolado em `macos::sys` (`SensoresMacos`). A decodificação (chaves
+//! do AppleSMC, canais do IOReport, estatísticas do registro) é código puro e roda em qualquer sistema.
+//!
 //! A lógica de montagem (ordem e descarte de GPU, formato do `pci`, deltas, nomes de
 //! instância do PDH) é código puro e roda em qualquer sistema: [`gpu`], [`disco`], [`cpu_ram`] e [`processos`].
-//! O `unsafe` fica só em `windows`, `linux` e `nvml`.
+//! O `unsafe` fica só em `windows`, `linux`, `nvml` e `macos::sys`.
 //!
 //! Linux (`SensoresLinux`): `/proc`, `/sys` (hwmon, `block`, `bus/pci`), `statvfs` e NVML por
 //! `libloading` (opcional). Os parsers são puros ([`procfs`], [`disco_linux`]) e rodam em qualquer
@@ -18,6 +23,7 @@ pub mod cpu_ram;
 pub mod disco;
 pub mod disco_linux;
 pub mod gpu;
+pub mod macos;
 pub mod processos;
 pub mod procfs;
 pub mod protocolo;
@@ -38,3 +44,6 @@ mod linux;
 pub use linux::SensoresLinux;
 #[cfg(windows)]
 pub use windows::SensoresWindows;
+
+#[cfg(target_os = "macos")]
+pub use macos::SensoresMacos;
