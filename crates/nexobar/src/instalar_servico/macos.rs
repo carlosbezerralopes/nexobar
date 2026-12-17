@@ -128,6 +128,31 @@ pub(super) fn localizar_app(
     })
 }
 
+/// As pastas `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` de um plist já gravado por este instalador, na
+/// ordem `(telemetria, config)`. Sem as opções na chamada, a reinstalação as herda.
+pub(super) fn ambiente_do_plist(texto: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+    let valor = |chave: &str| {
+        let marca = format!("<key>{chave}</key>");
+        let mut linhas = texto.lines();
+        while let Some(l) = linhas.next() {
+            if l.trim() == marca {
+                let dentro = linhas
+                    .next()?
+                    .trim()
+                    .strip_prefix("<string>")?
+                    .strip_suffix("</string>")?;
+                let caminho = dentro
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&");
+                return caminho.starts_with('/').then(|| PathBuf::from(caminho));
+            }
+        }
+        None
+    };
+    (valor("TELEMETRIA_DIR"), valor("NEXOBAR_CONFIG"))
+}
+
 /// `gui/<uid>`: o domínio do usuário.
 pub(super) fn dominio(uid: &str) -> String {
     format!("gui/{uid}")
@@ -484,5 +509,30 @@ mod testes {
                 .contains("--modo servico")
         );
         assert!(localizar_app(None, None, &nada).is_err());
+    }
+
+    #[test]
+    fn ambiente_do_plist_volta_as_pastas_gravadas() {
+        let home = Path::new("/Users/u");
+        let p = plist(
+            Path::new("/b/x"),
+            home,
+            Some(Path::new("/t/a&b/<tel>")),
+            Some(Path::new("/t/cfg")),
+        )
+        .unwrap();
+        assert_eq!(
+            ambiente_do_plist(&p),
+            (
+                Some(PathBuf::from("/t/a&b/<tel>")),
+                Some(PathBuf::from("/t/cfg"))
+            )
+        );
+        let sem = plist(Path::new("/b/x"), home, None, None).unwrap();
+        assert_eq!(ambiente_do_plist(&sem), (None, None));
+        // Caminho relativo ou plist de outro programa não é herdado.
+        let estranho = "<key>TELEMETRIA_DIR</key>\n<string>rel</string>\n";
+        assert_eq!(ambiente_do_plist(estranho), (None, None));
+        assert_eq!(ambiente_do_plist("<key>TELEMETRIA_DIR</key>"), (None, None));
     }
 }

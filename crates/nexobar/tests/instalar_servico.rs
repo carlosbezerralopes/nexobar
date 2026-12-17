@@ -207,9 +207,19 @@ fn verificar_enxerga_as_pastas_de_ambiente() {
     let mut verificar = vec!["instalar-servico", "--verificar"];
     verificar.extend(args);
     assert_eq!(c.rodar(&verificar).status.code(), Some(0));
-    // Sem a pasta de telemetria a unidade gerada seria outra.
+    // Sem a opção, a reinstalação herda a pasta do serviço instalado: não volta para a real.
     let sem = c.rodar(&["instalar-servico", "--verificar", "--bin-dir", bin_s]);
-    assert_eq!(sem.status.code(), Some(1));
+    assert_eq!(sem.status.code(), Some(0), "{}", erro(&sem));
+    // Com outra pasta explícita, a unidade gerada seria outra.
+    let outra = c.rodar(&[
+        "instalar-servico",
+        "--verificar",
+        "--bin-dir",
+        bin_s,
+        "--telemetria-dir",
+        "/tmp/outra-pasta",
+    ]);
+    assert_eq!(outra.status.code(), Some(1));
 }
 
 #[test]

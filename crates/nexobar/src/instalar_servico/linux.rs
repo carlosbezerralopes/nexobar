@@ -83,19 +83,41 @@ pub(super) fn unidade(
     Ok(u)
 }
 
-/// As pastas `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` de uma unidade já gravada (a do nome antigo),
-/// na ordem `(telemetria, config)`. A migração as herda quando a chamada não traz as opções:
-/// sem isso, uma unidade que roda numa pasta de teste passaria a gravar na pasta real.
+/// As atribuições `CHAVE=valor` de uma linha `Environment=`: cada uma entre aspas duplas (a forma
+/// que este instalador grava) ou solta, separada por espaço (a forma comum à mão). `%%` volta a `%`.
+fn atribuicoes(resto: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    let mut r = resto.trim();
+    while !r.is_empty() {
+        let (item, fim) = match r.strip_prefix('"') {
+            Some(aberto) => match aberto.find('"') {
+                Some(i) => (&aberto[..i], &aberto[i + 1..]),
+                None => break,
+            },
+            None => match r.find(char::is_whitespace) {
+                Some(i) => (&r[..i], &r[i..]),
+                None => (r, ""),
+            },
+        };
+        v.push(item.replace("%%", "%"));
+        r = fim.trim_start();
+    }
+    v
+}
+
+/// As pastas `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` de uma unidade já gravada, na ordem
+/// `(telemetria, config)`. A reinstalação e a migração as herdam quando a chamada não traz as
+/// opções: sem isso, uma unidade que roda numa pasta de teste passaria a gravar na pasta real.
+/// Só caminho absoluto vale.
 pub(super) fn ambiente_da_unidade(texto: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+    let todas: Vec<String> = texto
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("Environment="))
+        .flat_map(atribuicoes)
+        .collect();
     let valor = |chave: &str| {
-        texto.lines().find_map(|l| {
-            let dentro = l
-                .trim()
-                .strip_prefix("Environment=\"")?
-                .strip_suffix('"')?
-                .strip_prefix(chave)?
-                .strip_prefix('=')?;
-            let caminho = dentro.replace("%%", "%");
+        todas.iter().rev().find_map(|a| {
+            let caminho = a.strip_prefix(chave)?.strip_prefix('=')?;
             caminho.starts_with('/').then(|| PathBuf::from(caminho))
         })
     };
@@ -553,6 +575,12 @@ mod testes {
         assert_eq!(cfg, Some(PathBuf::from("/t/cfg")));
         let sem = unidade(Path::new("/b/nexobar"), None, None).unwrap();
         assert_eq!(ambiente_da_unidade(&sem), (None, None));
+        // Unidade escrita à mão: sem aspas, várias atribuições na mesma linha, a última vale.
+        let a_mao = "[Service]\nEnvironment=TELEMETRIA_DIR=/t/a NEXOBAR_CONFIG=/t/c\nEnvironment=TELEMETRIA_DIR=/t/b\n";
+        assert_eq!(
+            ambiente_da_unidade(a_mao),
+            (Some(PathBuf::from("/t/b")), Some(PathBuf::from("/t/c")))
+        );
         // Ambiente com caminho relativo ou outra variável não é herdado.
         let estranha = "Environment=\"TELEMETRIA_DIR=rel\"\nEnvironment=\"OUTRA=/x\"\n";
         assert_eq!(ambiente_da_unidade(estranha), (None, None));

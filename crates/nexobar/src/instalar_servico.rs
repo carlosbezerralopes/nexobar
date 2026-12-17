@@ -26,9 +26,11 @@
 //!   `launchctl enable` e `bootstrap gui/<uid>`; com binário ou plist mudados, `bootout` antes.
 //! - Migração: se existir o nome antigo (`nexobar.service`; no macOS `com.nexobar.servico`), o
 //!   serviço antigo é parado, desabilitado e removido ANTES de o novo ser ativado: os dois
-//!   brigariam pela `servico.lock`. Sem `--telemetria-dir` e `--config-dir`, a unidade nova herda
-//!   as pastas `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` da antiga (Linux). A telemetria e o
-//!   `servico.json` nunca são tocados.
+//!   brigariam pela `servico.lock`. A telemetria e o `servico.json` nunca são tocados.
+//! - Pastas: sem `--telemetria-dir` e `--config-dir`, o serviço herda `TELEMETRIA_DIR` e
+//!   `NEXOBAR_CONFIG` do que já está instalado (o nome novo; na migração, o antigo). Assim um
+//!   serviço que roda numa pasta de teste (a sombra do `telemetria.sh`) não volta para a pasta
+//!   real ao ser reinstalado ou migrado. Para trocar as pastas, passe as opções.
 //! - Rodar de novo com o mesmo binário e as mesmas opções não muda nada (idempotente).
 //! - `--imprimir`: escreve a unidade (ou o plist) na saída e não toca no sistema; `--para` escolhe
 //!   a plataforma do texto e vale em qualquer sistema.
@@ -37,7 +39,7 @@
 //!   não consulta o gerenciador.
 //! - `--sem-ativar`: grava e vincula, sem ativar.
 //! - `--telemetria-dir` e `--config-dir`: pastas absolutas que viram `TELEMETRIA_DIR` e
-//!   `NEXOBAR_CONFIG` do serviço (a sombra do `telemetria.sh` roda assim, fora da pasta real).
+//!   `NEXOBAR_CONFIG` do serviço.
 //! - `--modo servico` (padrão): só o serviço, sem app nem barra. `--modo completo` (macOS):
 //!   o mesmo serviço, com o `NexoBar.app` exigido no `~/Applications`, no `/Applications` ou em
 //!   `--app`; o app continua instalado como hoje (extrair o zip e abrir). No Linux não há app, e
@@ -207,6 +209,51 @@ fn pasta_das_unidades() -> Option<PathBuf> {
         None => home()?.join(".config"),
     };
     Some(base.join("systemd").join("user"))
+}
+
+/// As pastas `TELEMETRIA_DIR` e `NEXOBAR_CONFIG` do serviço: a opção da chamada manda; sem ela,
+/// vale a da unidade (ou do plist) já instalada, a nova primeiro e, na migração, a antiga. Sem
+/// isso, reinstalar sem opções devolveria à pasta real um serviço que roda numa pasta de teste.
+/// `ler` extrai `(telemetria, config)` do texto de um arquivo instalado.
+fn pastas_do_ambiente(
+    o: &Opcoes,
+    instalados: &[&Path],
+    ler: fn(&str) -> (Option<PathBuf>, Option<PathBuf>),
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let herdadas: Vec<_> = instalados
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .map(|t| ler(&t))
+        .collect();
+    let tel = o
+        .telemetria_dir
+        .clone()
+        .or_else(|| herdadas.iter().find_map(|(t, _)| t.clone()));
+    let cfg = o
+        .config_dir
+        .clone()
+        .or_else(|| herdadas.iter().find_map(|(_, c)| c.clone()));
+    (tel, cfg)
+}
+
+/// Conta as pastas que a chamada herdou em vez de receber por opção.
+fn avisar_heranca(o: &Opcoes, tel: Option<&Path>, cfg: Option<&Path>) {
+    if o.telemetria_dir.is_none()
+        && let Some(p) = tel
+    {
+        println!(
+            "TELEMETRIA_DIR herdado do serviço já instalado: {}",
+            p.display()
+        );
+    }
+    if o.config_dir.is_none()
+        && let Some(p) = cfg
+    {
+        println!(
+            "NEXOBAR_CONFIG herdado do serviço já instalado: {}",
+            p.display()
+        );
+    }
 }
 
 fn texto_do_servico(
@@ -499,40 +546,18 @@ fn instalar_linux(o: &Opcoes, exe: &Path, bin_destino: &Path) -> ExitCode {
     };
     let destino = pasta.join(linux::UNIDADE);
     let antigo = pasta.join(linux::UNIDADE_ANTIGA);
+    let (tel, cfg) = pastas_do_ambiente(o, &[&destino, &antigo], linux::ambiente_da_unidade);
+    let texto = match linux::unidade(bin_destino, tel.as_deref(), cfg.as_deref()) {
+        Ok(t) => t,
+        Err(m) => return uso_invalido(&m),
+    };
     if o.verificar {
-        let texto = match linux::unidade(
-            bin_destino,
-            o.telemetria_dir.as_deref(),
-            o.config_dir.as_deref(),
-        ) {
-            Ok(t) => t,
-            Err(m) => return uso_invalido(&m),
-        };
         return relatar(
             &destino,
             &divergencias(&destino, &texto, exe, bin_destino, &antigo),
         );
     }
-    // A unidade antiga pode rodar numa pasta de teste: sem as opções, a nova herda as pastas dela.
-    let (tel_antiga, cfg_antiga) = std::fs::read_to_string(&antigo)
-        .map(|t| linux::ambiente_da_unidade(&t))
-        .unwrap_or_default();
-    if o.telemetria_dir.is_none()
-        && let Some(p) = &tel_antiga
-    {
-        println!("TELEMETRIA_DIR herdado da unidade antiga: {}", p.display());
-    }
-    if o.config_dir.is_none()
-        && let Some(p) = &cfg_antiga
-    {
-        println!("NEXOBAR_CONFIG herdado da unidade antiga: {}", p.display());
-    }
-    let tel = o.telemetria_dir.clone().or(tel_antiga);
-    let cfg = o.config_dir.clone().or(cfg_antiga);
-    let texto = match linux::unidade(bin_destino, tel.as_deref(), cfg.as_deref()) {
-        Ok(t) => t,
-        Err(m) => return uso_invalido(&m),
-    };
+    avisar_heranca(o, tel.as_deref(), cfg.as_deref());
     // Antes de gravar qualquer coisa: sem gerenciador respondendo, nada fica pela metade.
     let vincular = match arquivo_a_vincular(&pasta, &destino) {
         Ok(v) => v,
@@ -606,12 +631,8 @@ fn instalar_macos(o: &Opcoes, exe: &Path, bin_destino: &Path, home: &Path) -> Ex
     let agentes = home.join("Library").join("LaunchAgents");
     let destino = agentes.join(macos::arquivo_do_plist(macos::ROTULO));
     let antigo = agentes.join(macos::arquivo_do_plist(macos::ROTULO_ANTIGO));
-    let texto = match macos::plist(
-        bin_destino,
-        home,
-        o.telemetria_dir.as_deref(),
-        o.config_dir.as_deref(),
-    ) {
+    let (tel, cfg) = pastas_do_ambiente(o, &[&destino, &antigo], macos::ambiente_do_plist);
+    let texto = match macos::plist(bin_destino, home, tel.as_deref(), cfg.as_deref()) {
         Ok(t) => t,
         Err(m) => return uso_invalido(&m),
     };
@@ -626,6 +647,7 @@ fn instalar_macos(o: &Opcoes, exe: &Path, bin_destino: &Path, home: &Path) -> Ex
             &divergencias(&destino, &texto, exe, bin_destino, &antigo),
         );
     }
+    avisar_heranca(o, tel.as_deref(), cfg.as_deref());
     let uid = match uid() {
         Ok(u) => u,
         Err(m) => return falha(&m),
@@ -1084,6 +1106,44 @@ mod testes {
         // Unidade diferente.
         let d = divergencias(&unit, "outra\n", &exe, &bin, &base.join("nada"));
         assert_eq!(d.len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pastas_do_ambiente_opcao_manda_depois_a_unidade_nova_depois_a_antiga() {
+        let base = temporaria("heranca");
+        let (nova, antiga) = (base.join("nova.service"), base.join("antiga.service"));
+        let unidade =
+            |tel: &str| linux::unidade(Path::new("/b/x"), Some(Path::new(tel)), None).unwrap();
+        let sem_opcoes = Opcoes::default();
+        let ler = linux::ambiente_da_unidade;
+        // Nada instalado: sem pastas.
+        assert_eq!(
+            pastas_do_ambiente(&sem_opcoes, &[&nova, &antiga], ler),
+            (None, None)
+        );
+        // Só a antiga (migração): herda dela.
+        std::fs::write(&antiga, unidade("/t/antiga")).unwrap();
+        let (tel, cfg) = pastas_do_ambiente(&sem_opcoes, &[&nova, &antiga], ler);
+        assert_eq!((tel, cfg), (Some(PathBuf::from("/t/antiga")), None));
+        // A nova tem prioridade sobre a antiga.
+        std::fs::write(&nova, unidade("/t/nova")).unwrap();
+        let (tel, _) = pastas_do_ambiente(&sem_opcoes, &[&nova, &antiga], ler);
+        assert_eq!(tel, Some(PathBuf::from("/t/nova")));
+        // A opção da chamada vence as duas, e cada pasta é independente.
+        let com = Opcoes {
+            telemetria_dir: Some(PathBuf::from("/t/opcao")),
+            config_dir: Some(PathBuf::from("/c/opcao")),
+            ..Opcoes::default()
+        };
+        let (tel, cfg) = pastas_do_ambiente(&com, &[&nova, &antiga], ler);
+        assert_eq!(
+            (tel, cfg),
+            (
+                Some(PathBuf::from("/t/opcao")),
+                Some(PathBuf::from("/c/opcao"))
+            )
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }
