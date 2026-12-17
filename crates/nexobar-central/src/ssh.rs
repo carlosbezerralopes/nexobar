@@ -89,7 +89,8 @@ pub(crate) fn texto_e(c: &Config, m: &Maquina, conexao: Duration, atual: Duratio
     partes.join(" ")
 }
 
-#[cfg(test)]
+// Fixtures POSIX (`/w`, `/c/id`): ver `config::testes`.
+#[cfg(all(test, unix))]
 mod testes {
     use super::*;
 

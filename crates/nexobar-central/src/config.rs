@@ -345,7 +345,8 @@ impl Tempos {
     }
 }
 
-#[cfg(test)]
+// Fixtures POSIX (`/dados/work`): no Windows `Path::is_absolute` as recusa, e o central é só Unix.
+#[cfg(all(test, unix))]
 mod testes {
     use super::*;
 

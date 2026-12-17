@@ -8,6 +8,10 @@
 //! `lote` e `confirmar` do script de entrega), guarda a última leitura no `work` e o histórico
 //! no `storage`, e serve uma API HTTP só de leitura.
 //!
+//! Só em Unix: usa `ControlMaster` do OpenSSH, `rsync` e caminhos POSIX. O crate compila no
+//! Windows (o `cargo clippy --workspace` o cobre), mas o `nexobar` do Windows não o inclui e os
+//! testes de `config`, `ssh` e da gravação do lote são só Unix.
+//!
 //! Threads: por máquina, uma do `atual` e uma do `lote` (independentes entre si e das outras
 //! máquinas); o accept do HTTP e um pool fixo; o cão de guarda. Todas batem no cão de guarda;
 //! 60 s sem batida de qualquer uma encerra o processo com o código 70.

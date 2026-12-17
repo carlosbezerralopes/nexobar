@@ -384,7 +384,6 @@ pub(crate) fn laco(ctx: &Contexto, maq: &Maq, batida: &Batida, uma_vez: bool) {
 #[cfg(test)]
 mod testes {
     use super::*;
-    use crate::guarda::Guarda;
 
     #[test]
     fn nomes() {
@@ -446,6 +445,9 @@ mod testes {
         let _ = fs::remove_dir_all(&raiz);
     }
 
+    // No Windows, `File::open(origem)?.sync_all()` (FlushFileBuffers num handle só de leitura)
+    // dá PermissionDenied: o central só roda em Unix, então o teste também.
+    #[cfg(unix)]
     #[test]
     fn grava_so_nomes_validos_e_nao_sobrescreve() {
         let raiz =
@@ -460,7 +462,7 @@ mod testes {
         fs::write(rec.join("lixo.txt"), b"x").unwrap();
         fs::create_dir_all(maq.join("telemetria")).unwrap();
         fs::write(maq.join("telemetria/2026-12-02.jsonl"), b"velho\n").unwrap();
-        let g = Guarda::nova();
+        let g = crate::guarda::Guarda::nova();
         let b = g.registrar("t");
         let (gravados, falhas) = gravar_recebidos(&rec, &maq, &b).unwrap();
         let nomes: Vec<&str> = gravados.iter().map(|x| x.nome.as_str()).collect();

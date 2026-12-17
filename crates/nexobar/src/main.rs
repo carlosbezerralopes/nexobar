@@ -26,7 +26,8 @@
 //! - `instalar-servico`, `desinstalar-servico`: gravam e ativam, ou param e removem, a unidade
 //!   `systemd --user` `nexobar.service` (só Linux; `--imprimir` vale em qualquer sistema).
 //! - `central`: coleta central da telemetria por SSH e API HTTP só de leitura (crate
-//!   `nexobar-central`; códigos de saída próprios, 70 = cão de guarda).
+//!   `nexobar-central`; códigos de saída próprios, 70 = cão de guarda). Só em Unix: usa
+//!   `ControlMaster` do OpenSSH, `rsync` e caminhos POSIX. No Windows o subcomando sai com 2.
 //!
 //! Códigos de saída: 0 ok, 1 falha de E/S ou dado inválido, 2 uso, 3 serviço já em execução.
 
@@ -255,7 +256,16 @@ fn main() -> ExitCode {
         Some("diagnosticar-claude") => diagnosticar_claude(resto),
         Some("instalar-servico") => instalar_servico::executar(resto),
         Some("desinstalar-servico") => instalar_servico::desinstalar(resto),
+        #[cfg(unix)]
         Some("central") => nexobar_central::executar(resto),
+        #[cfg(not(unix))]
+        Some("central") => {
+            eprintln!(
+                "nexobar central: o modo central só roda em Unix (imagem do NAS, Linux); \
+                 neste sistema ele não está disponível"
+            );
+            ExitCode::from(2)
+        }
         _ => {
             eprintln!("{USO}");
             ExitCode::from(2)
