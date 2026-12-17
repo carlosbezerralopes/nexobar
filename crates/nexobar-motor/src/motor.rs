@@ -736,6 +736,12 @@ impl Motor {
                 novas.push(conta);
             }
         }
+        let agora = self.relogio.epoch();
+        for p in &provedores {
+            for aviso in p.drenar_avisos() {
+                self.log(agora, "INFO", &aviso);
+            }
+        }
         // `salvas` só vale na primeira descoberta; contas que ficaram para trás somem.
         self.contas = novas;
         self.estado_sujo = true;
