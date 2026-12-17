@@ -36,22 +36,36 @@ fn main() {
         if a == "-i"
             && let Some(c) = args.get(i + 1)
         {
-            controle = PathBuf::from(c).parent().map(PathBuf::from).unwrap_or_default();
+            controle = PathBuf::from(c)
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_default();
         }
-        i += if a.len() == 2 && COM_VALOR.contains(letra) { 2 } else { 1 };
+        i += if a.len() == 2 && COM_VALOR.contains(letra) {
+            2
+        } else {
+            1
+        };
     }
     let host = args
         .get(i)
         .map(|d| d.rsplit('@').next().unwrap_or_default().to_string())
         .unwrap_or_default();
-    let resto: Vec<String> = args.get(i + 1..).map(<[String]>::to_vec).unwrap_or_default();
+    let resto: Vec<String> = args
+        .get(i + 1..)
+        .map(<[String]>::to_vec)
+        .unwrap_or_default();
     let comando = resto.join(" ");
     if let Ok(mut f) = OpenOptions::new()
         .create(true)
         .append(true)
         .open(controle.join("registro.txt"))
     {
-        let marca = if controle_master { "-O exit" } else { comando.as_str() };
+        let marca = if controle_master {
+            "-O exit"
+        } else {
+            comando.as_str()
+        };
         let _ = writeln!(f, "{host}\u{1f}{marca}");
     }
     if controle_master {
@@ -94,7 +108,10 @@ fn main() {
                 };
                 match fs::read(pasta.join("saida").join(nome)) {
                     Ok(b) => {
-                        let h: String = Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect();
+                        let h: String = Sha256::digest(&b)
+                            .iter()
+                            .map(|x| format!("{x:02x}"))
+                            .collect();
                         if h == sha {
                             println!("ok {nome}");
                         } else {

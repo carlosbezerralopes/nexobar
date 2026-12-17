@@ -99,9 +99,13 @@ fn preparar(cfg: Config, aj: &Ajustes) -> std::io::Result<(Arc<Contexto>, Vec<Ar
     nexobar_armazem::pastas::criar_pasta(&cfg.sockets)?;
     let mut iniciais = Vec::new();
     for m in &cfg.maquinas {
-        let s = work::carregar(&cfg.work, &m.nome, agora).unwrap_or_else(|| Situacao::inicial(agora));
+        let s =
+            work::carregar(&cfg.work, &m.nome, agora).unwrap_or_else(|| Situacao::inicial(agora));
         if s.antigo {
-            log::registrar(&format!("{}: última leitura carregada do work (antiga)", m.nome));
+            log::registrar(&format!(
+                "{}: última leitura carregada do work (antiga)",
+                m.nome
+            ));
         }
         iniciais.push((m.nome.clone(), s));
     }
@@ -123,7 +127,10 @@ fn preparar(cfg: Config, aj: &Ajustes) -> std::io::Result<(Arc<Contexto>, Vec<Ar
 }
 
 fn lancar(nome: String, f: impl FnOnce() + Send + 'static) -> std::io::Result<JoinHandle<()>> {
-    std::thread::Builder::new().name(nome).stack_size(PILHA).spawn(f)
+    std::thread::Builder::new()
+        .name(nome)
+        .stack_size(PILHA)
+        .spawn(f)
 }
 
 impl Central {
@@ -160,7 +167,11 @@ impl Central {
                 })?);
             }
         }
-        threads.push(guarda.vigiar(aj.tempos.guarda, Arc::clone(&ctx.parar), Arc::clone(&aj.ao_vencer))?);
+        threads.push(guarda.vigiar(
+            aj.tempos.guarda,
+            Arc::clone(&ctx.parar),
+            Arc::clone(&aj.ao_vencer),
+        )?);
         log::registrar(&format!(
             "no ar em {endereco}, {} máquinas",
             ctx.cfg.maquinas.len()
@@ -209,15 +220,17 @@ pub fn uma_vez(cfg: Config, aj: Ajustes) -> std::io::Result<(bool, Vec<u8>)> {
             }
         })?);
     }
-    let vigia = guarda.vigiar(aj.tempos.guarda, Arc::clone(&ctx.parar), Arc::clone(&aj.ao_vencer))?;
+    let vigia = guarda.vigiar(
+        aj.tempos.guarda,
+        Arc::clone(&ctx.parar),
+        Arc::clone(&aj.ao_vencer),
+    )?;
     for t in threads {
         let _ = t.join();
     }
     ctx.parar.store(true, Ordering::Relaxed);
     let _ = vigia.join();
-    let todas = maqs
-        .iter()
-        .all(|m| m.estado() == painel::Estado::Conectado);
+    let todas = maqs.iter().all(|m| m.estado() == painel::Estado::Conectado);
     Ok((todas, ctx.painel.lista().corpo.clone()))
 }
 
@@ -258,10 +271,15 @@ pub fn executar(args: &[String]) -> ExitCode {
         eprintln!("nexobar central: sem --config e sem pasta de configuração (defina HOME)");
         return ExitCode::from(2);
     };
-    let bytes = match nexobar_armazem::atomico::ler_limitado(&caminho, config::TAM_CONFIG as usize) {
+    let bytes = match nexobar_armazem::atomico::ler_limitado(&caminho, config::TAM_CONFIG as usize)
+    {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("nexobar central: {} ilegível ({:?})", caminho.display(), e.kind());
+            eprintln!(
+                "nexobar central: {} ilegível ({:?})",
+                caminho.display(),
+                e.kind()
+            );
             return ExitCode::from(2);
         }
     };
@@ -290,7 +308,11 @@ pub fn executar(args: &[String]) -> ExitCode {
             Ok((todas, lista)) => {
                 use std::io::Write;
                 let _ = std::io::stdout().write_all(&lista);
-                if todas { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                if todas {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
             }
             Err(e) => {
                 eprintln!("nexobar central: {:?}", e.kind());

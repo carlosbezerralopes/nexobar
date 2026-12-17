@@ -31,7 +31,10 @@ fn main() {
     {
         let _ = writeln!(f, "{}", args.join("\u{1f}"));
     }
-    let Some(origem) = args.iter().find(|a| a.ends_with(':') && !a.starts_with('-')) else {
+    let Some(origem) = args
+        .iter()
+        .find(|a| a.ends_with(':') && !a.starts_with('-'))
+    else {
         eprintln!("rsync falso: sem origem");
         std::process::exit(1);
     };

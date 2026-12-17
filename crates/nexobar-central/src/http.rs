@@ -1,7 +1,8 @@
 //! HTTP/1.1 mínimo, só leitura, na biblioteca padrão.
 //!
 //! - Uma thread de accept (listener não bloqueante, em fatias que batem no cão de guarda) e um
-//!   pool fixo de [`TRABALHADORES`] com fila de [`FILA`] conexões. Fila cheia: `503` e fecha.
+//!   pool fixo de [`TRABALHADORES`], cada um com fila própria (sem trava entre eles, para que
+//!   todos batam); [`FILA`] conexões à espera no total. Filas cheias: `503` e fecha.
 //! - Uma requisição por conexão (`Connection: close`). Só `GET` e `HEAD`; corpo na requisição
 //!   recusa (`400`). Cabeçalho até [`CABECALHO_MAX`] bytes e [`CAMPOS_MAX`] campos (`431`).
 //!   Prazo total de leitura de [`PRAZO_CONEXAO`] por conexão (`408`).
@@ -15,9 +16,9 @@ use crate::painel::{Painel, Resposta};
 use nexobar_remotos::nome_valido;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -75,7 +76,9 @@ fn montar(codigo: u16, etag: Option<&str>, corpo: &[u8], com_corpo: bool) -> Vec
     if codigo == 405 {
         r.push_str("Allow: GET, HEAD\r\n");
     }
-    r.push_str("Cache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
+    r.push_str(
+        "Cache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+    );
     let mut b = r.into_bytes();
     if com_corpo && codigo != 304 {
         b.extend_from_slice(corpo);
@@ -94,9 +97,10 @@ pub fn erro(codigo: u16, com_corpo: bool) -> Vec<u8> {
 
 /// O `If-None-Match` casa com `etag`? Aceita lista, `*` e `W/` (comparação fraca).
 pub fn casa(if_none_match: &str, etag: &str) -> bool {
-    if_none_match.split(',').map(str::trim).any(|t| {
-        t == "*" || t.strip_prefix("W/").unwrap_or(t) == etag
-    })
+    if_none_match
+        .split(',')
+        .map(str::trim)
+        .any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == etag)
 }
 
 /// Requisição já lida.
@@ -120,7 +124,14 @@ fn analisar(cab: &[u8]) -> Result<Pedido<'_>, (u16, bool)> {
     };
     let head = metodo == "HEAD";
     if versao != "HTTP/1.1" && versao != "HTTP/1.0" {
-        return Err((if versao.starts_with("HTTP/") { 505 } else { 400 }, !head));
+        return Err((
+            if versao.starts_with("HTTP/") {
+                505
+            } else {
+                400
+            },
+            !head,
+        ));
     }
     if metodo.is_empty() || !metodo.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err((400, true));
@@ -142,7 +153,11 @@ fn analisar(cab: &[u8]) -> Result<Pedido<'_>, (u16, bool)> {
             return Err((431, !head));
         }
         let (nome, valor) = l.split_once(':').ok_or((400, !head))?;
-        if nome.is_empty() || nome.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+        if nome.is_empty()
+            || nome
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        {
             return Err((400, !head));
         }
         let valor = valor.trim();
@@ -226,7 +241,13 @@ fn ler_cabecalho(s: &mut TcpStream, batida: &Batida) -> Result<Vec<u8>, Option<u
                     return Err(Some(431));
                 }
             }
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
             Err(_) => return Err(None),
         }
     }
@@ -256,16 +277,15 @@ fn atender(mut s: TcpStream, permite: bool, painel: &Painel, batida: &Batida) {
     }
 }
 
-type Fila = Arc<Mutex<Receiver<(TcpStream, bool)>>>;
-
-fn trabalhador(rx: &Fila, painel: &Painel, batida: &Batida, parar: &AtomicBool) {
+fn trabalhador(
+    rx: &Receiver<(TcpStream, bool)>,
+    painel: &Painel,
+    batida: &Batida,
+    parar: &AtomicBool,
+) {
     while !parar.load(Ordering::Relaxed) {
         batida.bater();
-        let item = {
-            let Ok(r) = rx.lock() else { return };
-            r.recv_timeout(Duration::from_millis(500))
-        };
-        match item {
+        match rx.recv_timeout(Duration::from_millis(500)) {
             Ok((s, permite)) => atender(s, permite, painel, batida),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -273,13 +293,37 @@ fn trabalhador(rx: &Fila, painel: &Painel, batida: &Batida, parar: &AtomicBool) 
     }
 }
 
-fn aceitar(l: &TcpListener, tx: &SyncSender<(TcpStream, bool)>, acesso: &Acesso, batida: &Batida, parar: &AtomicBool) {
+/// Entrega a conexão à primeira fila com vaga, a partir de `vez` (rodízio).
+fn despachar(
+    filas: &[SyncSender<(TcpStream, bool)>],
+    vez: &mut usize,
+    mut item: (TcpStream, bool),
+) -> Option<TcpStream> {
+    for _ in 0..filas.len() {
+        let i = *vez % filas.len();
+        *vez = vez.wrapping_add(1);
+        match filas[i].try_send(item) {
+            Ok(()) => return None,
+            Err(TrySendError::Full(x) | TrySendError::Disconnected(x)) => item = x,
+        }
+    }
+    Some(item.0)
+}
+
+fn aceitar(
+    l: &TcpListener,
+    filas: &[SyncSender<(TcpStream, bool)>],
+    acesso: &Acesso,
+    batida: &Batida,
+    parar: &AtomicBool,
+) {
+    let mut vez = 0;
     while !parar.load(Ordering::Relaxed) {
         batida.bater();
         match l.accept() {
             Ok((s, par)) => {
                 let permite = acesso.permite(par.ip());
-                if let Err(TrySendError::Full((mut s, _))) = tx.try_send((s, permite)) {
+                if let Some(mut s) = despachar(filas, &mut vez, (s, permite)) {
                     let _ = s.set_nonblocking(true);
                     let _ = s.write_all(&erro(503, true));
                 }
@@ -301,11 +345,12 @@ pub fn iniciar(
     parar: Arc<AtomicBool>,
 ) -> io::Result<Vec<JoinHandle<()>>> {
     l.set_nonblocking(true)?;
-    let (tx, rx) = mpsc::sync_channel(FILA);
-    let rx: Fila = Arc::new(Mutex::new(rx));
     let mut threads = Vec::new();
+    let mut filas = Vec::new();
     for i in 0..TRABALHADORES {
-        let (rx, painel, parar) = (Arc::clone(&rx), Arc::clone(&painel), Arc::clone(&parar));
+        let (tx, rx) = mpsc::sync_channel(FILA / TRABALHADORES);
+        filas.push(tx);
+        let (painel, parar) = (Arc::clone(&painel), Arc::clone(&parar));
         let batida = guarda.registrar(&format!("http-{i}"));
         threads.push(
             std::thread::Builder::new()
@@ -319,7 +364,7 @@ pub fn iniciar(
         std::thread::Builder::new()
             .name("http-accept".to_string())
             .stack_size(128 * 1024)
-            .spawn(move || aceitar(&l, &tx, &acesso, &batida, &parar))?,
+            .spawn(move || aceitar(&l, &filas, &acesso, &batida, &parar))?,
     );
     Ok(threads)
 }
@@ -380,7 +425,10 @@ mod testes {
         let corpo = r.split("\r\n\r\n").nth(1).unwrap();
         let v: serde_json::Value = serde_json::from_str(corpo).unwrap();
         assert_eq!(v["nome"], "note");
-        assert_eq!(cabecalho(&r, "Content-Length").unwrap(), corpo.len().to_string());
+        assert_eq!(
+            cabecalho(&r, "Content-Length").unwrap(),
+            corpo.len().to_string()
+        );
     }
 
     #[test]
@@ -389,7 +437,10 @@ mod testes {
         let g = pedir(&p, "GET /v1/maquinas HTTP/1.1\r\n\r\n");
         let h = pedir(&p, "HEAD /v1/maquinas HTTP/1.1\r\n\r\n");
         assert_eq!(status(&h), "200");
-        assert_eq!(cabecalho(&h, "Content-Length"), cabecalho(&g, "Content-Length"));
+        assert_eq!(
+            cabecalho(&h, "Content-Length"),
+            cabecalho(&g, "Content-Length")
+        );
         assert_eq!(cabecalho(&h, "ETag"), cabecalho(&g, "ETag"));
         assert!(h.ends_with("\r\n\r\n"));
     }
@@ -406,13 +457,19 @@ mod testes {
             format!("\"x\", {etag}"),
             "*".to_string(),
         ] {
-            let r = pedir(&p, &format!("GET /v1/maquinas/note HTTP/1.1\r\nIf-None-Match: {inm}\r\n\r\n"));
+            let r = pedir(
+                &p,
+                &format!("GET /v1/maquinas/note HTTP/1.1\r\nIf-None-Match: {inm}\r\n\r\n"),
+            );
             assert_eq!(status(&r), "304", "{inm}");
             assert!(r.ends_with("\r\n\r\n"));
             assert_eq!(cabecalho(&r, "ETag"), Some(etag.as_str()));
             assert_eq!(cabecalho(&r, "Content-Length"), None);
         }
-        let r = pedir(&p, "GET /v1/maquinas/note HTTP/1.1\r\nIf-None-Match: \"outro\"\r\n\r\n");
+        let r = pedir(
+            &p,
+            "GET /v1/maquinas/note HTTP/1.1\r\nIf-None-Match: \"outro\"\r\n\r\n",
+        );
         assert_eq!(status(&r), "200");
         // ETag global diferente do da máquina.
         let l = pedir(&p, "GET /v1/maquinas HTTP/1.1\r\n\r\n");
@@ -431,7 +488,10 @@ mod testes {
             ("get /v1/saude HTTP/1.1\r\n\r\n", "400"),
             ("GET v1/saude HTTP/1.1\r\n\r\n", "400"),
             ("GET /v1/saude HTTP/1.1\r\nContent-Length: 5\r\n\r\n", "400"),
-            ("GET /v1/saude HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", "400"),
+            (
+                "GET /v1/saude HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+                "400",
+            ),
             ("GET /v1/saude HTTP/1.1\r\nsem dois pontos\r\n\r\n", "400"),
             ("\u{1}\r\n\r\n", "400"),
         ] {
@@ -443,7 +503,10 @@ mod testes {
         let muitos: String = (0..=CAMPOS_MAX).map(|i| format!("X-{i}: a\r\n")).collect();
         let r = pedir(&p, &format!("GET /v1/saude HTTP/1.1\r\n{muitos}\r\n"));
         assert_eq!(status(&r), "431");
-        assert_eq!(status(&String::from_utf8(responder(&p, &[0xff, 0xfe])).unwrap()), "400");
+        assert_eq!(
+            status(&String::from_utf8(responder(&p, &[0xff, 0xfe])).unwrap()),
+            "400"
+        );
     }
 
     #[test]

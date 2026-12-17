@@ -309,7 +309,8 @@ mod testes {
         assert_eq!(v["arquivos"]["estado.json"], "invalido");
         assert_eq!(v["atual"]["ts"], 5);
         assert!(v["ia"].is_null() && v["estado"].is_null());
-        let vazio: Value = serde_json::from_slice(&corpo_maquina("x", &Situacao::inicial(1))).unwrap();
+        let vazio: Value =
+            serde_json::from_slice(&corpo_maquina("x", &Situacao::inicial(1))).unwrap();
         assert!(vazio["atual"].is_null() && vazio["arquivos"].is_null());
     }
 

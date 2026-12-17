@@ -161,7 +161,9 @@ fn caminho_simples(campo: &str, p: &Path) -> Result<(), String> {
     if s.chars()
         .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '\\' | '`'))
     {
-        return Err(format!("{campo}: sem espaço, aspas, barra invertida nem controle"));
+        return Err(format!(
+            "{campo}: sem espaço, aspas, barra invertida nem controle"
+        ));
     }
     Ok(())
 }
@@ -213,7 +215,8 @@ pub fn ler(bytes: &[u8]) -> Result<Config, String> {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Err("arquivo com BOM; use UTF-8 sem BOM".to_string());
     }
-    let b: Bruto = serde_json::from_slice(bytes).map_err(|e| format!("JSON fora do esquema: {e}"))?;
+    let b: Bruto =
+        serde_json::from_slice(bytes).map_err(|e| format!("JSON fora do esquema: {e}"))?;
     if b.v != 1 {
         return Err(format!("v: {} (só a versão 1 existe)", b.v));
     }
@@ -392,25 +395,67 @@ mod testes {
             ("v", Box::new(|v| v["v"] = 2.into())),
             ("desconhecida", Box::new(|v| v["extra"] = 1.into())),
             ("escuta", Box::new(|v| v["escuta"] = "8790".into())),
-            ("clientes vazio", Box::new(|v| v["clientes"] = serde_json::json!([]))),
-            ("faixa", Box::new(|v| v["clientes"] = serde_json::json!(["10.0.0.0/33"]))),
+            (
+                "clientes vazio",
+                Box::new(|v| v["clientes"] = serde_json::json!([])),
+            ),
+            (
+                "faixa",
+                Box::new(|v| v["clientes"] = serde_json::json!(["10.0.0.0/33"])),
+            ),
             ("work relativo", Box::new(|v| v["work"] = "dados".into())),
             ("work com espaço", Box::new(|v| v["work"] = "/a b".into())),
-            ("work = storage", Box::new(|v| v["work"] = "/dados/storage".into())),
-            ("work dentro", Box::new(|v| v["work"] = "/dados/storage/w".into())),
-            ("sockets longo", Box::new(|v| v["sockets"] = format!("/{}", "s".repeat(40)).into())),
+            (
+                "work = storage",
+                Box::new(|v| v["work"] = "/dados/storage".into()),
+            ),
+            (
+                "work dentro",
+                Box::new(|v| v["work"] = "/dados/storage/w".into()),
+            ),
+            (
+                "sockets longo",
+                Box::new(|v| v["sockets"] = format!("/{}", "s".repeat(40)).into()),
+            ),
             ("ssh", Box::new(|v| v["ssh"] = "ssh -v".into())),
-            ("atual_s", Box::new(|v| v["intervalos"] = serde_json::json!({"atual_s": 1}))),
-            ("lote_s", Box::new(|v| v["intervalos"] = serde_json::json!({"lote_s": 10}))),
-            ("prazos", Box::new(|v| v["prazos"] = serde_json::json!({"conexao_s": 20, "atual_s": 20}))),
+            (
+                "atual_s",
+                Box::new(|v| v["intervalos"] = serde_json::json!({"atual_s": 1})),
+            ),
+            (
+                "lote_s",
+                Box::new(|v| v["intervalos"] = serde_json::json!({"lote_s": 10})),
+            ),
+            (
+                "prazos",
+                Box::new(|v| v["prazos"] = serde_json::json!({"conexao_s": 20, "atual_s": 20})),
+            ),
             ("retencao", Box::new(|v| v["retencao_dias"] = 0.into())),
-            ("nome", Box::new(|v| v["maquinas"][0]["nome"] = "a/b".into())),
-            ("destino -", Box::new(|v| v["maquinas"][0]["destino"] = "-oProxyCommand=x".into())),
-            ("destino espaço", Box::new(|v| v["maquinas"][0]["destino"] = "a b".into())),
+            (
+                "nome",
+                Box::new(|v| v["maquinas"][0]["nome"] = "a/b".into()),
+            ),
+            (
+                "destino -",
+                Box::new(|v| v["maquinas"][0]["destino"] = "-oProxyCommand=x".into()),
+            ),
+            (
+                "destino espaço",
+                Box::new(|v| v["maquinas"][0]["destino"] = "a b".into()),
+            ),
             ("porta", Box::new(|v| v["maquinas"][0]["porta"] = 0.into())),
-            ("chave relativa", Box::new(|v| v["maquinas"][0]["chave"] = "id".into())),
-            ("tipo", Box::new(|v| v["maquinas"][0]["porta"] = "22".into())),
-            ("chave extra", Box::new(|v| v["maquinas"][0]["x"] = 1.into())),
+            (
+                "chave relativa",
+                Box::new(|v| v["maquinas"][0]["chave"] = "id".into()),
+            ),
+            (
+                "tipo",
+                Box::new(|v| v["maquinas"][0]["porta"] = "22".into()),
+            ),
+            (
+                "chave extra",
+                Box::new(|v| v["maquinas"][0]["x"] = 1.into()),
+            ),
         ];
         for (nome, f) in casos {
             assert!(com(f).is_err(), "{nome}");
@@ -441,7 +486,9 @@ mod testes {
         for bom in ["telemetria@192.0.2.10", "host-exemplo", "u_1@h.example.com"] {
             assert!(destino_valido(bom), "{bom}");
         }
-        for ruim in ["", "@h", "u@", "-h", "u@-h", "u@h:1", "u@h/x", "u@h;x", "ü@h"] {
+        for ruim in [
+            "", "@h", "u@", "-h", "u@-h", "u@h:1", "u@h/x", "u@h;x", "ü@h",
+        ] {
             assert!(!destino_valido(ruim), "{ruim}");
         }
     }

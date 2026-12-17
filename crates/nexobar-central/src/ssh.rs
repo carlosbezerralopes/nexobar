@@ -51,7 +51,13 @@ pub(crate) fn opcoes(c: &Config, m: &Maquina, conexao: Duration, atual: Duration
 }
 
 /// `ssh <opções> <destino> <verbo>`.
-pub(crate) fn comando(c: &Config, m: &Maquina, conexao: Duration, atual: Duration, verbo: &str) -> Command {
+pub(crate) fn comando(
+    c: &Config,
+    m: &Maquina,
+    conexao: Duration,
+    atual: Duration,
+    verbo: &str,
+) -> Command {
     let mut cmd = Command::new(&c.ssh);
     cmd.args(opcoes(c, m, conexao, atual))
         .arg(&m.destino)
@@ -61,7 +67,12 @@ pub(crate) fn comando(c: &Config, m: &Maquina, conexao: Duration, atual: Duratio
 }
 
 /// `ssh <opções> -O exit <destino>`: derruba o master (travado ou de uma máquina que caiu).
-pub(crate) fn encerrar_master(c: &Config, m: &Maquina, conexao: Duration, atual: Duration) -> Command {
+pub(crate) fn encerrar_master(
+    c: &Config,
+    m: &Maquina,
+    conexao: Duration,
+    atual: Duration,
+) -> Command {
     let mut cmd = Command::new(&c.ssh);
     cmd.args(opcoes(c, m, conexao, atual))
         .arg("-O")
@@ -94,7 +105,12 @@ mod testes {
     #[test]
     fn opcoes_fixas() {
         let c = cfg();
-        let o = opcoes(&c, &c.maquinas[0], Duration::from_secs(10), Duration::from_secs(5));
+        let o = opcoes(
+            &c,
+            &c.maquinas[0],
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+        );
         let t = o.join(" ");
         for esperado in [
             "-T -F none",
@@ -109,7 +125,12 @@ mod testes {
         ] {
             assert!(t.contains(esperado), "{esperado} em {t}");
         }
-        let e = texto_e(&c, &c.maquinas[0], Duration::from_secs(10), Duration::from_secs(5));
+        let e = texto_e(
+            &c,
+            &c.maquinas[0],
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+        );
         assert!(e.starts_with("ssh -T -F none "));
         assert!(!e.contains("telemetria@"));
     }

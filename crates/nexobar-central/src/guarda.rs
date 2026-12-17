@@ -24,7 +24,8 @@ pub struct Batida {
 impl Batida {
     /// Registra que o laço está vivo.
     pub fn bater(&self) {
-        self.ultimo.store(ms(self.inicio.elapsed()) + 1, Ordering::Relaxed);
+        self.ultimo
+            .store(ms(self.inicio.elapsed()) + 1, Ordering::Relaxed);
     }
 }
 
@@ -142,10 +143,7 @@ mod testes {
                 }),
             )
             .unwrap();
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-            "parado"
-        );
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "parado");
         t.join().unwrap();
     }
 }

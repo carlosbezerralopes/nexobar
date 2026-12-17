@@ -95,7 +95,12 @@ pub(crate) struct Gravado {
 
 /// Move `origem` para `destino` sem sobrescrever. `Ok(Some)`: gravado ou já presente igual.
 /// `Ok(None)`: destino diferente, não confirmar.
-fn instalar(origem: &Path, pasta: &Path, nome: &str, batida: &Batida) -> io::Result<Option<String>> {
+fn instalar(
+    origem: &Path,
+    pasta: &Path,
+    nome: &str,
+    batida: &Batida,
+) -> io::Result<Option<String>> {
     criar_pasta(pasta)?;
     let destino = pasta.join(nome);
     match fs::symlink_metadata(&destino) {
@@ -178,7 +183,13 @@ pub(crate) fn ler_resposta(saida: &[u8], outros: &mut Vec<String>) -> usize {
     ok
 }
 
-fn rsync(ctx: &Contexto, maq: &Maq, recebendo: &Path, prazo: Duration, batida: &Batida) -> Result<(), String> {
+fn rsync(
+    ctx: &Contexto,
+    maq: &Maq,
+    recebendo: &Path,
+    prazo: Duration,
+    batida: &Batida,
+) -> Result<(), String> {
     let m = &maq.cfg;
     let mut c = Command::new(&ctx.cfg.rsync);
     c.arg("-rt")
@@ -189,8 +200,10 @@ fn rsync(ctx: &Contexto, maq: &Maq, recebendo: &Path, prazo: Duration, batida: &
         .arg(format!("{}:", m.destino))
         .arg(format!("{}/", recebendo.to_string_lossy()))
         .env("WORKER_NAO_ACORDAR", "1");
-    let s = unico::executar(&mut c, None, 1024 * 1024, prazo, &|_| false, &mut || batida.bater())
-        .map_err(|e| format!("rsync não iniciou ({:?})", e.kind()))?;
+    let s = unico::executar(&mut c, None, 1024 * 1024, prazo, &|_| false, &mut || {
+        batida.bater()
+    })
+    .map_err(|e| format!("rsync não iniciou ({:?})", e.kind()))?;
     if s.prazo_esgotado {
         return Err("rsync sem fim no prazo".to_string());
     }
@@ -200,7 +213,14 @@ fn rsync(ctx: &Contexto, maq: &Maq, recebendo: &Path, prazo: Duration, batida: &
     }
 }
 
-fn confirmar(ctx: &Contexto, maq: &Maq, g: &[Gravado], prazo: Duration, batida: &Batida, outros: &mut Vec<String>) -> Result<usize, String> {
+fn confirmar(
+    ctx: &Contexto,
+    maq: &Maq,
+    g: &[Gravado],
+    prazo: Duration,
+    batida: &Batida,
+    outros: &mut Vec<String>,
+) -> Result<usize, String> {
     let mut ok = 0;
     for bloco in g.chunks(CONFIRMAR_BLOCO) {
         let mut c = ssh::comando(&ctx.cfg, &maq.cfg, ctx.t.conexao, ctx.t.atual, "confirmar");
@@ -278,7 +298,12 @@ pub(crate) fn reter(maquina: &Path, hoje: &Data, dias: i64) -> usize {
 /// O laço do `lote`. `uma_vez`: um `lote` se a máquina estiver conectada, e sai.
 pub(crate) fn laco(ctx: &Contexto, maq: &Maq, batida: &Batida, uma_vez: bool) {
     let nome = &maq.cfg.nome;
-    let mut proximo = Instant::now() + if uma_vez { Duration::ZERO } else { ctx.t.primeiro_lote };
+    let mut proximo = Instant::now()
+        + if uma_vez {
+            Duration::ZERO
+        } else {
+            ctx.t.primeiro_lote
+        };
     let mut falhas_seguidas: u32 = 0;
     let mut ultima_retencao: Option<Instant> = None;
     while !ctx.parando() {
@@ -319,7 +344,9 @@ pub(crate) fn laco(ctx: &Contexto, maq: &Maq, batida: &Batida, uma_vez: bool) {
                     "{nome}: lote gravou {}, confirmou {}{}",
                     x.gravados.len(),
                     x.confirmados,
-                    erro.as_deref().map(|e| format!("; {e}")).unwrap_or_default()
+                    erro.as_deref()
+                        .map(|e| format!("; {e}"))
+                        .unwrap_or_default()
                 ));
                 ResumoLote {
                     fim,
@@ -420,7 +447,8 @@ mod testes {
 
     #[test]
     fn grava_so_nomes_validos_e_nao_sobrescreve() {
-        let raiz = std::env::temp_dir().join(format!("nexobar-central-grav-{}", std::process::id()));
+        let raiz =
+            std::env::temp_dir().join(format!("nexobar-central-grav-{}", std::process::id()));
         let _ = fs::remove_dir_all(&raiz);
         let rec = raiz.join("rec");
         let maq = raiz.join("maq");
@@ -441,8 +469,14 @@ mod testes {
             "87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7"
         );
         assert_eq!(falhas.len(), 1);
-        assert_eq!(fs::read(maq.join("telemetria/2026-12-02.jsonl")).unwrap(), b"velho\n");
-        assert_eq!(fs::read(maq.join("otel/otel-2026-12-01.jsonl")).unwrap(), b"o\n");
+        assert_eq!(
+            fs::read(maq.join("telemetria/2026-12-02.jsonl")).unwrap(),
+            b"velho\n"
+        );
+        assert_eq!(
+            fs::read(maq.join("otel/otel-2026-12-01.jsonl")).unwrap(),
+            b"o\n"
+        );
         assert!(!maq.join("telemetria/lixo.txt").exists());
         #[cfg(unix)]
         {

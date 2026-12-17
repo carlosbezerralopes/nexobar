@@ -211,7 +211,10 @@ pub(crate) fn persistir(ctx: &Contexto, maq: &Maq, s: &Situacao) {
     });
     if mudou_erro {
         match &erro {
-            Some(e) => registrar(&format!("{}: falha ao gravar a última leitura: {e}", maq.cfg.nome)),
+            Some(e) => registrar(&format!(
+                "{}: falha ao gravar a última leitura: {e}",
+                maq.cfg.nome
+            )),
             None => registrar(&format!("{}: última leitura gravada de novo", maq.cfg.nome)),
         }
     }
@@ -220,7 +223,10 @@ pub(crate) fn persistir(ctx: &Contexto, maq: &Maq, s: &Situacao) {
 /// O laço do `atual` da máquina. `uma_vez`: uma leitura (com gravação no `work`) e sai.
 pub(crate) fn laco(ctx: &Contexto, maq: &Maq, batida: &Batida, uma_vez: bool) {
     if ctx.travar.as_deref() == Some(maq.cfg.nome.as_str()) {
-        registrar(&format!("{}: laço travado de propósito (teste)", maq.cfg.nome));
+        registrar(&format!(
+            "{}: laço travado de propósito (teste)",
+            maq.cfg.nome
+        ));
         loop {
             std::thread::sleep(Duration::from_millis(200));
         }

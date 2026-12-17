@@ -96,7 +96,10 @@ mod testes {
     use super::*;
 
     fn pasta(nome: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("nexobar-central-work-{nome}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!(
+            "nexobar-central-work-{nome}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
