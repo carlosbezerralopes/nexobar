@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_nexobar");
 
+/// Os cinco provedores do contrato, desligados.
+const SEM_PROVEDORES: &str = r#"{"v":1,"provedores":{"claude":false,"codex":false,"kiro":false,"antigravity":false,"copilot":false}}"#;
+
 struct Pasta(PathBuf);
 
 impl Pasta {
@@ -44,6 +47,25 @@ impl Pasta {
 
     fn rodar(&self, args: &[&str]) -> Output {
         self.comando(args).output().unwrap()
+    }
+
+    /// `servico.json` com os cinco provedores desligados: o motor não descobre conta nem consulta
+    /// cliente de IA. Todo teste que roda o serviço sem `--sintetico` começa por aqui.
+    fn desligar_provedores(&self) {
+        fs::create_dir_all(self.cfg()).unwrap();
+        fs::write(self.cfg().join("servico.json"), SEM_PROVEDORES).unwrap();
+    }
+
+    /// Como [`Self::comando`] para o serviço real: a pasta pessoal é a de teste e a conta do
+    /// Claude do ambiente não passa, para que nem um provedor ligado por engano ache uma sessão.
+    /// O teste nativo do Windows mantém o ambiente herdado (os sensores dependem dele).
+    #[cfg_attr(windows, allow(dead_code))]
+    fn comando_real(&self, args: &[&str]) -> Command {
+        let mut c = self.comando(args);
+        c.env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
+            .env_remove("CLAUDE_CONFIG_DIR");
+        c
     }
 
     fn json(&self, arq: &str) -> Value {
@@ -130,15 +152,73 @@ fn tentados(p: &Pasta) -> Vec<(String, i64)> {
         .collect()
 }
 
-/// Fora do Windows e do macOS ainda não há sensores reais: o serviço recusa e não grava nada.
-#[cfg(not(any(windows, target_os = "macos")))]
+/// Windows, Linux e macOS têm sensores reais, e este teste não compila em nenhum dos três. Ele
+/// cobre o único caminho que sobra: em outro sistema, o serviço recusa com 2 e não grava nada
+/// (o fallback de `dependencias_reais` em `main.rs`). O `servico.json` de teste desliga os
+/// provedores como cinto e suspensório; a recusa vem antes de qualquer leitura, e o arquivo
+/// continua como estava.
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 #[test]
 fn sem_sintetico_recusa_e_nao_grava_nada() {
     let p = Pasta::nova();
-    let o = p.rodar(&["servico", "--uma-vez"]);
+    p.desligar_provedores();
+    let o = p.comando_real(&["servico", "--uma-vez"]).output().unwrap();
     assert_eq!(o.status.code(), Some(2), "{}", texto(&o));
     assert!(texto(&o).contains("--sintetico"));
-    assert!(!p.tel().exists() && !p.cfg().exists());
+    assert!(!p.tel().exists(), "recusou antes de gravar a telemetria");
+    let arquivos: Vec<_> = fs::read_dir(p.cfg())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(arquivos, ["servico.json"]);
+    assert_eq!(
+        fs::read_to_string(p.cfg().join("servico.json")).unwrap(),
+        SEM_PROVEDORES
+    );
+}
+
+/// No Linux o serviço usa os sensores reais (R3a): roda e grava. O teste desliga os cinco
+/// provedores no `servico.json` antes da partida e isola a pasta pessoal: nenhuma CLI de IA abre,
+/// nenhuma consulta ocorre. Sem `--sintetico` e sem `servico.json`, o padrão ligaria o Claude,
+/// o Codex, o Kiro e o Antigravity.
+#[cfg(target_os = "linux")]
+#[test]
+fn sem_sintetico_le_o_hardware_real_sem_consultar_ia() {
+    let p = Pasta::nova();
+    p.desligar_provedores();
+    let o = p.comando_real(&["servico", "--uma-vez"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", texto(&o));
+    let atual = p.json("atual.json");
+    assert_ne!(atual["host"], "host-sintetico");
+    assert!(
+        atual["produtor"].as_str().unwrap().ends_with("(linux)"),
+        "{atual}"
+    );
+    assert!(atual["cpu"]["uso"].is_number(), "{atual}");
+    assert!(atual["ram"]["total_gb"].is_number(), "{atual}");
+    assert!(
+        p.json("ia.json")["contas"].as_array().unwrap().is_empty(),
+        "provedor desligado não tem conta"
+    );
+    assert!(
+        p.json("estado.json")
+            .get("consultando")
+            .is_none_or(|c| c.as_array().is_none_or(Vec::is_empty))
+    );
+    // Conflito conhecido entre o sensor e o conferidor: `procfs::cmd_saneado` grava `~/` no lugar
+    // da pasta pessoal em `top_cpu[].cmd` e o conferidor recusa `~/` como caminho pessoal. Só esse
+    // erro é tolerado (e só se um processo da pasta pessoal lidera a CPU); qualquer outro falha.
+    let c = conferir(&p);
+    let saida = texto(&c);
+    assert!(
+        saida.contains("Resultado:"),
+        "conferidor sem resultado:\n{saida}"
+    );
+    let outros: Vec<&str> = saida
+        .lines()
+        .filter(|l| l.starts_with("ERRO") && !l.contains("[caminho-pessoal] caminho em top_cpu["))
+        .collect();
+    assert!(outros.is_empty(), "conferidor recusou:\n{saida}");
 }
 
 /// No Windows o serviço usa os sensores reais. O teste desliga os cinco provedores no
@@ -149,12 +229,7 @@ fn sem_sintetico_recusa_e_nao_grava_nada() {
 #[ignore = "precisa de Windows com PDH, GPU e pwsh; lê o hardware real"]
 fn sem_sintetico_le_o_hardware_real_sem_consultar_ia() {
     let p = Pasta::nova();
-    fs::create_dir_all(p.cfg()).unwrap();
-    fs::write(
-        p.cfg().join("servico.json"),
-        r#"{"v":1,"provedores":{"claude":false,"codex":false,"kiro":false,"antigravity":false,"copilot":false}}"#,
-    )
-    .unwrap();
+    p.desligar_provedores();
     let o = p.rodar(&["servico", "--uma-vez"]);
     assert_eq!(o.status.code(), Some(0), "{}", texto(&o));
     let atual = p.json("atual.json");
@@ -176,20 +251,16 @@ fn sem_sintetico_le_o_hardware_real_sem_consultar_ia() {
 }
 
 /// No macOS o serviço usa `SensoresMacos`. O teste desliga os cinco provedores no `servico.json`
-/// antes da partida: nenhuma CLI de IA abre, nenhuma consulta ocorre. Nativo, num Mac, sem root:
+/// antes da partida e isola a pasta pessoal: nenhuma CLI de IA abre, nenhuma consulta ocorre.
+/// Nativo, num Mac, sem root:
 /// `cargo test -p nexobar --test servico -- --ignored`.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "precisa de um Mac real (AppleSMC, IOReport, IOKit); lê o hardware real"]
 fn sem_sintetico_le_o_hardware_real_sem_consultar_ia() {
     let p = Pasta::nova();
-    fs::create_dir_all(p.cfg()).unwrap();
-    fs::write(
-        p.cfg().join("servico.json"),
-        r#"{"v":1,"provedores":{"claude":false,"codex":false,"kiro":false,"antigravity":false,"copilot":false}}"#,
-    )
-    .unwrap();
-    let o = p.rodar(&["servico", "--uma-vez"]);
+    p.desligar_provedores();
+    let o = p.comando_real(&["servico", "--uma-vez"]).output().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", texto(&o));
     let atual = p.json("atual.json");
     assert_ne!(atual["host"], "host-sintetico");

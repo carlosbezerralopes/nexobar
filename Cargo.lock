@@ -206,10 +206,21 @@ dependencies = [
 name = "nexobar-pty"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "nexobar-contrato",
  "nexobar-motor",
  "serde_json",
  "windows-sys",
+]
+
+[[package]]
+name = "nexobar-remotos"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "nexobar-armazem",
+ "nexobar-contrato",
+ "serde_json",
 ]
 
 [[package]]

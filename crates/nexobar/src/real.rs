@@ -1,10 +1,10 @@
-//! Sensores e provedores reais de `nexobar servico` (Windows e macOS).
+//! Sensores e provedores reais de `nexobar servico` (Windows, Linux e macOS).
 //!
 //! Liga os crates que não se conhecem: os sensores sem elevação (`nexobar-sensores`; no Windows,
 //! com a temperatura da CPU pelo pipe do serviço de sensores), as sessões e os clientes de IA
 //! (`nexobar-ia`) e o terminal do Claude (`nexobar-pty`, por `claude.rs`). O que difere por
-//! sistema fica nas funções `cfg`: os sensores, o nome do host e a descoberta do Claude. No
-//! macOS o terminal do Claude ainda não existe: a consulta do `/usage` falha.
+//! sistema fica nas funções `cfg`: os sensores, o nome do host e a descoberta do Claude. O
+//! terminal do Claude é o ConPTY no Windows e o pty Unix no Linux e no macOS.
 
 use crate::claude::ProvedorClaude;
 use nexobar_ia::clientes::provedores_sem_terminal_com_atividade;
@@ -28,7 +28,7 @@ const AQUECIMENTO: Duration = Duration::from_secs(2);
 
 #[cfg(windows)]
 const SEM_HOME: &str = "sem pasta pessoal (defina USERPROFILE)";
-#[cfg(not(windows))]
+#[cfg(unix)]
 const SEM_HOME: &str = "sem pasta pessoal (defina HOME)";
 
 /// Só o `claude.exe` nativo vale (o shim `.cmd` e o `.ps1` do npm nunca rodam).
@@ -66,7 +66,9 @@ pub(crate) fn nome_do_host() -> String {
 
 #[cfg(windows)]
 const PADRAO_HOST: &str = "windows";
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+const PADRAO_HOST: &str = "linux";
+#[cfg(target_os = "macos")]
 const PADRAO_HOST: &str = "macos";
 
 /// `COMPUTERNAME` no Windows.
@@ -75,9 +77,15 @@ fn nome_do_sistema() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()
 }
 
+/// No Linux, o `hostname` do kernel.
+#[cfg(target_os = "linux")]
+fn nome_do_sistema() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
+}
+
 /// No macOS, o nome do computador que o Ajustes mostra (o mesmo do app Swift), com o nome de
 /// rede local como reserva.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn nome_do_sistema() -> Option<String> {
     ["ComputerName", "LocalHostName"]
         .into_iter()
@@ -85,7 +93,7 @@ fn nome_do_sistema() -> Option<String> {
 }
 
 /// `scutil --get <chave>`, com prazo curto: o serviço não pode travar na partida.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 fn scutil(chave: &str) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
@@ -119,7 +127,9 @@ fn scutil(chave: &str) -> Option<String> {
 fn hardware(aquecer: bool) -> Box<dyn Sensores> {
     #[cfg(windows)]
     let mut hardware = nexobar_sensores::SensoresWindows::novo().com_servico_de_sensores();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let mut hardware = nexobar_sensores::SensoresLinux::novo();
+    #[cfg(target_os = "macos")]
     let mut hardware = nexobar_sensores::SensoresMacos::novo();
     if aquecer {
         let _referencia = hardware.ler();
@@ -128,8 +138,10 @@ fn hardware(aquecer: bool) -> Box<dyn Sensores> {
     Box::new(hardware)
 }
 
-/// Localizador do Claude. Windows: só o `claude.exe` nativo. macOS: o `claude` de
-/// `~/.local/bin`, do Homebrew e do PATH.
+/// Localizador do Claude. Windows: só o `claude.exe` nativo. Linux e macOS: o `claude` de
+/// `~/.local/bin`, do PATH e, no macOS, do Homebrew (o instalador nativo grava um link para o
+/// binário versionado; o pacote npm vira um script com `#!`, que o terminal executa direto,
+/// sem shell).
 fn localizador_claude(home: &std::path::Path) -> Arc<dyn Localizador> {
     #[cfg(windows)]
     {
@@ -167,8 +179,7 @@ fn claude_real(home: &std::path::Path, processos: &Arc<dyn Processos>) -> Arc<dy
     ))
 }
 
-/// O provedor do Claude sozinho, para `nexobar diagnosticar-claude` (só no Windows).
-#[cfg(windows)]
+/// O provedor do Claude sozinho, para `nexobar diagnosticar-claude`.
 pub(crate) fn provedor_claude() -> Result<Arc<dyn Provedor>, &'static str> {
     let home = std::env::home_dir()
         .filter(|h| h.is_absolute())

@@ -13,19 +13,35 @@
 //!
 //! A lógica de montagem (ordem e descarte de GPU, formato do `pci`, deltas, nomes de
 //! instância do PDH) é código puro e roda em qualquer sistema: [`gpu`], [`disco`], [`cpu_ram`] e [`processos`].
-//! O `unsafe` fica só em `windows` e em `macos::sys`.
+//! O `unsafe` fica só em `windows`, `linux`, `nvml` e `macos::sys`.
+//!
+//! Linux (`SensoresLinux`): `/proc`, `/sys` (hwmon, `block`, `bus/pci`), `statvfs` e NVML por
+//! `libloading` (opcional). Os parsers são puros ([`procfs`], [`disco_linux`]) e rodam em qualquer
+//! sistema; a leitura nativa só compila no Linux.
 
 pub mod cpu_ram;
 pub mod disco;
+pub mod disco_linux;
 pub mod gpu;
 pub mod macos;
 pub mod processos;
+pub mod procfs;
 pub mod protocolo;
+
+#[cfg(any(windows, target_os = "linux"))]
+#[allow(unsafe_code)]
+mod nvml;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows;
 
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod linux;
+
+#[cfg(target_os = "linux")]
+pub use linux::SensoresLinux;
 #[cfg(windows)]
 pub use windows::SensoresWindows;
 
