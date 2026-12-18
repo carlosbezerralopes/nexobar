@@ -43,7 +43,11 @@ RE_ID_CONTA = re.compile(r"^(claude(:[0-9a-f]{8})?|codex|kiro|antigravity|copilo
 RE_CHAVE = re.compile(r"^[0-9a-f]{16}$")
 RE_MASCARADO = re.compile(r"^.\*\*\*@[^@]+$")
 RE_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-RE_CAMINHO = re.compile(r"[A-Za-z]:[\\/]|/home/|/Users/|(^|\s)~/")
+# Letra de unidade vale só fora de token e não em esquema de URL: `https://` e `file:` não contam.
+# `file:///C:/x` conta (o C vem depois de barra, não de letra). Ver docs/SERVICO-TELEMETRIA.md.
+RE_CAMINHO = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:(?:\\|/(?!/))|/home/|/Users/|(^|\s)~/")
+# Trecho de URL com esquema `xxx://` (exceto `file:`): `/home/` e `/Users/` dentro dele não são caminho.
+RE_URL = re.compile(r"(?<![A-Za-z0-9+.-])(?!file:)[A-Za-z][A-Za-z0-9+.-]*://\S*")
 RE_TOKEN = re.compile(r"sk-[A-Za-z0-9_-]{8,}|gh[po]_[A-Za-z0-9]{8,}|Bearer\s|eyJ[A-Za-z0-9_-]{8,}")
 RE_CONTROLE = re.compile(r"[\x00-\x1f\x7f]")
 PROIBIDAS = frozenset({
@@ -138,6 +142,11 @@ def checar_versao(doc, arq, rel):
             rel.aviso(arq, "rev-desconhecida", f"rev {rev}: o leitor confere só as revisões 1 e 2")
 
 
+def tem_caminho(texto):
+    """Caminho pessoal fora de URL: tira os trechos `xxx://` (menos `file:`) antes de casar."""
+    return RE_CAMINHO.search(RE_URL.sub(" ", texto)) is not None
+
+
 def varrer(valor, caminho, arq, rel, caminhos=True):
     """Campos proibidos: chaves de credencial, e-mail inteiro, caminho pessoal e token.
 
@@ -155,7 +164,7 @@ def varrer(valor, caminho, arq, rel, caminhos=True):
     elif isinstance(valor, str):
         if RE_EMAIL.search(valor):
             rel.erro(arq, "email-inteiro", f"e-mail inteiro em {caminho}")
-        if caminhos and RE_CAMINHO.search(valor):
+        if caminhos and tem_caminho(valor):
             rel.erro(arq, "caminho-pessoal", f"caminho em {caminho}")
         if RE_TOKEN.search(valor):
             rel.erro(arq, "token", f"possível token em {caminho}")
@@ -295,7 +304,7 @@ def checar_ia(doc, arq, rel, agora=None):
         if not rev2 and isinstance(conta, str):
             if RE_EMAIL.search(conta):
                 rel.aviso(arq, "rev1-email-inteiro", f"{rot}: formato legado com e-mail inteiro; o serviço novo grava a máscara")
-            elif RE_CAMINHO.search(conta) or RE_TOKEN.search(conta):
+            elif tem_caminho(conta) or RE_TOKEN.search(conta):
                 rel.erro(arq, "caminho-pessoal", f"{rot}: conta com caminho ou token")
         elif conta is not None and not (isinstance(conta, str) and RE_MASCARADO.match(conta)):
             rel.erro(arq, "conta-nao-mascarada", f"{rot}: conta precisa ser e-mail mascarado ou null")
@@ -806,6 +815,31 @@ def autoteste():
         caso("atual acima de 64 KiB recusado", linha(dict(atual_w, extra="x" * TAM_ATUAL)), "atual", erros=("tamanho",))
         caso("token no texto recusado", linha(dict(atual_w, nota="sk-abcdefgh1234")), "atual", erros=("token",))
         caso("caminho pessoal recusado", linha(dict(atual_w, nota="/Users/exemplo/projeto")), "atual",
+             erros=("caminho-pessoal",))
+        # Caminho pessoal: tabela do helper. URL (`xxx://`, menos `file:`) não conta; caminho fora dela conta.
+        casos_caminho = [
+            ("C:\\Users\\x", True), ("D:/dados", True), ('"C:\\x"', True), ("--dir=C:\\x", True),
+            ("file:///C:/x", True), ("file:///home/x", True), ("/home/x", True), ("/Users/x", True),
+            (" ~/x", True), ("~/x", True), ("https://x.com/a /Users/b", True),
+            ("--app=https://teams.microsoft.com", False), ("http://x", False), ("ftp://h/p", False),
+            ("x://y", False), ("git+ssh://h", False), ("https://x.com/Users/a", False),
+            ("--app=http://h/home/u", False), ("git+ssh://h/home/x", False),
+        ]
+        for texto, esperado in casos_caminho:
+            obtido = tem_caminho(texto)
+            registrar(f"tem_caminho({texto!r}) = {esperado}", obtido == esperado, f"obtido {obtido}")
+        # Ponta a ponta sobre top_cpu, o campo que leva `cmd` de processo.
+        base_cpu = fixture("atual-rev2-complementos.json")
+
+        def com_cmd(cmd):
+            d = json.loads(json.dumps(base_cpu))
+            d["top_cpu"][0]["cmd"] = cmd
+            return d
+
+        caso("top_cpu: URL com /Users/ aceita", linha(com_cmd("python3 https://x.com/Users/a")), "atual", sem_erro=True)
+        caso("top_cpu: /home/ fora de URL recusado", linha(com_cmd("python3 /home/x/a")), "atual",
+             erros=("caminho-pessoal",))
+        caso("top_cpu: caminho após URL recusado", linha(com_cmd("https://x.com/a /Users/b")), "atual",
              erros=("caminho-pessoal",))
         caso("chave de credencial recusada", linha(dict(atual_w, senha="x")), "atual", erros=("campo-proibido",))
         caso("atual velho recusado (serviço parado)", linha(dict(atual_w, ts=REF_TESTE - 10000)), "atual",
