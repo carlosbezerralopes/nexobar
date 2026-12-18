@@ -17,6 +17,18 @@ final class SettingsPagesTests: XCTestCase {
         XCTAssertEqual(navigation.page, .accounts)
     }
 
+    @MainActor func testWidgetsPageOpensOnTheClickedPositionOrMachine() {
+        let navigation = SettingsNavigation()
+        navigation.openWidget(machine: "worker-a")
+        XCTAssertEqual(navigation.page, .widgets)
+        XCTAssertEqual(navigation.widgetMachine, "worker-a")
+        let opened = navigation.widgetOpened
+        navigation.openWidget(position: 2)
+        XCTAssertNil(navigation.widgetMachine, "a posição clicada sai da máquina")
+        XCTAssertEqual(navigation.widgetPosition, 2)
+        XCTAssertEqual(navigation.widgetOpened, opened + 1, "cada clique recarrega a página")
+    }
+
     func testNoticesUseOnlyExistingState() {
         var items = IndicatorConfiguration.defaults
         var readings: [IndicatorID: IndicatorReading] = [:]

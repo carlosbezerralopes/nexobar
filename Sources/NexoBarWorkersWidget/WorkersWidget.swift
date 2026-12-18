@@ -1,3 +1,4 @@
+import AppIntents
 import ProviderGlyphs
 import SwiftUI
 import WidgetKit
@@ -11,30 +12,39 @@ struct WorkersEntry: TimelineEntry {
     var workers: [WorkerSnapshot]
 }
 
-struct WorkersProvider: TimelineProvider {
+struct WorkersProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> WorkersEntry { WorkersEntry(date: .now, workers: []) }
 
-    func getSnapshot(in context: Context, completion: @escaping (WorkersEntry) -> Void) {
-        completion(WorkersEntry(date: .now, workers: Self.read()))
+    func snapshot(for configuration: WorkersWidgetIntent, in context: Context) async -> WorkersEntry {
+        WorkersEntry(date: .now, workers: Self.read(configuration, family: context.family))
     }
 
     /// Uma única entrada: cada entrada futura é arquivada pelo WidgetKit a cada recarga e quase nunca chega a ser mostrada.
     /// A política pede nova leitura na próxima transição de fresco para desatualizado; com o app fechado, é ela que marca
     /// o cartão como desatualizado. O app pede recarga antes disso quando a telemetria muda (`WorkersWidgetReloader`).
-    func getTimeline(in context: Context, completion: @escaping (Timeline<WorkersEntry>) -> Void) {
+    func timeline(for configuration: WorkersWidgetIntent, in context: Context) async -> Timeline<WorkersEntry> {
         let now = Date()
-        let workers = Self.read()
-        log.info("timeline: \(workers.count) workers")
+        let workers = Self.read(configuration, family: context.family)
+        log.info("timeline: \(workers.count) workers, escolha \(configuration.chosenIDs.joined(separator: ","), privacy: .public), exibidas \(workers.map(\.id).joined(separator: ","), privacy: .public)")
         let next = WorkersTelemetry.transitionDates(workers, after: now).first ?? now.addingTimeInterval(WorkersTelemetry.staleAfter)
-        completion(Timeline(entries: [WorkersEntry(date: now, workers: workers)], policy: .after(next)))
+        return Timeline(entries: [WorkersEntry(date: now, workers: workers)], policy: .after(next))
     }
 
-    static func read() -> [WorkerSnapshot] { WorkersLayout.arrange(WorkersTelemetry.loadAll(), config: WidgetLayoutConfig.load()) }
+    /// As máquinas deste widget: a escolha dele ou, sem escolha, a ordem do app (`WorkersSelection.resolve`).
+    static func read(_ configuration: WorkersWidgetIntent, family: WidgetFamily) -> [WorkerSnapshot] {
+        WorkersSelection.resolve(WorkersTelemetry.loadAll(), config: WidgetLayoutConfig.load(), choice: configuration.chosenIDs, size: WorkersWidgetSize(family: family))
+    }
 }
 
-/// Clique no cartão: o NexoBar abre a escolha do PC, do apelido e das contas de IA daquela posição.
-enum WorkersLink {
-    static func url(position: Int) -> URL { URL(string: "nexobar://workers/posicao/\(position)")! }
+extension WorkersWidgetSize {
+    init(family: WidgetFamily) {
+        if #available(macOS 27, *), family == .systemExtraLargePortrait { self = .extraLargePortrait; return }
+        switch family {
+        case .systemMedium: self = .medium
+        case .systemExtraLarge: self = .extraLarge
+        default: self = .large
+        }
+    }
 }
 
 /// Uma extensão, dois widgets: os workers e a fila de trabalho.
@@ -48,11 +58,11 @@ struct NexoBarWidgets: WidgetBundle {
 
 struct WorkersWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: WorkersTelemetry.widgetKind, provider: WorkersProvider()) { entry in
+        AppIntentConfiguration(kind: WorkersTelemetry.widgetKind, intent: WorkersWidgetIntent.self, provider: WorkersProvider()) { entry in
             WorkersWidgetView(entry: entry)
         }
         .configurationDisplayName("Workers")
-        .description("CPU, GPU, SSD e RAM do Mac e dos workers. Clique num cartão para escolher o PC, o apelido e as contas de IA.")
+        .description("CPU, GPU, SSD e RAM do Mac e dos workers. Escolha as máquinas em Editar widget; clique num cartão para o apelido e as contas de IA.")
         .supportedFamilies(Self.families)
     }
 
@@ -68,12 +78,12 @@ struct WorkersWidgetView: View {
     @Environment(\.widgetFamily) private var family
     var entry: WorkersEntry
 
-    private var portrait: Bool { if #available(macOS 27, *) { return family == .systemExtraLargePortrait } else { return false } }
-    private var capacity: Int { family == .systemMedium ? 2 : 4 }
-    private var columns: Int { family == .systemExtraLarge ? 4 : portrait ? 1 : 2 }
+    private var size: WorkersWidgetSize { WorkersWidgetSize(family: family) }
 
     var body: some View {
-        let workers = Array(entry.workers.prefix(capacity))
+        let workers = Array(entry.workers.prefix(size.capacity))
+        // Menos máquinas que o tamanho comporta: a grade reparte a largura e a altura inteiras, sem buraco (`WorkersGridPlan`).
+        let plan = WorkersGridPlan.make(count: workers.count, size: size)
         Group {
             if workers.isEmpty {
                 VStack(spacing: 4) {
@@ -84,14 +94,18 @@ struct WorkersWidgetView: View {
                 }
             } else {
                 Grid(horizontalSpacing: 10, verticalSpacing: 10) {
-                    ForEach(Array(stride(from: 0, to: workers.count, by: columns)), id: \.self) { start in
+                    ForEach(Array(plan.rows.enumerated()), id: \.offset) { _, row in
                         GridRow {
-                            ForEach(workers[start..<min(start + columns, workers.count)]) { worker in
-                                let card = WorkerCard(worker: worker, now: entry.date, compact: family == .systemMedium, tall: family == .systemExtraLarge, shutdownInHeader: portrait,
+                            ForEach(workers[row.start..<(row.start + row.cards)]) { worker in
+                                let card = WorkerCard(worker: worker, now: entry.date, compact: row.style.compact, tall: row.style.tall, wide: row.style.wide,
+                                                      shutdownInHeader: row.style.shutdownInHeader,
                                                       // Todas as contas desmarcadas no PC: sem seção, e as métricas voltam à largura cheia.
-                                                      aiColumn: portrait && worker.showsAccounts,
-                                                      aiBelow: family == .systemExtraLarge && worker.showsAccounts)
-                                if let position = worker.position { Link(destination: WorkersLink.url(position: position)) { card } } else { card }
+                                                      aiColumn: row.style.aiColumn && worker.showsAccounts,
+                                                      aiBelow: row.style.aiBelow && worker.showsAccounts)
+                                // Cartão da ordem do app abre a posição; cartão de widget com escolha própria, a máquina.
+                                let link = worker.position.map { WorkersDeepLink.url(position: $0) } ?? WorkersDeepLink.url(machine: worker.id)
+                                Link(destination: link) { card }
+                                    .gridCellColumns(row.span)
                             }
                         }
                     }
@@ -109,6 +123,8 @@ struct WorkerCard: View {
     var compact: Bool
     /// Cartão de altura inteira (extragrande): sobra espaço para o bloco da fila sem tirar processos.
     var tall = false
+    /// Cartão com a largura de dois cartões do grande ou mais: no compacto, as linhas da CPU e da RAM ganham load e swap.
+    var wide = false
     /// Extragrande vertical (cartão largo): o desligamento fica no cabeçalho, ao lado do apelido, e sai do rodapé.
     var shutdownInHeader = false
     /// Extragrande vertical: coluna "Contas de IA" à direita das métricas, meio a meio com elas.
@@ -357,7 +373,7 @@ struct WorkerCard: View {
 
     @ViewBuilder private func metrics(_ r: WorkerReading) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            row("CPU", [WorkerFormat.percent(r.cpu?.uso), WorkerFormat.temperature(r.cpu?.temp)] + (compact ? [] : ["load \(WorkerFormat.load(r.cpu?.load1))"]))
+            row("CPU", [WorkerFormat.percent(r.cpu?.uso), WorkerFormat.temperature(r.cpu?.temp)] + (compact && !wide ? [] : ["load \(WorkerFormat.load(r.cpu?.load1))"]))
             if let gpu = r.gpu {
                 // Igual para NVIDIA e Mac: uso, temperatura e watts; a memória na linha de baixo (no Mac, sobre o limite que o
                 // macOS dá à GPU). Fonte sem watts nem memória omite os dois em vez de mostrar "—".
@@ -371,7 +387,7 @@ struct WorkerCard: View {
             }
             let ssd = [WorkerFormat.percent(r.ssd?.ativo), WorkerFormat.temperature(r.ssd?.temp), "\(WorkerFormat.gigabytes(r.ssd?.livre_gb)) GB livre"]
             row("SSD", ssd + [WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs)].compactMap { $0 }, fallback: ssd)
-            row("RAM", ["\(WorkerFormat.gigabytes(r.ram?.usada_gb))/\(WorkerFormat.gigabytes(r.ram?.displayTotal)) GB"] + (compact ? [] : ["swap \(WorkerFormat.gigabytes(r.ram?.swap_gb)) GB"]))
+            row("RAM", ["\(WorkerFormat.gigabytes(r.ram?.usada_gb))/\(WorkerFormat.gigabytes(r.ram?.displayTotal)) GB"] + (compact && !wide ? [] : ["swap \(WorkerFormat.gigabytes(r.ram?.swap_gb)) GB"]))
             HStack(spacing: 5) {
                 Image(systemName: "fan").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
                     .frame(width: 20, alignment: .leading).accessibilityLabel(Text(verbatim: "Ventoinha"))

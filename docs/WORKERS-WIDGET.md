@@ -23,15 +23,35 @@ Widget WidgetKit (**NexoBar Workers**) que mostra, na mesa do Mac, o próprio Ma
   - **Contas desmarcadas** no clique do cartão: o cartão daquele PC não as mostra. A coleta e a leitura não mudam. Se só uma parte estiver desmarcada e nenhuma conta marcada estiver na leitura, a seção mostra "—". Com as quatro desmarcadas, a seção some do cartão: no vertical, as métricas voltam à largura cheia; no horizontal, o cartão fica como nos outros tamanhos.
   - **Extragrande vertical:** a coluna fica à direita das métricas, meio a meio com elas. As métricas podem cair no texto reduzido.
   - **Extragrande horizontal:** a seção fica abaixo das métricas, no espaço vazio do cartão alto, com os processos, a fila e a hora abaixo dela. Sem altura, a seção cede primeiro: as contas saem inteiras, do fim da lista para o começo, sem cortar uma linha no meio.
-  - Nos tamanhos médio e grande, a seção não aparece.
+  - Nos tamanhos médio e grande, com a grade cheia, a seção não aparece. Com menos máquinas, os cartões maiores a mostram (veja [Escolha das máquinas por widget](#escolha-das-máquinas-por-widget)).
 - A hora da leitura fica sempre visível, na última linha do cartão, para o apelido ocupar a largura do cabeçalho. Leitura recebida há mais de 150 s, worker desconectado ou conectando aparece esmaecido como desatualizado. A timeline tem uma só entrada e pede nova leitura (`.after`) na próxima transição de fresco para desatualizado; com o app fechado, é essa recarga que esmaece o cartão.
 - Ausência não é zero: campo sem leitura aparece como "—"; worker sem NVIDIA mostra "sem GPU".
-- Tamanhos: médio (2 cartões, sem load/watts/swap), grande (até 4), extragrande (até 4 lado a lado) e, a partir do macOS 27, extragrande vertical (4 cartões numa coluna, um sobre o outro, cada um largo e com cerca de 1/4 da altura; segue as regras do grande).
+- Tamanhos: médio (até 2 cartões, sem load/watts/swap), grande (até 4), extragrande (até 4 lado a lado) e, a partir do macOS 27, extragrande vertical (4 cartões numa coluna, um sobre o outro, cada um largo e com cerca de 1/4 da altura; segue as regras do grande). Com menos máquinas, a grade se adapta ([abaixo](#escolha-das-máquinas-por-widget)).
 - **Atividade:** no cabeçalho, à direita do nome, um ícone roxo (`cube.fill`) com a GPU acima de 10% e um azul (`cpu.fill`) com a CPU a partir de 50%. Valem juntos e também no Mac. O cartão ganha uma borda fina na cor ativa (gradiente roxo e azul com os dois). Dado ausente não é atividade, e o cartão desatualizado não mostra nada. Os limiares ficam em `WorkerActivity`.
 - **Grande com trabalho:** com item da fila ou GPU/CPU ativa, o grande mostra só o maior processo de CPU, além do processo da GPU. Sem trabalho, mostra até 3, dentro do teto de 3 linhas com a fila. O extragrande mantém 3. No extragrande vertical, a linha do desligamento sobe para o cabeçalho, à direita do apelido e à esquerda dos ícones de atividade, e o rodapé ganha essa linha (sem trabalho rodando, cabe um processo a mais). O texto não trunca: se não couber, vira "até 03:00" ou "às 16:51", depois só o horário, e por fim o apelido trunca no meio. Nas próximas 24 h o horário não leva dd/MM; além disso, leva. Nos outros tamanhos, inclusive no extragrande horizontal, a linha continua no rodapé. O vertical segue o grande, porque cada cartão tem a altura dele.
-- **Clique num cartão**: o NexoBar abre a janela daquela posição para escolher o PC (ou Automático), o apelido e as contas de IA que o cartão mostra (Claude, Codex, Kiro e Antigravity, todas marcadas por padrão). A janela indica as contas que aparecem hoje na telemetria do PC, mas aceita marcar qualquer uma. O apelido e as contas pertencem ao PC e o acompanham se ele mudar de posição; no Automático, os dois ficam desabilitados. Escolher um PC que já está em outra posição troca as duas. No automático, o Mac vem primeiro e os workers depois, em ordem alfabética. As contas são só um filtro de exibição: nem o NexoBar nem os workers coletam de outro jeito. As escolhas ficam em `~/Library/Application Support/NexoBar/widget-workers/posicoes.json`. Nele, `contasOcultas` guarda as contas desmarcadas de cada PC; PC sem a chave, como num arquivo antigo, mostra todas.
+- **Clique num cartão**: o NexoBar abre a página Widgets. Cartão de widget sem escolha própria de máquinas (a ordem do app) abre a posição (`nexobar://workers/posicao/<n>`), para escolher o PC (ou Automático), o apelido e as contas de IA que o cartão mostra (Claude, Codex, Kiro e Antigravity, todas marcadas por padrão). Cartão de widget com escolha própria abre a máquina (`nexobar://workers/maquina/<nome>`), só com o apelido e as contas. A janela indica as contas que aparecem hoje na telemetria do PC, mas aceita marcar qualquer uma. O apelido e as contas pertencem ao PC e o acompanham se ele mudar de posição; no Automático, os dois ficam desabilitados. Escolher um PC que já está em outra posição troca as duas. No automático, o Mac vem primeiro e os workers depois, em ordem alfabética. As contas são só um filtro de exibição: nem o NexoBar nem os workers coletam de outro jeito. As escolhas ficam em `~/Library/Application Support/NexoBar/widget-workers/posicoes.json`. Nele, `contasOcultas` guarda as contas desmarcadas de cada PC; PC sem a chave, como num arquivo antigo, mostra todas.
 - **Acordar**: se o worker do cartão clicado estiver desconectado, a janela oferece acordá-lo; o botão fecha a janela e o NexoBar roda `~/.agents/scripts/worker/acordar.sh <worker>` (Wake-on-LAN pela LAN de casa e espera do SSH, até 4 min); enquanto o script roda, o cartão fica "acordando" em laranja (marca em `NexoBar/widget-workers/acordando.json`, que vence em 5 min); sem o script, a opção não aparece. Worker sem WoL recebe do script a explicação de como liga.
 - O app NexoBar verifica a pasta a cada 5 s e grava o `mac.json`, mas limita as recargas do WidgetKit, porque cada uma faz o sistema arquivar de novo as views (custo de CPU da extensão). Mudança estrutural recarrega na hora: estado de conexão dos workers (`*.estado.json`), `posicoes.json`, `acordando.json`, worker novo ou removido e cartão que passa de fresco a desatualizado. Leitura nova (`mac.json`, `<worker>.json`) só recarrega se mudar algum texto que o cartão exibe (`WorkersTelemetry.displaySignature`, que espelha as chamadas `WorkerFormat.*` de `WorkerCard`; a hora da amostra conta), no máximo a cada 15 s (`WorkersTelemetry.minReloadInterval`, sempre abaixo dos 150 s de `staleAfter`). Mudou o que a view exibe? Atualize `displaySignature`. Salvar posições recarrega na hora.
+
+## Escolha das máquinas por widget
+
+Cada widget dos workers tem a própria lista de máquinas. Clique com o botão direito no widget, escolha **Editar widget** e selecione as máquinas na ordem em que devem aparecer. O editor não limita a quantidade: o widget mostra só as primeiras N, 2 no médio e 4 nos outros (corte em `WorkersSelection.resolve`, pela capacidade do tamanho). A escolha mora no widget (WidgetKit), não no `posicoes.json`: mudar um widget não muda os outros.
+
+- **Sem escolha** (widget novo, ou que já tinha configuração e nenhuma máquina escolhida): vale a ordem das posições do app (página Widgets, "Ordem do app"), como sempre. O cartão leva a posição, e o clique abre a posição. Widget adicionado nas versões 12 a 15 não tem configuração guardada: na 16 o WidgetKit recusa a requisição sem configuração (`CHSErrorDomain` 1103, "Intent configuration is required but was not provided"), e ele precisa ser removido e adicionado de novo. A escolha feita na 16 e na 17 (parâmetro `machines`, de entidades) não vale na 18: o parâmetro novo (`machineIDs`) chega vazio e o widget segue a ordem do app até as máquinas serem escolhidas de novo.
+- **Com escolha:** só essas máquinas, na ordem escolhida, sem repetição. O apelido e as contas de IA ocultas continuam do PC e valem em todos os widgets. O clique abre a máquina, com o apelido e as contas.
+- **Máquina que saiu da pasta do coletor** (sem `<nome>.json` nem `<nome>.estado.json`) é omitida, não ocupa vaga, e a escolha não é reescrita: se o PC voltar, o cartão volta. Se nenhuma das escolhidas existir mais, o widget segue a ordem do app em vez de ficar vazio. Máquina desconectada continua na pasta e aparece como cartão desconectado.
+- **Grade que ocupa o espaço** (`WorkersGridPlan`, cartões por linha, de cima para baixo). O estilo de cada cartão vem do espaço dele; os tamanhos com a grade cheia não mudam.
+
+| Tamanho | 1 máquina | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Médio | [1] | [2] | | |
+| Grande | [1] | [2] | [2, 1] | [2, 2] |
+| Extragrande | [1] | [2] | [3] | [4] |
+| Extragrande vertical | [1] | [1, 1] | [1, 1, 1] | [1, 1, 1, 1] |
+
+  - **Largo** (largura de dois cartões do grande ou mais): no médio com uma máquina, a linha da CPU ganha o load e a da RAM, o swap. Fora do médio, o cartão largo é o do extragrande vertical: desligamento no cabeçalho e contas de IA à direita das métricas.
+  - **Alto** (altura de dois cartões do grande ou mais): três processos e a linha da VRAM. Se também é estreito, as contas de IA ficam abaixo das métricas, como no extragrande horizontal.
+  - No grande com três máquinas, o terceiro cartão ocupa a largura inteira da segunda linha, sem buraco. Nenhum dado novo é lido: só aparecem linhas que o cartão já tinha em outro tamanho.
 
 ## Fila de trabalho
 
@@ -66,9 +86,11 @@ O executável da extensão precisa entrar por `_NSExtensionMain` (`-e _NSExtensi
 
 ## Build
 
-O [build.ps1](../scripts/build.ps1) monta a extensão em `Contents/PlugIns` e registra o esquema `nexobar://` no app, usado pelo clique (`nexobar://workers/posicao/<n>`).
+O [build.ps1](../scripts/build.ps1) monta a extensão em `Contents/PlugIns` e registra o esquema `nexobar://` no app, usado pelo clique (`nexobar://workers/posicao/<n>` e `nexobar://workers/maquina/<nome>`).
 
-Ao mudar o tipo de configuração ou a lista de widgets, suba `CFBundleVersion`: o chronod guarda o descritor por versão. A versão 12 trocou o "Editar widget" (App Intents) pelo clique; widgets adicionados antes precisam ser removidos e adicionados de novo. A 13 juntou o widget da fila. A 14 acrescentou o extragrande vertical ao widget dos workers. A 15 fez o mesmo no widget da fila.
+O chronod só refaz o descritor de um widget quando o `CFBundleVersion` muda. Reinstalar a mesma versão não refaz. Toda mudança de configuração do widget (intent, famílias) exige subir `CFBundleVersion`. Se a extensão antiga estiver viva quando o LaunchServices registra a nova, ela responde a consulta e o descritor errado fica preso nessa versão (caso da 16: `intentType = 0x0` e `hasDefaultIntent = NO`, sem "Editar widget"). A versão 12 trocou o "Editar widget" (App Intents) pelo clique; widgets adicionados antes precisam ser removidos e adicionados de novo. A 13 juntou o widget da fila. A 14 acrescentou o extragrande vertical ao widget dos workers. A 15 fez o mesmo no widget da fila. A 16 volta ao App Intents (`WorkersWidgetIntent`), com o mesmo `kind`, para a escolha das máquinas por widget. A 17 refaz o descritor da 16, que ficou sem intent. O editor só mostra as opções se a extensão tiver `Contents/Resources/Metadata.appintents`. O `build.ps1` o gera: compila o widget com `swiftc` (const values) e roda o `appintentsmetadataprocessor` do Xcode, e falha se o metadado não sair. O build do macOS volta a exigir o Xcode, que a versão 12 dispensava. Widget adicionado nas versões 12 a 15 não tem configuração e dá o erro 1103 a cada recarga (medido em 17/12/2026: na 15 a mesma requisição sem configuração terminava em sucesso); remova-o e adicione-o de novo. Widget adicionado antes de a versão com intent ser reconhecida fica sem configuração (erro 1103): remova-o e adicione-o de novo. Widget que já tinha configuração (adicionado na 16, ou que o chronod já guardava com um intent) segue renderizando. Mudar `min` de `IntentCollectionSize` para 0 não evita o erro.
+
+A 18 troca o parâmetro `[WorkerEntity]` por `[String]` (`machineIDs`) com `DynamicOptionsProvider` (`MachineOptions`). Motivo, medido em 17/12/2026: o app tem assinatura ad-hoc, sem Team ID, e a extensão não reidratava as `WorkerEntity` salvas (`linkd: Unable to get teamId`, `Failed to build EntityIdentifier ... is not a registered AppEntity identifier`). O editor gravava `mac` e `vps-ci`, mas a timeline recebia `machines` vazio e caía na ordem do app. Texto não depende de `AppEntity`. `size:` por família não combina com `optionsProvider:`, então o editor não limita a quantidade. O `build.ps1` falha se o `extract.actionsdata` trouxer entidade no parâmetro do widget ([check-widget-intent.ps1](../scripts/macos/check-widget-intent.ps1)).
 
 ## Diagnóstico
 
@@ -77,11 +99,21 @@ pluginkit -m -v -p com.apple.widgetkit-extension | grep nexobar
 /usr/bin/log show --last 5m --style compact --predicate 'process == "NexoBarWorkersWidget"'
 ```
 
-Ao reinstalar o app, registre-o de novo e encerre o processo do widget, que o macOS reabre com a versão nova:
+A extensão registra, em texto público, as máquinas que o editor lista (`opções: mac,vps-ci,...`, categoria `options`) e, a cada timeline, a escolha do widget e as máquinas exibidas (`timeline: 2 workers, escolha mac,vps-ci, exibidas mac,vps-ci`). `escolha` vazio com o editor já preenchido indica que a configuração não chegou à extensão.
+
+Ao reinstalar o app, siga esta ordem:
 
 ```bash
+pkill -x NexoBarWorkersWidget
+# troque o bundle em /Applications/NexoBar.app
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/NexoBar.app
 pkill -x NexoBarWorkersWidget
+```
+
+O primeiro `pkill` impede que a extensão antiga responda a consulta do chronod. Depois de instalar, a verificação é obrigatória. Espere `intentType = appintent:WorkersWidgetIntent` e, cerca de 20 s depois, `hasDefaultIntent = YES`. Se vier `0x0`, suba a versão e reinstale.
+
+```bash
+/usr/bin/log show --last 3m --info --debug --predicate 'process == "chronod" AND category == "database" AND eventMessage CONTAINS "kind = workers-telemetria"' | grep -E "intentType|hasDefaultIntent"
 ```
 
 Sem isso, o widget pode ficar parado com o erro "Bundle version did not match; LaunchServices DB may need to be rebuilt" no log do `chronod` (ocorreu em 08/11/2026 após duas reinstalações seguidas). Não reinicie o `chronod` nem a Central de Notificações para isso. Após reinstalar, a galeria pode manter a lista antiga até ser reaberta.
