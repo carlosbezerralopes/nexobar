@@ -45,7 +45,7 @@ RE_MASCARADO = re.compile(r"^.\*\*\*@[^@]+$")
 RE_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 # Letra de unidade vale só fora de token e não em esquema de URL: `https://` e `file:` não contam.
 # `file:///C:/x` conta (o C vem depois de barra, não de letra). Ver docs/SERVICO-TELEMETRIA.md.
-RE_CAMINHO = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:(?:\\|/(?!/))|/home/|/Users/|(^|\s)~/")
+RE_CAMINHO = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:(?:\\|/(?!/))|/home/|/Users/")
 # Trecho de URL com esquema `xxx://` (exceto `file:`): `/home/` e `/Users/` dentro dele não são caminho.
 RE_URL = re.compile(r"(?<![A-Za-z0-9+.-])(?!file:)[A-Za-z][A-Za-z0-9+.-]*://\S*")
 RE_TOKEN = re.compile(r"sk-[A-Za-z0-9_-]{8,}|gh[po]_[A-Za-z0-9]{8,}|Bearer\s|eyJ[A-Za-z0-9_-]{8,}")
@@ -820,7 +820,9 @@ def autoteste():
         casos_caminho = [
             ("C:\\Users\\x", True), ("D:/dados", True), ('"C:\\x"', True), ("--dir=C:\\x", True),
             ("file:///C:/x", True), ("file:///home/x", True), ("/home/x", True), ("/Users/x", True),
-            (" ~/x", True), ("~/x", True), ("https://x.com/a /Users/b", True),
+            ("https://x.com/a /Users/b", True), ("C:\\Users\\a", True), ("/home/work/x", True), ("/Users/a/x", True),
+            (" ~/x", False), ("~/x", False), ("~/.local/opt/node/bin/node ~/workspace/x", False),
+            ("https://x.com/~/a", False),
             ("--app=https://teams.microsoft.com", False), ("http://x", False), ("ftp://h/p", False),
             ("x://y", False), ("git+ssh://h", False), ("https://x.com/Users/a", False),
             ("--app=http://h/home/u", False), ("git+ssh://h/home/x", False),
@@ -839,6 +841,7 @@ def autoteste():
         caso("top_cpu: URL com /Users/ aceita", linha(com_cmd("python3 https://x.com/Users/a")), "atual", sem_erro=True)
         caso("top_cpu: /home/ fora de URL recusado", linha(com_cmd("python3 /home/x/a")), "atual",
              erros=("caminho-pessoal",))
+        caso("top_cpu: ~/ aceito", linha(com_cmd("~/.local/opt/node/bin/node ~/workspace/x")), "atual", sem_erro=True)
         caso("top_cpu: caminho após URL recusado", linha(com_cmd("https://x.com/a /Users/b")), "atual",
              erros=("caminho-pessoal",))
         caso("chave de credencial recusada", linha(dict(atual_w, senha="x")), "atual", erros=("campo-proibido",))
