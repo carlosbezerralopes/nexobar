@@ -168,6 +168,24 @@ public sealed class InstallTransaction(InstallEnvironment environment, InstallMa
                 if (registered && legacyMine)
                 {
                     try { service!.DeleteLegacyTask(); messages.Add("Tarefa antiga \"" + service.LegacyTaskName + "\" substituída por \"" + service.TaskName + "\"."); }
+                    catch (TaskAccessDeniedException)
+                    {
+                        var legacyService = service!;
+                        // Registered by an elevated process (0.7.4 installed from an administrator session): the standard token reads, runs and stops it, but cannot delete it.
+                        // This one step asks for an administrator; everything else already ran without elevation.
+                        progress?.Report("Removendo a tarefa antiga \"" + legacyService.LegacyTaskName + "\": o Windows pedirá administrador.");
+                        bool? removed = null;
+                        try { removed = await environment.Services.DeleteLegacyTaskElevatedAsync(cancellationToken); }
+                        catch (Exception e) when (e is not OperationCanceledException) { removed = false; }
+                        if (removed == true && !legacyService.ReadLegacyTask().Exists) messages.Add("Tarefa antiga \"" + legacyService.LegacyTaskName + "\" substituída por \"" + legacyService.TaskName + "\" (removida com administrador).");
+                        else
+                        {
+                            serviceFailed = true;
+                            messages.Add("Serviço de telemetria pendente: a tarefa antiga \"" + legacyService.LegacyTaskName + "\" não foi removida: o Agendador de Tarefas recusou (acesso negado). Em geral a tarefa foi registrada por um processo elevado, e só um administrador a remove. " +
+                                (removed is null ? "O setup pediu administrador e não o obteve (UAC recusado ou sem área de trabalho interativa). " : "A remoção como administrador falhou. ") +
+                                "Num terminal aberto como administrador, rode: schtasks /delete /tn \"" + legacyService.LegacyTaskName + "\" /f — ou rode o instalador de novo e aprove o UAC.");
+                        }
+                    }
                     catch (Exception e) when (e is not OperationCanceledException)
                     { serviceFailed = true; messages.Add("Serviço de telemetria pendente: a tarefa antiga \"" + service!.LegacyTaskName + "\" não foi removida (" + e.Message + "). Remova-a com: schtasks /delete /tn \"" + service.LegacyTaskName + "\" /f"); }
                 }

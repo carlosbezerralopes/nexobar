@@ -63,6 +63,9 @@ public interface IInstallServices
     void RemoveProtocol();
     Task<ComponentResult> EnsureWidgetAsync(string package, CancellationToken cancellationToken, IProgress<string>? progress);
     IServiceController? Service => null;
+    // Removes the legacy task with one administrator approval, for a task the standard token cannot delete (TaskAccessDeniedException).
+    // true: removed. false: the helper ran and did not remove it. null: no administrator (UAC refused, or no interactive desktop).
+    Task<bool?> DeleteLegacyTaskElevatedAsync(CancellationToken cancellationToken) => Task.FromResult<bool?>(null);
 }
 public sealed record InstallEnvironment(string Root, string Preferences, string StartMenuShortcut, string StartupShortcut, IInstallServices Services)
 {

@@ -448,6 +448,28 @@ var (mDel, mDelEnv, mDelFake) = Scenario("mig-delete-fails"); var mDelCtl = mDel
 SeedOld(mDelEnv, "0.6.0", 90, 20); SeedReceipt(mDelEnv, "0.6.0"); mDelCtl.Legacy = LegacyOf(mDelEnv, "0.6.0");
 var mDelResult = await Run(mDel, new(Service: true));
 Check(mDelResult.AppInstalled && !mDelResult.Complete && mDelResult.Messages.Any(m => m.Contains("não foi removida") && m.Contains("schtasks")) && mDelCtl.Info.Running, "migration: a legacy task that cannot be removed is a pending item with the command to remove it; the new service runs");
+// A legacy task registered by an elevated process (owner Administrators): this user's token reads, runs and stops it but cannot delete it (E_ACCESSDENIED, issue 61).
+// Deleting it is the one step that asks for an administrator; the rest of the upgrade runs without elevation.
+var (mDen, mDenEnv, mDenFake) = Scenario("mig-delete-denied-approved"); var mDenCtl = mDenFake.Controller = new() { DenyDeleteLegacy = true }; mDenFake.Elevation = true;
+SeedOld(mDenEnv, "0.6.0", 90, 20); SeedReceipt(mDenEnv, "0.6.0"); mDenCtl.Legacy = LegacyOf(mDenEnv, "0.6.0");
+var mDenResult = await Run(mDen, new(Service: true));
+Check(mDenCtl.Events.SequenceEqual(new[] { "stop", "register:" + NucleoExe(mDenEnv, "0.7.5"), "start", "delete-legacy", "elevated-delete-legacy" }), "migration (denied): the plain delete runs first and only its denial asks for an administrator, after the new task is registered and started");
+Check(mDenResult.Complete && !mDenCtl.Legacy.Exists && mDenFake.ElevationCalls == 1 && mDenCtl.Info is { Running: true } && mDenResult.Messages.Any(m => m.Contains("removida com administrador")), "migration (denied): with the administrator approved the legacy task goes away, the run is complete and one service is left");
+var (mDenNo, mDenNoEnv, mDenNoFake) = Scenario("mig-delete-denied-refused"); var mDenNoCtl = mDenNoFake.Controller = new() { DenyDeleteLegacy = true }; mDenNoFake.Elevation = null;
+SeedOld(mDenNoEnv, "0.6.0", 90, 20); SeedReceipt(mDenNoEnv, "0.6.0"); mDenNoCtl.Legacy = LegacyOf(mDenNoEnv, "0.6.0");
+var mDenNoResult = await Run(mDenNo, new(Service: true));
+Check(mDenNoResult.AppInstalled && !mDenNoResult.Complete && mDenNoCtl.Legacy.Exists && mDenNoFake.ElevationCalls == 1 && mDenNoCtl.Info is { Running: true } && Directory.Exists(Path.Combine(mDenNoEnv.Root, "versions", "0.6.0")), "migration (denied): no administrator leaves the item pending, the new service running and the previous version in place");
+Check(mDenNoResult.Messages.Any(m => m.Contains("não foi removida") && m.Contains("processo elevado") && m.Contains("acesso negado") && m.Contains("não o obteve") && m.Contains("como administrador") && m.Contains("schtasks /delete /tn \"NexoBar Serviço\" /f")), "migration (denied): the message says why, that the setup asked for an administrator, and the command to run as administrator");
+var mDenNoRerun = await Run(mDenNo, new(Service: true), Obs(mDenNoEnv)); mDenNoFake.Elevation = true;
+Check(!mDenNoRerun.Complete && mDenNoFake.ElevationCalls == 2, "migration (denied): running again without an administrator is pending again");
+var mDenAgain = await Run(mDenNo, new(Service: true), Obs(mDenNoEnv));
+Check(mDenAgain.Complete && !mDenNoCtl.Legacy.Exists && mDenNoFake.ElevationCalls == 3, "migration (denied): running again and approving the UAC completes the migration");
+var (mDenFail, mDenFailEnv, mDenFailFake) = Scenario("mig-delete-denied-helper-fails"); var mDenFailCtl = mDenFailFake.Controller = new() { DenyDeleteLegacy = true }; mDenFailFake.Elevation = false;
+SeedOld(mDenFailEnv, "0.6.0", 90, 20); SeedReceipt(mDenFailEnv, "0.6.0"); mDenFailCtl.Legacy = LegacyOf(mDenFailEnv, "0.6.0");
+var mDenFailResult = await Run(mDenFail, new(Service: true));
+Check(!mDenFailResult.Complete && mDenFailCtl.Legacy.Exists && mDenFailResult.Messages.Any(m => m.Contains("A remoção como administrador falhou") && m.Contains("schtasks /delete")), "migration (denied): a helper that ran and failed says so and keeps the command");
+Check(mDelFake.ElevationCalls == 0 && mNewFake.ElevationCalls == 0 && mSemFake.ElevationCalls == 0, "migration: a delete that fails for another reason, and a plain migration, never ask for an administrator");
+Check(ServiceLayout.TaskSddl("S-1-5-21-1-2-3-1000") == "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;S-1-5-21-1-2-3-1000)", "task descriptor: system, administrators and the user have full control, so the owner does not decide who may delete");
 Check(SetupCheck.Evaluate(Good() with { LegacyTaskPresent = true }).Any(i => i.Name == "tarefa antiga" && !i.Ok) && SetupCheck.ExitCode(SetupCheck.Evaluate(Good() with { LegacyTaskPresent = true })) == 1 && !SetupCheck.Evaluate(Good()).Any(i => i.Name == "tarefa antiga"), "check: a leftover legacy task fails /check; no legacy task adds no item");
 
 // O padrão do serviço olha a tarefa nova e, sem ela, a antiga deste usuário: quem desabilitou "NexoBar Serviço" não a vê religada pelo upgrade.
@@ -647,6 +669,25 @@ var knownDangling = new HashSet<string> { "replace-legacy-delete-fails" };
 var dangling = scenarios.Where(x => x.Fake.Controller is { } c && !(Runnable(c.Info) && Runnable(c.Legacy))).Select(x => x.Name).ToList();
 Check(dangling.Except(knownDangling).Count() == 0 && dangling.Contains("replace-legacy-delete-fails"), "no dangling: every scenario ends with its tasks pointing to files that exist" + (dangling.Except(knownDangling).Any() ? ": " + string.Join(", ", dangling.Except(knownDangling)) : ""));
 
+// A task registered by an elevated process, read with a standard token (opt-in: --tarefa-negada <nome da tarefa>, run from a task with RunLevel Limited).
+// The task must exist, registered as 0.7.4 did (see the README of the setup): owner Administrators, no explicit descriptor.
+string? deniedName = args.SkipWhile(a => a != "--tarefa-negada").Skip(1).FirstOrDefault();
+if (deniedName is not null && OperatingSystem.IsWindows())
+{
+    using (var me = System.Security.Principal.WindowsIdentity.GetCurrent())
+        Check(!new System.Security.Principal.WindowsPrincipal(me).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator), "denied task: this run has a standard (not elevated) token");
+    string deniedRoot = Path.Combine(baseDir, "denied-root");
+    var denied = new WindowsServiceController("NexoBar Telemetria Teste negada", deniedName);
+    Check(denied.ReadLegacyTask() is { Exists: true, OtherUser: false }, "denied task: the task of an elevated registration is read as this user's (principal and XML readable)");
+    bool mapped = false; try { denied.DeleteLegacyTask(); } catch (TaskAccessDeniedException) { mapped = true; }
+    Check(mapped && denied.ReadLegacyTask().Exists, "denied task: the Scheduler refusal (E_ACCESSDENIED) becomes TaskAccessDeniedException and the task stays");
+    Check(denied.RemoveLegacyTaskIfNexoBar(deniedRoot) is WindowsServiceController.RemovalFailed or WindowsServiceController.NotNexoBar && denied.ReadLegacyTask().Exists, "denied task: the administrator helper without administrator removes nothing");
+    denied.StopService(deniedRoot); Check(true, "denied task: stopping it is allowed (read, run and stop)");
+    var asNew = new WindowsServiceController(deniedName); bool mappedRegister = false;
+    try { asNew.RegisterTask(new TaskDefinition(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c exit 0", Environment.SystemDirectory)); } catch (TaskAccessDeniedException) { mappedRegister = true; }
+    Check(mappedRegister, "denied task: updating it is refused with TaskAccessDeniedException too (the new task, if it was registered elevated)");
+}
+
 // Real Task Scheduler (opt-in: --tarefa-real) and real process matching (--nucleo <pasta com nexobar-telemetria.exe>)
 if (realTask && OperatingSystem.IsWindows())
 {
@@ -667,6 +708,24 @@ if (realTask && OperatingSystem.IsWindows())
     }
     finally { real.DeleteTask(); }
     Check(!real.ReadTask().Exists, "real task: deleted");
+    // The descriptor of a task this setup registers: the user has an explicit ACE of full control, so the owner (Administrators when the setup ran elevated) does not decide.
+    string legacyTest = "NexoBar Serviço Teste " + Guid.NewGuid().ToString("N")[..8]; var legacyReal = new WindowsServiceController(legacyTest); var helperReal = new WindowsServiceController(testTask, legacyTest);
+    string helperRoot = Path.Combine(baseDir, "helper-root-" + Guid.NewGuid().ToString("N")), legacyImage = Path.Combine(helperRoot, "versions", "0.7.4", "nucleo", "nexobar-servico.exe");
+    try
+    {
+        legacyReal.RegisterTask(new TaskDefinition(legacyImage, "servico", Path.GetDirectoryName(legacyImage)!));
+        bool explicitFull = false;
+        using (var me = System.Security.Principal.WindowsIdentity.GetCurrent())
+            foreach (System.Security.AccessControl.FileSystemAccessRule rule in new FileInfo(Path.Combine(Environment.SystemDirectory, "Tasks", legacyTest)).GetAccessControl().GetAccessRules(true, false, typeof(System.Security.Principal.SecurityIdentifier)))
+                if (rule.IdentityReference.Value == me.User!.Value && rule.AccessControlType == System.Security.AccessControl.AccessControlType.Allow && (rule.FileSystemRights & System.Security.AccessControl.FileSystemRights.FullControl) == System.Security.AccessControl.FileSystemRights.FullControl) explicitFull = true;
+        Check(explicitFull, "real task: the descriptor has an explicit full-control ACE for this user");
+        Check(helperReal.RemoveLegacyTaskIfNexoBar(Path.Combine(baseDir, "other-root")) == WindowsServiceController.NotNexoBar && helperReal.ReadLegacyTask().Exists, "real helper: a legacy-named task that does not run a NexoBar image of this root is left alone");
+        Check(helperReal.RemoveLegacyTaskIfNexoBar(helperRoot) == WindowsServiceController.Removed && !helperReal.ReadLegacyTask().Exists, "real helper: the legacy task of this user and root is removed");
+        Check(helperReal.RemoveLegacyTaskIfNexoBar(helperRoot) == WindowsServiceController.Removed, "real helper: a task that is already gone is not an error");
+        legacyReal.RegisterTask(new TaskDefinition(cmd, "/c exit 0", Environment.SystemDirectory));
+        Check(helperReal.RemoveLegacyTaskIfNexoBar(helperRoot) == WindowsServiceController.NotNexoBar && helperReal.ReadLegacyTask().Exists, "real helper: a task of that name running something else is not removed");
+    }
+    finally { legacyReal.DeleteTask(); }
     if (nucleoDir is not null)
     {
         string source = Path.Combine(Path.GetFullPath(nucleoDir), "nexobar-telemetria.exe");
@@ -696,7 +755,7 @@ sealed class FakeController : IServiceController
 {
     public string TaskName => "NexoBar Telemetria";
     public string LegacyTaskName => "NexoBar Serviço";
-    public TaskInfo Info = TaskInfo.Missing, Legacy = TaskInfo.Missing; public List<string> Events = []; public Action<string>? OnEvent; public bool ThrowRegister, ThrowStop, ThrowStart, ThrowDeleteLegacy; public int RegisterCalls, ThrowRegisterTimes;
+    public TaskInfo Info = TaskInfo.Missing, Legacy = TaskInfo.Missing; public List<string> Events = []; public Action<string>? OnEvent; public bool ThrowRegister, ThrowStop, ThrowStart, ThrowDeleteLegacy, DenyDeleteLegacy; public int RegisterCalls, ThrowRegisterTimes;
     public TaskInfo ReadTask() => Info;
     public TaskInfo ReadLegacyTask() => Legacy;
     // Like the real controller: the legacy task of another user is not touched.
@@ -714,13 +773,17 @@ sealed class FakeController : IServiceController
     public void StartTask() { Record("start"); if (ThrowStart) throw new IOException("start recusado"); Info = Info with { Running = true }; }
     public void StartLegacyTask() { Record("start-legacy"); Legacy = Legacy with { Running = true }; }
     public void DeleteTask() { Record("delete"); Info = TaskInfo.Missing; }
-    public void DeleteLegacyTask() { Record("delete-legacy"); if (ThrowDeleteLegacy) throw new IOException("remoção recusada"); Legacy = TaskInfo.Missing; }
+    public void DeleteLegacyTask() { Record("delete-legacy"); if (DenyDeleteLegacy) throw new TaskAccessDeniedException(LegacyTaskName); if (ThrowDeleteLegacy) throw new IOException("remoção recusada"); Legacy = TaskInfo.Missing; }
     void Record(string e) { Events.Add(e); OnEvent?.Invoke(e); }
 }
 
 sealed class FakeServices : IInstallServices
 {
     public FakeController? Controller; public IServiceController? Service => Controller;
+    // The administrator helper of the legacy task: true removes it (the elevated token is allowed), false is a helper that failed, null is no administrator (UAC refused).
+    public bool? Elevation; public int ElevationCalls;
+    public Task<bool?> DeleteLegacyTaskElevatedAsync(CancellationToken cancellationToken)
+    { ElevationCalls++; Controller!.Events.Add("elevated-delete-legacy"); if (Elevation == true) { Controller.DenyDeleteLegacy = false; Controller.Legacy = TaskInfo.Missing; } return Task.FromResult(Elevation); }
     public bool Running, ThrowWidget; public int WidgetCalls; public Action? OnShortcut; public ComponentResult Result = new(true, "simulated");
     public bool IsAppRunning() => Running;
     public byte[] CreateShortcut(string executable) { OnShortcut?.Invoke(); return Encoding.UTF8.GetBytes("NEXOBAR:" + executable); }

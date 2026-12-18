@@ -38,6 +38,8 @@ public static class ServiceLayout
     public const string ServiceExecutable = "nexobar-telemetria.exe", CliExecutable = "nexobar.exe", ServiceArguments = "servico";
     public const string LegacyTaskName = "NexoBar Serviço", LegacyServiceExecutable = "nexobar-servico.exe";
     public const string NucleoFolder = "nucleo";
+    // Descriptor of the task file (RegisterTask sddl): SYSTEM, Administrators and the user have full control, so the owner does not decide who may delete it.
+    public static string TaskSddl(string userSid) => "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + userSid + ")";
     public static string NucleoDirectory(string versionFolder) => Path.Combine(versionFolder, NucleoFolder);
     public static TaskDefinition Definition(string versionFolder) =>
         new(Path.Combine(NucleoDirectory(versionFolder), ServiceExecutable), ServiceArguments, NucleoDirectory(versionFolder));
@@ -104,6 +106,9 @@ public static class ServiceTaskXml
 }
 
 public sealed class OtherUserTaskException(string name) : IOException("A tarefa \"" + name + "\" pertence a outro usuário do Windows; o NexoBar não a altera.");
+// The task is this user's (principal and readable), but the Task Scheduler refuses to change or delete it for this token. A task registered by an elevated process has
+// BUILTIN\Administrators as owner and gives the user only read, run and stop (measured, issue 61); only an administrator changes or removes it.
+public sealed class TaskAccessDeniedException(string name) : IOException("A tarefa \"" + name + "\" foi recusada pelo Agendador de Tarefas; em geral ela foi registrada por um processo elevado (administrador), e só um administrador a altera ou remove.");
 
 // Task Scheduler through COM: no schtasks.exe, no UTF-16 files, and the accented task name is passed as a string.
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -114,6 +119,9 @@ public sealed class WindowsServiceController(string taskName = ServiceLayout.Tas
     public string TaskName => taskName;
     public string LegacyTaskName => legacyTaskName;
     static string UserId => WindowsIdentity.GetCurrent().Name;
+    // The Scheduler gives the owner of a task full control and the principal only read. A task registered elevated is owned by Administrators, so the same user
+    // with a standard token could neither update nor delete it. This descriptor names the user explicitly, so the owner no longer decides.
+    static string UserSddl() { using var identity = WindowsIdentity.GetCurrent(); return ServiceLayout.TaskSddl(identity.User!.Value); }
     static bool IsMine(string xml) { using var identity = WindowsIdentity.GetCurrent(); return ServiceTaskXml.IsUser(ServiceTaskXml.ReadUserId(xml), identity.Name, identity.User?.Value ?? ""); }
     const int AccessDenied = unchecked((int)0x80070005);
     static bool IsDenied(Exception e) => e is UnauthorizedAccessException || (e is COMException c && c.HResult == AccessDenied);
@@ -163,7 +171,9 @@ public sealed class WindowsServiceController(string taskName = ServiceLayout.Tas
     {
         // CreateOrUpdate would overwrite another user's task of the same name: look first (Find refuses it).
         object? existing = Find(folder, taskName); if (existing is not null) Marshal.FinalReleaseComObject(existing);
-        object? registered = folder.RegisterTask(taskName, ServiceTaskXml.Build(definition, UserId, enabled), CreateOrUpdate, null, null, InteractiveToken, null);
+        object? registered;
+        try { registered = folder.RegisterTask(taskName, ServiceTaskXml.Build(definition, UserId, enabled), CreateOrUpdate, null, null, InteractiveToken, UserSddl()); }
+        catch (Exception e) when (IsDenied(e) && existing is not null) { throw new TaskAccessDeniedException(taskName); }
         if (registered is not null) Marshal.FinalReleaseComObject(registered);
         return true;
     });
@@ -180,9 +190,32 @@ public sealed class WindowsServiceController(string taskName = ServiceLayout.Tas
     static void Delete(string name) => WithFolder(folder =>
     {
         object? existing = Find(folder, name); if (existing is not null) Marshal.FinalReleaseComObject(existing);
-        try { folder.DeleteTask(name, 0); } catch (Exception e) when (IsNotFound(e)) { }
+        try { folder.DeleteTask(name, 0); }
+        catch (Exception e) when (IsNotFound(e)) { }
+        catch (Exception e) when (IsDenied(e)) { throw new TaskAccessDeniedException(name); }
         return true;
     });
+    // The administrator helper of the setup (runs elevated, accepts nothing from the caller): removes the legacy task only when it is this user's and runs a NexoBar
+    // core image under this install root, so an elevated token never deletes another user's task or an unrelated task of the same name.
+    public const int Removed = 0, NotThisUser = 2, NotNexoBar = 3, RemovalFailed = 4;
+    public int RemoveLegacyTaskIfNexoBar(string installRoot)
+    {
+        try
+        {
+            return WithFolder(folder =>
+            {
+                object? task;
+                try { task = Find(folder, legacyTaskName); } catch (OtherUserTaskException) { return NotThisUser; }
+                if (task is null) return Removed;
+                string xml;
+                try { xml = (string)((dynamic)task).Xml; } finally { Marshal.FinalReleaseComObject(task); }
+                if (ServiceTaskXml.ReadDefinition(xml) is not { } definition || !ServiceLayout.IsNucleoImage(definition.Command, installRoot)) return NotNexoBar;
+                try { folder.DeleteTask(legacyTaskName, 0); } catch (Exception e) when (IsNotFound(e)) { }
+                return Removed;
+            });
+        }
+        catch (Exception e) when (e is COMException or UnauthorizedAccessException or IOException) { return RemovalFailed; }
+    }
     public void StopService(string installRoot)
     {
         foreach (string name in new[] { taskName, legacyTaskName })
