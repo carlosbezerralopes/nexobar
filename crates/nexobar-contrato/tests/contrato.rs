@@ -99,7 +99,7 @@ fn atual_preserva_nulo_ausente_e_complementos() {
     );
     assert_eq!(cpu.temp.valor(), Some(&Medida(54.0)));
     let c: Atual = ler(fx!("atual-rev2-complementos.json"), true, None).unwrap();
-    for chave in ["fila", "zscaler", "ltx", "perfil"] {
+    for chave in ["fila", "zscaler", "ltx"] {
         assert!(c.extra.contains_key(chave), "complemento {chave} perdido");
     }
     let m: Atual = ler(fx!("atual-rev2-mac.json"), true, None).unwrap();
@@ -501,6 +501,10 @@ fn complementos_nome_reserva_e_tamanho() {
     assert!(obj.get("fila").is_some());
     assert_eq!(
         admitir_complemento("cpu", bytes).unwrap_err(),
+        ErroComplemento::NomeReservado
+    );
+    assert_eq!(
+        admitir_complemento("perfil", bytes).unwrap_err(),
         ErroComplemento::NomeReservado
     );
     assert_eq!(

@@ -36,6 +36,7 @@ TAM_ERRO = 120
 RESERVADAS = frozenset({
     "v", "rev", "host", "ts", "hora", "produtor", "cadencia_s", "cpu", "ram", "ssd",
     "gpu", "gpus", "discos", "ventoinhas_rpm", "top_cpu", "claude_sessoes", "uptime_s", "ia",
+    "perfil",
 })
 RE_NOME_COMPLEMENTO = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 RE_ID_CONTA = re.compile(r"^(claude(:[0-9a-f]{8})?|codex|kiro|antigravity|copilot)$")
@@ -757,6 +758,9 @@ def autoteste():
         caso("complemento reservado gravado como cpu.json é recusado",
              (FIXTURES / "complemento-reservado.json").read_bytes(), "complemento",
              rotulo="complementos/cpu.json", erros=("nome-reservado",))
+        caso("complemento perfil recusado como reservado",
+             (FIXTURES / "complemento-reservado.json").read_bytes(), "complemento",
+             rotulo="complementos/perfil.json", erros=("nome-reservado",))
         caso("complemento velho vira aviso (fica de fora)", linha({"pendentes": 2}), "complemento",
              rotulo="complementos/fila.json", avisos=("complemento-velho",), sem_erro=True,
              mtime=REF_TESTE - 100000)
