@@ -19,7 +19,7 @@ struct WidgetsPage: View {
     var body: some View {
         Form {
             Section("Widget dos workers") {
-                Text("Cada widget dos workers tem as próprias máquinas. Clique com o botão direito no widget, escolha Editar widget e selecione as máquinas, na ordem em que devem aparecer: de 1 a 4 (de 1 a 2 no tamanho médio). Com menos máquinas, os cartões ocupam o espaço do widget. Adicione o widget pela edição de widgets do macOS.")
+                Text("Cada widget dos workers tem as próprias máquinas. Clique com o botão direito no widget, escolha Editar widget e selecione as máquinas, na ordem em que devem aparecer. O widget mostra até 4 máquinas (até 2 no tamanho médio); as demais ficam de fora. Com menos máquinas, os cartões ocupam o espaço do widget. Adicione o widget pela edição de widgets do macOS.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
                 Text("O apelido e as contas de IA são da máquina e valem em todos os widgets.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
