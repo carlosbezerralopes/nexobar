@@ -581,7 +581,7 @@ def checar_historico(pasta, rel):
         except UnicodeDecodeError as e:
             rel.erro(arq, "historico-invalido", f"não é UTF-8 válido: {e}")
             continue
-        for n, texto in enumerate(texto_todo.splitlines(), 1):
+        for n, texto in enumerate(texto_todo.split("\n"), 1):
             if not texto.strip():
                 continue
             try:
@@ -619,7 +619,7 @@ def conferir_historico(pasta, rel, exigir_rev=None):
         except UnicodeDecodeError as e:
             rel.erro(arq, "historico-invalido", f"não é UTF-8 válido: {e}")
             continue
-        for n, texto in enumerate(texto_todo.splitlines(), 1):
+        for n, texto in enumerate(texto_todo.split("\n"), 1):
             if not texto.strip():
                 continue
             try:
@@ -1133,6 +1133,11 @@ def autoteste():
         rel = Relatorio()
         conferir_historico(h_r1, rel)
         esperar("--historico sem --exigir-rev: rev 1 passa", rel, sem_erro=True)
+        # splitlines() quebraria em U+2028 dentro de string JSON; a quebra é só \n.
+        h_u2028 = pasta_teste("hist-u2028", {"2026-12-14.jsonl": linha(dict(atual_w, nota="a\u2028b"))})
+        rel = Relatorio()
+        conferir_historico(h_u2028, rel, exigir_rev=2)
+        esperar("--historico: U+2028 numa string JSON não quebra a linha", rel, sem_erro=True)
         h_cort = pasta_teste("hist-cort", {"2026-12-14.jsonl": r2 + r2[:40] + b"\n"})
         rel = Relatorio()
         conferir_historico(h_cort, rel, exigir_rev=2)

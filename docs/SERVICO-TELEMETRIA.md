@@ -345,7 +345,7 @@ O histórico anterior ao rev 2 (`v: 1`, sem `rev`) entra no `storage` por uma ca
 
 - **Dono único por dia.** O central não troca arquivo do `storage`: destino com outro SHA-256 vira erro do lote (seção 11, passo 5 do `lote`). Por isso, cada dia tem um só dono. A carga leva os dias até `ate` (último dia da máquina na carga). O `lote` leva os dias depois.
 - **Marca `coletado/` nos dias legados vivos.** Dia legado ainda presente numa máquina do central é levado pela carga. Depois de conferir o SHA-256 desse dia no central, grave nele a marca `coletado/<nome>` com o SHA-256 da origem (o mesmo efeito de um `confirmar`). O `lote` não envia dia marcado, e a manutenção diária apaga a origem 2 dias depois da marca, só se o SHA-256 ainda bate. Faça a marca antes do primeiro `lote` da máquina.
-- **`produtor`.** Linha convertida leva `produtor` `legado/telemetria.sh (convertido 1)` e o bloco `legado` (`fonte`, `conversor`). O prefixo `legado/` identifica a origem e não vira versão de binário.
+- **`produtor`.** Linha convertida leva `produtor` `legado/telemetria.sh (convertido 1)` e o bloco `legado` (`fonte`, `conversor`). O prefixo `legado/` identifica a origem e não vira versão de binário. A linha rev 2 que já entra na carga mantém o `produtor` original e também ganha o bloco `legado` (`fonte`, `conversor`).
 - **Como rodar.** O conversor usa só a biblioteca padrão:
 
   ```sh

@@ -77,7 +77,7 @@ RE_ARQUIVO = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")
 RE_DIA = re.compile(r"^\d{4}-\d{2}-\d{2}")
 RE_ROTULO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
 RE_MAQUINA = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
-RE_CAMINHO_HOME = re.compile(r"/(?:home|Users)/[^/\s]+")
+RE_CAMINHO_HOME = re.compile(r"(?<![^\s\"'=:])/(?:home|Users)/[^/\s\"':]+")
 RE_CAMINHO_WIN = re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+", re.IGNORECASE)
 RE_CONTROLE = re.compile(r"[\x00-\x1f\x7f]")
 CHAVES_TOPO = ("v", "rev", "host", "ts", "hora", "produtor", "cadencia_s", "cpu", "ram", "ssd",
@@ -737,6 +737,12 @@ def autoteste():
             and [p["nome"] for p in o["gpu"]["processos"]] == ["python3", "app.exe"]
             and man["dias"][0]["saneadas"]["cmd_cortado"] == 1 and man["dias"][0]["saneadas"]["processo_nome"] == 2,
             str(cmds))
+
+        # 3b. Limite à esquerda e usuário sem aspas nem `:`.
+        reg("3b /home e /Users só viram ~ no início, após espaço, aspas, = ou :; aspas e : preservados",
+            sanear_caminho("/var/home/u/x") == "/var/home/u/x" and sanear_caminho("/home/a:/home/b") == "~:~"
+            and sanear_caminho('"/home/u/x"') == '"~/x"' and sanear_caminho("a=/Users/u b") == "a=~ b",
+            str([sanear_caminho(x) for x in ("/var/home/u/x", "/home/a:/home/b", '"/home/u/x"')]))
 
         # 4. escopo, perfil vazio, blocos nulos, gpu_intel.
         ia = {"v": 1, "contas": [{"cliente": "claude", "conta": None, "plano": "Max", "lido": BASE, "erro": None,
