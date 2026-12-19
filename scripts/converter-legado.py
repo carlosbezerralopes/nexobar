@@ -36,7 +36,8 @@ Regras (mapa completo: plano da carga, seções 1 a 3):
   maiores que 90 s do histórico "maquina" do dia (bordas do dia incluídas; intervalo aberto); dia
   sem histórico da máquina: o coletor inteiro.
 - "maquina": `ts` igual e conteúdo igual conta `dup_ts`; conteúdo diferente conta `conflito_ts` e
-  vence a fonte de maior prioridade (empate: a primeira da lista).
+  vence a fonte de maior prioridade. Duas fontes do mesmo papel na mesma máquina com a mesma
+  prioridade são recusadas (exit 2): não há desempate.
 - A união e os buracos são calculados antes da conversão e não são refeitos depois dos descartes:
   `linhas = p1_unicas + p2_nos_buracos - reprovada`.
 - Linha com `rev >= 2` não é convertida: sai sem `recebido` e `rotulo`, com `legado`.
@@ -443,6 +444,9 @@ def ler_entradas(caminho):
                            "pasta": Path(f["pasta"]).expanduser()})
         if not fontes:
             raise Recusa(f"entradas: {nome} sem fontes")
+        pares = [(f["papel"], f["prioridade"]) for f in fontes]
+        if len(set(pares)) != len(pares):
+            raise Recusa(f"entradas: {nome} tem fontes do mesmo papel com a mesma prioridade")
         maquinas.append({"nome": nome, "ate": ate, "fontes": fontes})
     return maquinas
 
@@ -503,7 +507,7 @@ def converter(maquinas, saida, ate_cli=None, agora=None):
     manifesto = {"v": 1, "conversor": {"nome": "converter-legado.py", "versao": VERSAO},
                  "gerado": int(time.time()) if agora is None else agora,
                  "regra": {"buraco_s": BURACO_S, "velha_s": VELHA_S,
-                           "prioridade": "maior vence; empate: ordem do rótulo"},
+                           "prioridade": "maior vence; mesma prioridade no mesmo papel é recusada"},
                  "fontes": [], "maquinas": [], "dias": [], "sem_fonte": [], "reprovadas_por_codigo": {}}
     sumas = []
     reprovadas_campos = Counter()
@@ -863,6 +867,12 @@ def autoteste():
             reg("11e arquivo da fonte que é link: código 2", main(["--entradas", str(ent3), "--saida", str(raiz / "s3")]) == 2)
         else:
             reg("11d/e link: pulado neste sistema (não é POSIX)", True)
+        ent4 = raiz / "entradas4.json"
+        pasta = str(maquinas[0]["fontes"][0]["pasta"])
+        ent4.write_text(json.dumps({"v": 1, "maquinas": [{"nome": "m11", "fontes": [
+            {"rotulo": "a", "papel": "maquina", "prioridade": 1, "pasta": pasta},
+            {"rotulo": "b", "papel": "maquina", "prioridade": 1, "pasta": pasta}]}]}))
+        reg("11g mesma prioridade no mesmo papel: código 2", main(["--entradas", str(ent4), "--saida", str(raiz / "s4")]) == 2)
         reg("11f entrada válida: código 0", main(["--entradas", str(entradas), "--saida", str(raiz / "ok")]) == 0)
 
         # 12. Duas execuções: mesmo SHA256SUMS; a saída passa em --historico --exigir-rev 2.
