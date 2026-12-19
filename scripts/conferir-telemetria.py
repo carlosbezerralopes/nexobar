@@ -4,7 +4,12 @@
 Só biblioteca padrão. Uso:
   conferir-telemetria.py --pasta <telemetria> [--comparar <pasta antiga>] [--tolerancia N]
   conferir-telemetria.py --config <servico.json>
+  conferir-telemetria.py --historico <pasta> [--exigir-rev 2]
   conferir-telemetria.py --teste
+
+--historico confere só os `*.jsonl` da pasta (sem `atual.json`): cada linha passa pelo
+`checar_atual` inteiro (sem idade) e pela varredura. É o modo da carga do histórico legado.
+Com --exigir-rev N, linha sem `rev >= N` é erro `rev-ausente`. Pasta sem `*.jsonl` é erro.
 
 Saída: 0 sem erro (avisos podem existir); 1 com violação do contrato; 2 uso.
 Erro é violação do contrato (inclui atual velho e ia velho: serviço parado).
@@ -576,7 +581,7 @@ def checar_historico(pasta, rel):
         except UnicodeDecodeError as e:
             rel.erro(arq, "historico-invalido", f"não é UTF-8 válido: {e}")
             continue
-        for n, texto in enumerate(texto_todo.splitlines(), 1):
+        for n, texto in enumerate(texto_todo.split("\n"), 1):
             if not texto.strip():
                 continue
             try:
@@ -588,6 +593,49 @@ def checar_historico(pasta, rel):
                 rel.erro(arq, "historico-invalido", f"linha {n}: v precisa ser 1")
                 continue
             varrer(doc, "", f"{arq}:{n}", rel)
+
+
+def conferir_historico(pasta, rel, exigir_rev=None):
+    """Confere só os `*.jsonl` de `pasta` (sem remotos/ e sem exigir `atual.json`).
+
+    Cada linha é objeto JSON v 1 e passa por `checar_atual` (agora=None: sem idade) e pela
+    varredura. `exigir_rev=N`: linha sem `rev >= N` é erro `rev-ausente`.
+    """
+    if not pasta.is_dir():
+        rel.erro(pasta.name, "pasta-ausente", "a pasta de histórico não existe")
+        return
+    arquivos = sorted(pasta.glob("*.jsonl"))
+    if not arquivos:
+        rel.erro(pasta.name, "historico-vazio", "nenhum *.jsonl na pasta")
+        return
+    for p in arquivos:
+        arq = p.name
+        b = p.read_bytes()
+        if b.startswith(b"\xef\xbb\xbf"):
+            rel.erro(arq, "historico-invalido", "arquivo com BOM; o contrato pede UTF-8 sem BOM")
+            continue
+        try:
+            texto_todo = b.decode("utf-8")
+        except UnicodeDecodeError as e:
+            rel.erro(arq, "historico-invalido", f"não é UTF-8 válido: {e}")
+            continue
+        for n, texto in enumerate(texto_todo.split("\n"), 1):
+            if not texto.strip():
+                continue
+            try:
+                doc = json.loads(texto, parse_constant=_recusa_constante)
+            except ValueError:
+                rel.erro(arq, "historico-invalido", f"linha {n} não é JSON")
+                continue
+            if not isinstance(doc, dict):
+                rel.erro(arq, "historico-invalido", f"linha {n}: a raiz precisa ser um objeto")
+                continue
+            rotulo = f"{arq}:{n}"
+            if exigir_rev is not None:
+                rev = doc.get("rev")
+                if type(rev) is not int or rev < exigir_rev:
+                    rel.erro(rotulo, "rev-ausente", f"rev precisa ser >= {exigir_rev} (veio {rev!r})")
+            checar_atual(doc, rotulo, rel, agora=None)
 
 
 def checar_logs(pasta, rel):
@@ -1069,6 +1117,52 @@ def autoteste():
         registrar("histórico: glob remotos/*/*.jsonl foi percorrido", caso_bom,
                   f"achados={[i[1] for i in rel_bom]}")
 
+        # --historico / --exigir-rev: só *.jsonl, sem atual.json.
+        r2 = linha(atual_w)
+        r1 = linha(json.loads((FIXTURES / "atual-rev1-linux.json").read_text(encoding="utf-8")))
+        ruim = dict(atual_w, top_cpu=[{"pid": 1, "cpu": 1.0, "ram_mb": 1, "nome": "x",
+                                       "cmd": "x fulano@example.com"}])
+        h_ok = pasta_teste("hist-ok", {"2026-12-14.jsonl": r2 + r2})
+        rel = Relatorio()
+        conferir_historico(h_ok, rel, exigir_rev=2)
+        esperar("--historico: rev 2 válida aceita, sem atual.json", rel, sem_erro=True)
+        h_r1 = pasta_teste("hist-r1", {"2026-12-14.jsonl": r1})
+        rel = Relatorio()
+        conferir_historico(h_r1, rel, exigir_rev=2)
+        esperar("--exigir-rev 2: linha rev 1 dá rev-ausente", rel, erros=("rev-ausente",))
+        rel = Relatorio()
+        conferir_historico(h_r1, rel)
+        esperar("--historico sem --exigir-rev: rev 1 passa", rel, sem_erro=True)
+        # splitlines() quebraria em U+2028 dentro de string JSON; a quebra é só \n.
+        h_u2028 = pasta_teste("hist-u2028", {"2026-12-14.jsonl": linha(dict(atual_w, nota="a\u2028b"))})
+        rel = Relatorio()
+        conferir_historico(h_u2028, rel, exigir_rev=2)
+        esperar("--historico: U+2028 numa string JSON não quebra a linha", rel, sem_erro=True)
+        h_cort = pasta_teste("hist-cort", {"2026-12-14.jsonl": r2 + r2[:40] + b"\n"})
+        rel = Relatorio()
+        conferir_historico(h_cort, rel, exigir_rev=2)
+        esperar("--historico: linha cortada dá historico-invalido", rel, erros=("historico-invalido",))
+        h_mail = pasta_teste("hist-mail", {"2026-12-14.jsonl": linha(ruim)})
+        rel = Relatorio()
+        conferir_historico(h_mail, rel, exigir_rev=2)
+        esperar("--historico: e-mail inteiro no cmd dá email-inteiro", rel, erros=("email-inteiro",))
+        ia_esc = fixture("ia-rev2-janela-modelo.json")
+        for c in ia_esc["contas"]:
+            for j in c["janelas"]:
+                j.pop("escopo", None)
+        h_esc = pasta_teste("hist-esc", {"2026-12-14.jsonl": linha(dict(atual_w, ia=ia_esc))})
+        rel = Relatorio()
+        conferir_historico(h_esc, rel, exigir_rev=2)
+        esperar("--historico: weekly_<modelo> sem escopo dá escopo-incoerente", rel, erros=("escopo-incoerente",))
+        h_vazia = tmp / "hist-vazia"
+        h_vazia.mkdir()
+        rel = Relatorio()
+        conferir_historico(h_vazia, rel, exigir_rev=2)
+        esperar("--historico: pasta sem *.jsonl dá erro", rel, erros=("historico-vazio",))
+        rel = Relatorio()
+        conferir_historico(tmp / "nao-existe", rel)
+        esperar("--historico: pasta ausente dá erro", rel, erros=("pasta-ausente",))
+
         # Permissões POSIX: só há como testar em POSIX; no Windows fica registrado como pulado.
         if os.name == "posix":
             pdir = tmp / "perm"
@@ -1111,14 +1205,20 @@ def main(argv=None):
                         "para RAM em GB, esta mesma tolerância em por cento do valor antigo "
                         "(mínimo 0,5 GB). Padrão: 10")
     p.add_argument("--config", help="servico.json a conferir (faixas e ajustes)")
+    p.add_argument("--historico", metavar="PASTA",
+                   help="pasta só com *.jsonl (sem atual.json): confere cada linha pelo contrato")
+    p.add_argument("--exigir-rev", type=int, metavar="N",
+                   help="com --historico: linha sem rev >= N é erro rev-ausente")
     p.add_argument("--agora", type=int, help="epoch de referência para as idades (padrão: agora)")
     p.add_argument("--teste", action="store_true",
                    help="autoconferência com as fixtures e casos sintéticos")
     a = p.parse_args(argv)
     if a.teste:
         return autoteste()
-    if not (a.pasta or a.config):
-        p.error("informe --pasta, --config ou --teste")
+    if not (a.pasta or a.config or a.historico):
+        p.error("informe --pasta, --config, --historico ou --teste")
+    if a.exigir_rev is not None and not a.historico:
+        p.error("--exigir-rev precisa de --historico")
     if a.comparar and not a.pasta:
         p.error("--comparar precisa de --pasta")
     agora = a.agora if a.agora is not None else int(time.time())
@@ -1128,6 +1228,8 @@ def main(argv=None):
         conferir_pasta(pasta, rel, agora)
         if a.comparar:
             comparar(pasta, Path(a.comparar).expanduser(), a.tolerancia, rel)
+    if a.historico:
+        conferir_historico(Path(a.historico).expanduser(), rel, a.exigir_rev)
     if a.config:
         checar_arquivo(Path(a.config).expanduser(), "servico", rel, agora)
     rel.imprimir()

@@ -338,3 +338,24 @@ Só `GET` e `HEAD`, HTTP/1.1, uma requisição por conexão (`Connection: close`
 - Disco cheio pelo `lote`: o `rsync` recebe só o plano, com teto por arquivo (`limites.arquivo_mib`) e por rodada (`limites.rodada_mib`). Uma máquina com semanas de atraso entrega no máximo `rodada_mib` por `lote_s`.
 - Ganchos de teste: o `nexobar central` (`executar`) nunca lê variável de ambiente. O prazo curto do cão de guarda e o laço travado de propósito existem só no binário de teste do crate (`nexobar-central-teste`, pela entrada `executar_com`); a imagem do NAS não os inclui.
 - Log: uma linha por evento no stderr (`AAAA-MM-DDTHH:MM:SSZ central: …`), com mudanças de estado, lotes e erros; leitura boa repetida não gera linha.
+
+### Carga inicial do histórico legado
+
+O histórico anterior ao rev 2 (`v: 1`, sem `rev`) entra no `storage` por uma carga única, feita por `scripts/converter-legado.py`. O conversor lê as fontes só para leitura e grava uma pasta nova com o mesmo desenho do `storage`: `<máquina>/telemetria/AAAA-MM-DD.jsonl`, `manifesto.json` e `SHA256SUMS`. Ele não envia nada ao central.
+
+- **Dono único por dia.** O central não troca arquivo do `storage`: destino com outro SHA-256 vira erro do lote (seção 11, passo 5 do `lote`). Por isso, cada dia tem um só dono. A carga leva os dias até `ate` (último dia da máquina na carga). O `lote` leva os dias depois.
+- **Marca `coletado/` nos dias legados vivos.** Dia legado ainda presente numa máquina do central é levado pela carga. Depois de conferir o SHA-256 desse dia no central, grave nele a marca `coletado/<nome>` com o SHA-256 da origem (o mesmo efeito de um `confirmar`). O `lote` não envia dia marcado, e a manutenção diária apaga a origem 2 dias depois da marca, só se o SHA-256 ainda bate. Faça a marca antes do primeiro `lote` da máquina.
+- **`produtor`.** Linha convertida leva `produtor` `legado/telemetria.sh (convertido 1)` e o bloco `legado` (`fonte`, `conversor`). O prefixo `legado/` identifica a origem e não vira versão de binário. A linha rev 2 que já entra na carga mantém o `produtor` original e também ganha o bloco `legado` (`fonte`, `conversor`).
+- **Como rodar.** O conversor usa só a biblioteca padrão:
+
+  ```sh
+  python3 scripts/converter-legado.py --entradas <entradas.json> --saida <pasta nova> [--ate AAAA-MM-DD]
+  python3 scripts/converter-legado.py --teste
+  ```
+
+  `--saida` é uma pasta que não existe ou está vazia. O formato do `entradas.json` está na docstring do script. Saída: `0` ok, `1` falha de leitura ou escrita, `2` uso ou recusa (saída não vazia, saída dentro de fonte, fonte que é link). Duas execuções sobre a mesma entrada dão o mesmo `SHA256SUMS`.
+- **Validação.** O modo `--historico` do conferidor confere só os `*.jsonl` de uma pasta, sem `atual.json`: cada linha passa pelas mesmas regras do `atual` (sem idade) e pela varredura de dados pessoais. Com `--exigir-rev N`, linha sem `rev >= N` é erro `rev-ausente`; pasta sem `*.jsonl` também é erro. Rode em cada `saida/<máquina>/telemetria`; o resultado esperado é saída `0`:
+
+  ```sh
+  python3 scripts/conferir-telemetria.py --historico <saida>/<máquina>/telemetria --exigir-rev 2
+  ```
