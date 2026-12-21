@@ -22,6 +22,8 @@ $ArtifactsDirectory = [IO.Path]::GetFullPath($ArtifactsDirectory)
 if (!$PackagesDirectory) { $PackagesDirectory = Join-Path $ArtifactsDirectory 'nuget' }
 $env:NUGET_PACKAGES = [IO.Path]::GetFullPath($PackagesDirectory)
 $env:DOTNET_CLI_HOME = Join-Path $ArtifactsDirectory 'dotnet-home'
+# Impede o dotnet de gravar <DOTNET_CLI_HOME>\.dotnet\tools no PATH do usuário (acumulava uma entrada por build).
+$env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
 $env:NUGET_HTTP_CACHE_PATH = Join-Path $ArtifactsDirectory 'nuget-http'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
