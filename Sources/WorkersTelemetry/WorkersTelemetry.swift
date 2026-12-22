@@ -40,6 +40,10 @@ public struct WorkerReading: Codable, Equatable, Sendable {
     public var fila: Fila?
     /// Contas de IA configuradas na máquina; ausente ou `null` em coletor antigo.
     public var ia: IA?
+    /// Uso por pessoa (máquina compartilhada); ausente, `null` ou de tipo trocado = a máquina não publica.
+    public var usuarios: Usuarios?
+    /// Espaço por volume (NAS); ausente, `null`, de tipo trocado ou sem item válido = a máquina não publica.
+    public var volumes: [Volume]?
 
     /// Bloco `ia` (esquema v1). Decodificação tolerante: tipo trocado vira ausente; só clientes conhecidos, um por cliente, na ordem fixa.
     public struct IA: Codable, Equatable, Sendable {
@@ -120,7 +124,7 @@ extension WorkerReading.LastItem {
 }
 
 /// Decodifica um elemento de array sem falhar, para um item com tipo trocado não derrubar os vizinhos.
-private struct Lenient<T: Decodable>: Decodable {
+struct Lenient<T: Decodable>: Decodable {
     var value: T?
     init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }
@@ -168,7 +172,7 @@ extension WorkerReading.QuotaWindow {
     }
 }
 
-private extension String {
+extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
 
@@ -197,6 +201,8 @@ public struct WorkerSnapshot: Equatable, Sendable, Identifiable {
     public var visibleAccounts: [WorkerReading.Account] {
         (reading?.ia?.contas ?? []).filter { !hiddenAccounts.contains($0.cliente ?? "") }
     }
+    /// Seções da coluna do cartão (contas, usuários, volumes), na ordem em que aparecem.
+    public var columnSections: [CardSection] { CardSection.sections(for: self) }
     /// Falso só com todos os clientes conhecidos ocultos: aí a seção de contas some do cartão. Com algum cliente marcado,
     /// a seção fica, mesmo sem conta na leitura ("—").
     public var showsAccounts: Bool { !WorkerReading.IA.clients.allSatisfy(hiddenAccounts.contains) }
@@ -337,6 +343,7 @@ public enum WorkersTelemetry {
         f += [WorkerFormat.percent(r.ssd?.ativo), WorkerFormat.temperature(r.ssd?.temp), WorkerFormat.gigabytes(r.ssd?.livre_gb),
               WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs) ?? "-"]
         f += [WorkerFormat.gigabytes(r.ram?.usada_gb), WorkerFormat.gigabytes(r.ram?.displayTotal), WorkerFormat.gigabytes(r.ram?.swap_gb), WorkerFormat.fans(r.ventoinhas_rpm)]
+        f += columnSignature(w, r, stale: stale)
         f += r.topProcesses.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.percent($0.cpu))" }
         f.append(r.topGPU.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.megabytesAsGB($0.vram_mb))" } ?? "-")
         f += [WorkerFormat.queueItem(id: w.id, fila: r.fila, now: now) ?? "-",
@@ -352,6 +359,21 @@ public enum WorkersTelemetry {
             f.append("ia:\(account.cliente ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(dimmed)|\(quotas)")
         }
         return f.joined(separator: "\u{1}")
+    }
+
+    /// O que as seções de usuários e volumes exibem. O ranking já vem ordenado: a ordem dos itens publicados não conta.
+    private static func columnSignature(_ w: WorkerSnapshot, _ r: WorkerReading, stale: Bool) -> [String] {
+        var f = ["sec:" + w.columnSections.map(\.rawValue).joined(separator: ",")]
+        if let users = r.usuarios {
+            f.append("usr:\(UserRanking.windowText(users.janela_s) ?? "-")")
+            for metric in UserRanking.Metric.allCases {
+                f.append(UserRanking.rank(users.itens, by: metric).map { "\($0.item.nome)/\($0.item.tipo ?? "-")=\(UserRanking.text($0.value, metric))" }.joined(separator: ","))
+            }
+        }
+        if let volumes = r.volumes {
+            f.append("vol:" + volumes.map { "\($0.nome)=\(WorkerFormat.volumeSpace($0))|\(WorkerFormat.volumeShort($0))|\(stale ? "-" : "\(QuotaLevel(volumePercent: $0.usedPercent))")" }.joined(separator: ","))
+        }
+        return f
     }
 
     /// Decide se o app pede `reloadTimelines`. `previous` é a assinatura da última recarga pedida (nil: nunca pediu).
@@ -513,16 +535,24 @@ public enum QuotaLevel: Equatable, Sendable {
     }
 }
 
+extension QuotaLevel {
+    /// Volume: 90% ou mais ocupado é crítico (vermelho), 80% ou mais é alerta (laranja).
+    public init(volumePercent percent: Double?) {
+        guard let percent, percent.isFinite else { self = .normal; return }
+        self = percent >= 90 ? .critical : percent >= 80 ? .warning : .normal
+    }
+}
+
 /// Textos em pt-BR; leitura ausente vira "—".
 public enum WorkerFormat {
     public static let missing = "—"
-    private static func number(_ value: Double, digits: Int) -> String {
+    static func number(_ value: Double, digits: Int) -> String {
         let f = NumberFormatter()
         f.locale = Locale(identifier: "pt_BR"); f.numberStyle = .decimal
         f.minimumFractionDigits = 0; f.maximumFractionDigits = digits
         return f.string(from: NSNumber(value: value)) ?? missing
     }
-    private static func valid(_ value: Double?) -> Double? { value.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }
+    static func valid(_ value: Double?) -> Double? { value.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }
     public static func percent(_ v: Double?) -> String { valid(v).map { "\(Int($0.rounded()))%" } ?? missing }
     public static func temperature(_ v: Double?) -> String { valid(v).map { "\(Int($0.rounded()))°" } ?? missing }
     public static func gigabytes(_ v: Double?, digits: Int = 1) -> String { valid(v).map { number($0, digits: $0 >= 100 ? 0 : digits) } ?? missing }
@@ -531,9 +561,12 @@ public enum WorkerFormat {
     /// Mesmo formato do disco no Windows: uma unidade para o par, "L 1,2 E 0,4 MB/s".
     public static func rates(read: Double?, write: Double?) -> String? {
         guard let read = valid(read), let write = valid(write) else { return nil }
-        let mega = max(read, write) >= 1_048_576, unit: Double = mega ? 1_048_576 : 1024
-        func f(_ v: Double) -> String { number(v / unit, digits: mega && v / unit < 10 ? 1 : 0) }
-        return "L \(f(read)) E \(f(write)) \(mega ? "MB/s" : "KB/s")"
+        let mega = max(read, write) >= 1_048_576
+        return "L \(rateNumber(read, mega: mega)) E \(rateNumber(write, mega: mega)) \(mega ? "MB/s" : "KB/s")"
+    }
+    static func rateNumber(_ v: Double, mega: Bool) -> String {
+        let scaled = v / (mega ? 1_048_576 : 1024)
+        return number(scaled, digits: mega && scaled < 10 ? 1 : 0)
     }
     /// Tempo ligado, do maior para o menor par de unidades: "42 min", "5h 12min", "3d 4h".
     public static func uptime(_ v: Double?) -> String {

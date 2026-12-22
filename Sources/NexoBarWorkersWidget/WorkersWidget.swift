@@ -99,9 +99,10 @@ struct WorkersWidgetView: View {
                             ForEach(workers[row.start..<(row.start + row.cards)]) { worker in
                                 let card = WorkerCard(worker: worker, now: entry.date, compact: row.style.compact, tall: row.style.tall, wide: row.style.wide,
                                                       shutdownInHeader: row.style.shutdownInHeader,
-                                                      // Todas as contas desmarcadas no PC: sem seção, e as métricas voltam à largura cheia.
-                                                      aiColumn: row.style.aiColumn && worker.showsAccounts,
-                                                      aiBelow: row.style.aiBelow && worker.showsAccounts)
+                                                      // Sem nenhuma seção (todas as contas desmarcadas no PC e sem usuários nem volumes): as
+                                                      // métricas voltam à largura cheia.
+                                                      aiColumn: row.style.aiColumn && !worker.columnSections.isEmpty,
+                                                      aiBelow: row.style.aiBelow && !worker.columnSections.isEmpty)
                                 // Cartão da ordem do app abre a posição; cartão de widget com escolha própria, a máquina.
                                 let link = worker.position.map { WorkersDeepLink.url(position: $0) } ?? WorkersDeepLink.url(machine: worker.id)
                                 Link(destination: link) { card }
@@ -127,9 +128,9 @@ struct WorkerCard: View {
     var wide = false
     /// Extragrande vertical (cartão largo): o desligamento fica no cabeçalho, ao lado do apelido, e sai do rodapé.
     var shutdownInHeader = false
-    /// Extragrande vertical: coluna "Contas de IA" à direita das métricas, meio a meio com elas.
+    /// Extragrande vertical: coluna de seções (contas de IA, quem está usando, volumes) à direita das métricas, meio a meio com elas.
     var aiColumn = false
-    /// Extragrande horizontal (cartão estreito e alto): seção "Contas de IA" abaixo das métricas, no espaço vazio. Ela cede
+    /// Extragrande horizontal (cartão estreito e alto): as seções abaixo das métricas, no espaço vazio. Ela cede
     /// primeiro: perde contas inteiras, de baixo para cima, antes de tirar processos, fila ou hora.
     var aiBelow = false
 
@@ -184,14 +185,20 @@ struct WorkerCard: View {
                         Spacer(minLength: 0)
                         footer
                     }
-                    accounts(divider: .leading)
+                    column(divider: .leading)
                 }
             } else if aiBelow {
                 // Sem Spacer: a seção, de prioridade menor, fica com a sobra da altura depois das métricas e do rodapé.
                 content
-                accounts(divider: .top)
+                column(divider: .top)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .layoutPriority(-1)
+                footer
+            } else if !compact && hasUsageBlocks {
+                // Sem coluna nem faixa para as seções: a forma compacta ocupa só a sobra entre as métricas e o rodapé.
+                content
+                compactSections
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 footer
             } else {
                 content
@@ -218,7 +225,37 @@ struct WorkerCard: View {
     /// Os limites ganham a linha inteira porque, no cartão estreito do horizontal, não caberiam ao lado do e-mail.
     /// Bloco ausente, como num coletor antigo, mostra "—". Conta lida há mais de 30 min esmaece. Sem altura, saem
     /// contas inteiras do fim da lista, nunca meia linha.
-    private func accounts(divider: Edge) -> some View {
+    @ViewBuilder private func column(divider: Edge) -> some View {
+        let sections = worker.columnSections
+        if sections == [.accounts] {
+            framed(divider: divider) { accountsBlock }
+        } else {
+            framed(divider: divider) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(sections, id: \.rawValue) { section in
+                        switch section {
+                        case .accounts: accountsBlock
+                        case .users: usersBlock
+                        case .volumes: volumesBlock
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Divisor, margem e corte da coluna ou da faixa das seções.
+    private func framed<Content: View>(divider: Edge, @ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(divider == .leading ? .leading : .top, divider == .leading ? 6 : 4)
+            .overlay(alignment: divider == .leading ? .leading : .top) {
+                if divider == .leading { Rectangle().fill(.separator).frame(width: 0.5) } else { Rectangle().fill(.separator).frame(height: 0.5) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .clipped()
+    }
+
+    private var accountsBlock: some View {
         let list = worker.visibleAccounts
         func section(_ count: Int) -> some View {
             VStack(alignment: .leading, spacing: 2) {
@@ -234,15 +271,192 @@ struct WorkerCard: View {
             ForEach(Array((0...list.count).reversed()), id: \.self) { count in section(count) }
             Color.clear.frame(height: 0)
         }
-        .padding(divider == .leading ? .leading : .top, divider == .leading ? 6 : 4)
-        .overlay(alignment: divider == .leading ? .leading : .top) {
-            if divider == .leading { Rectangle().fill(.separator).frame(width: 0.5) } else { Rectangle().fill(.separator).frame(height: 0.5) }
+    }
+
+    // MARK: Quem está usando e volumes
+
+    private var hasUsageBlocks: Bool { reading?.usuarios != nil || reading?.volumes != nil }
+
+    /// Três listas (CPU, Memória e Disco) com nome à esquerda e valor à direita. A quantidade por lista se adapta à altura
+    /// (5 a 1, sem cortar linha); sem espaço para uma por lista, três linhas compactas; sem espaço nenhum, a seção some.
+    private var usersBlock: some View {
+        let users = reading?.usuarios
+        let ranks = UserRanking.Metric.allCases.map { ($0, UserRanking.rank(users?.itens ?? [], by: $0)) }
+        let most = max(1, ranks.map { $0.1.count }.max() ?? 1)
+        let window = UserRanking.windowText(users?.janela_s)
+        func title() -> some View {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    Text("Quem está usando").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                    if let window {
+                        Spacer(minLength: 2)
+                        Text("média de \(window)").font(.system(size: 8)).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+                    }
+                }
+                Text("Quem está usando").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .clipped()
+        func list(_ metric: UserRanking.Metric, _ entries: [UserRanking.Entry]) -> some View {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(UserRanking.title(metric)).font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1)
+                if entries.isEmpty {
+                    Text(WorkerFormat.missing).font(.system(size: 9)).foregroundStyle(.secondary)
+                }
+                ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                    userLine(entry, metric)
+                }
+            }
+        }
+        func section(_ count: Int) -> some View {
+            VStack(alignment: .leading, spacing: 2) {
+                title()
+                ForEach(Array(ranks.enumerated()), id: \.offset) { _, rank in list(rank.0, Array(rank.1.prefix(count))) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        return ViewThatFits(in: .vertical) {
+            ForEach(Array((1...most).reversed()), id: \.self) { count in section(count) }
+            compactUsers
+            Color.clear.frame(height: 0)
+        }
+        .opacity(stale ? 0.45 : 1)
+    }
+
+    /// Nome (trunca no meio) e valor (nunca trunca). Contêineres e sistema em cor secundária.
+    private func userLine(_ entry: UserRanking.Entry, _ metric: UserRanking.Metric) -> some View {
+        let value = UserRanking.text(entry.value, metric)
+        return HStack(spacing: 4) {
+            Text(entry.item.nome).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 2)
+            Text(value).monospacedDigit().lineLimit(1).fixedSize()
+        }
+        .font(.system(size: 9)).foregroundStyle(entry.item.isSecondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(entry.item.nome), \(UserRanking.title(metric)) \(value)"))
+    }
+
+    /// Três linhas, uma por recurso, só com quem mais usa: "CPU ana 12%".
+    private var compactUsers: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(UserRanking.Metric.allCases, id: \.rawValue) { metric in
+                let top = UserRanking.rank(reading?.usuarios?.itens ?? [], by: metric, limit: 1).first
+                HStack(spacing: 4) {
+                    Text(metric == .memory ? "RAM" : UserRanking.title(metric)).font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+                        .lineLimit(1).fixedSize().frame(width: 26, alignment: .leading)
+                    if let top {
+                        Text(top.item.nome).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 2)
+                        Text(UserRanking.text(top.value, metric)).monospacedDigit().lineLimit(1).fixedSize()
+                    } else {
+                        Text(WorkerFormat.missing).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                }
+                .font(.system(size: 9)).foregroundStyle(top?.item.isSecondary == true ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func volumeColor(_ volume: WorkerReading.Volume) -> Color? {
+        if stale { return nil }
+        switch QuotaLevel(volumePercent: volume.usedPercent) {
+        case .critical: return .red
+        case .warning: return .orange
+        case .normal: return nil
+        }
+    }
+
+    private func volumeAccessibility(_ volume: WorkerReading.Volume) -> String {
+        let level: String
+        switch QuotaLevel(volumePercent: volume.usedPercent) {
+        case .critical: level = ", quase cheio"
+        case .warning: level = ", ocupação alta"
+        case .normal: level = ""
+        }
+        return "\(volume.nome), \(WorkerFormat.percent(volume.usedPercent)) ocupado, \(WorkerFormat.volumeSpace(volume))\(level)"
+    }
+
+    /// Uma linha por volume (nome e espaço) e uma barra fina de ocupação. Sem altura, saem volumes do fim da lista.
+    private var volumesBlock: some View {
+        let list = reading?.volumes ?? []
+        func row(_ volume: WorkerReading.Volume) -> some View {
+            let color = volumeColor(volume)
+            func line(_ value: String) -> some View {
+                HStack(spacing: 4) {
+                    Text(volume.nome).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 2)
+                    Text(value).monospacedDigit().lineLimit(1).fixedSize().foregroundStyle(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+                }
+                .font(.system(size: 9))
+            }
+            return VStack(alignment: .leading, spacing: 1) {
+                ViewThatFits(in: .horizontal) {
+                    line(WorkerFormat.volumeSpace(volume))
+                    line(WorkerFormat.volumeShort(volume))
+                }
+                occupancyBar(volume.usedPercent, color: color)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: volumeAccessibility(volume)))
+        }
+        func section(_ count: Int) -> some View {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Volumes").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1)
+                ForEach(Array(list.prefix(count).enumerated()), id: \.offset) { _, volume in row(volume) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        return ViewThatFits(in: .vertical) {
+            ForEach(Array((1...max(1, list.count)).reversed()), id: \.self) { count in section(count) }
+            Color.clear.frame(height: 0)
+        }
+        .opacity(stale ? 0.45 : 1)
+    }
+
+    private func occupancyBar(_ percent: Double?, color: Color?) -> some View {
+        let fraction = min(1, max(0, (percent ?? 0) / 100))
+        return Capsule().fill(.quaternary).frame(height: 3)
+            .overlay(alignment: .leading) {
+                GeometryReader { proxy in
+                    Capsule().fill(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary)).frame(width: proxy.size.width * fraction)
+                }
+            }
+    }
+
+    /// Forma compacta, abaixo das métricas, para o cartão sem coluna nem faixa: três linhas de usuários e uma linha por volume.
+    /// Só aparece se couber na sobra de altura; nunca tira processos, fila nem hora.
+    private var compactSections: some View {
+        let volumes = reading?.volumes ?? []
+        func body(_ count: Int) -> some View {
+            VStack(alignment: .leading, spacing: 0) {
+                if reading?.usuarios != nil { compactUsers }
+                ForEach(Array(volumes.prefix(count).enumerated()), id: \.offset) { _, volume in
+                    HStack(spacing: 4) {
+                        Text(volume.nome).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 2)
+                        Text(WorkerFormat.volumeShort(volume)).monospacedDigit().lineLimit(1).fixedSize()
+                            .foregroundStyle(volumeColor(volume).map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+                    }
+                    .font(.system(size: 9)).foregroundStyle(.secondary)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: volumeAccessibility(volume)))
+                }
+            }
+            .padding(.top, 3)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        return ViewThatFits(in: .vertical) {
+            ForEach(Array((0...volumes.count).reversed()), id: \.self) { count in
+                if count > 0 || reading?.usuarios != nil { body(count) }
+            }
+            Color.clear.frame(height: 0)
+        }
+        .opacity(stale ? 0.45 : 1)
     }
 
     private static let markSize: CGFloat = 10
+
 
     private func accountRow(_ account: WorkerReading.Account) -> some View {
         let dimmed = stale || WorkerFormat.aiStale(account, now: now)
@@ -374,7 +588,9 @@ struct WorkerCard: View {
     @ViewBuilder private func metrics(_ r: WorkerReading) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             row("CPU", [WorkerFormat.percent(r.cpu?.uso), WorkerFormat.temperature(r.cpu?.temp)] + (compact && !wide ? [] : ["load \(WorkerFormat.load(r.cpu?.load1))"]))
-            if let gpu = r.gpu {
+            if r.volumes != nil {
+                // Servidor de arquivos (volumes): sem GPU, e a linha de disco é só de E/S; o espaço fica na seção Volumes.
+            } else if let gpu = r.gpu {
                 // Igual para NVIDIA e Mac: uso, temperatura e watts; a memória na linha de baixo (no Mac, sobre o limite que o
                 // macOS dá à GPU). Fonte sem watts nem memória omite os dois em vez de mostrar "—".
                 let reportsPower = gpu.watts != nil || gpu.vram_total_mb != nil
@@ -385,8 +601,14 @@ struct WorkerCard: View {
             } else {
                 row("GPU", ["sem GPU"], secondary: true)
             }
-            let ssd = [WorkerFormat.percent(r.ssd?.ativo), WorkerFormat.temperature(r.ssd?.temp), "\(WorkerFormat.gigabytes(r.ssd?.livre_gb)) GB livre"]
-            row("SSD", ssd + [WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs)].compactMap { $0 }, fallback: ssd)
+            let rates = WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs)
+            if r.volumes != nil {
+                let io = [WorkerFormat.percent(r.ssd?.ativo)] + (r.ssd?.temp == nil ? [] : [WorkerFormat.temperature(r.ssd?.temp)])
+                row("E/S", io + [rates].compactMap { $0 }, fallback: io)
+            } else {
+                let ssd = [WorkerFormat.percent(r.ssd?.ativo), WorkerFormat.temperature(r.ssd?.temp), "\(WorkerFormat.gigabytes(r.ssd?.livre_gb)) GB livre"]
+                row("SSD", ssd + [rates].compactMap { $0 }, fallback: ssd)
+            }
             row("RAM", ["\(WorkerFormat.gigabytes(r.ram?.usada_gb))/\(WorkerFormat.gigabytes(r.ram?.displayTotal)) GB"] + (compact && !wide ? [] : ["swap \(WorkerFormat.gigabytes(r.ram?.swap_gb)) GB"]))
             HStack(spacing: 5) {
                 Image(systemName: "fan").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)

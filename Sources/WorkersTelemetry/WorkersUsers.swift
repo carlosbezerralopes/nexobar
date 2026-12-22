@@ -1,0 +1,213 @@
+import Foundation
+
+/// Blocos opcionais `usuarios` e `volumes` da leitura. Decodificação tolerante: tipo trocado vira ausente e nunca derruba o
+/// resto da leitura; item sem `nome` é descartado.
+extension WorkerReading {
+    /// Uso por pessoa. `cpu` é % da máquina inteira; `ram_mb` em MiB; taxas de disco em bytes/s; as médias cobrem `janela_s`.
+    public struct Usuarios: Codable, Equatable, Sendable {
+        public var v: Int?
+        public var janela_s: Double?
+        public var itens: [UserUsage]
+        public init(v: Int? = 1, janela_s: Double? = nil, itens: [UserUsage] = []) { self.v = v; self.janela_s = janela_s; self.itens = itens }
+    }
+
+    public struct UserUsage: Codable, Equatable, Sendable {
+        public var nome: String
+        /// `pessoa`, `conteineres` ou `sistema`; outro valor é mantido e tratado como pessoa na exibição.
+        public var tipo: String?
+        public var cpu: Double?; public var ram_mb: Double?; public var leitura_bs: Double?; public var escrita_bs: Double?
+        public init(nome: String, tipo: String? = "pessoa", cpu: Double? = nil, ram_mb: Double? = nil, leitura_bs: Double? = nil, escrita_bs: Double? = nil) {
+            self.nome = nome; self.tipo = tipo; self.cpu = cpu; self.ram_mb = ram_mb; self.leitura_bs = leitura_bs; self.escrita_bs = escrita_bs
+        }
+        /// Contêineres e processos do sistema aparecem em cor secundária.
+        public var isSecondary: Bool { tipo == "conteineres" || tipo == "sistema" }
+    }
+
+    /// GB e TB em base 1024³, como `ssd.livre_gb`; `uso` é o % ocupado.
+    public struct Volume: Codable, Equatable, Sendable {
+        public var nome: String
+        public var total_gb: Double?; public var livre_gb: Double?; public var uso: Double?
+        public init(nome: String, total_gb: Double? = nil, livre_gb: Double? = nil, uso: Double? = nil) {
+            self.nome = nome; self.total_gb = total_gb; self.livre_gb = livre_gb; self.uso = uso
+        }
+        /// % ocupado: o `uso` publicado ou, sem ele, o calculado do total e do livre.
+        public var usedPercent: Double? {
+            if let uso = WorkerFormat.valid(uso) { return uso }
+            guard let total = WorkerFormat.valid(total_gb), total > 0, let free = WorkerFormat.valid(livre_gb), free <= total else { return nil }
+            return (total - free) / total * 100
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case v, host, ts, hora, recebido, cpu, ram, ssd, gpu, ventoinhas_rpm, perfil, top_cpu, claude_sessoes, uptime_s, fila, ia, usuarios, volumes
+    }
+
+    /// Os campos antigos decodificam como antes (tipo trocado rejeita a leitura); os dois blocos novos nunca rejeitam.
+    public init(from decoder: Decoder) throws {
+        self.init()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        v = try c.decodeIfPresent(Int.self, forKey: .v)
+        host = try c.decodeIfPresent(String.self, forKey: .host)
+        ts = try c.decodeIfPresent(Double.self, forKey: .ts)
+        hora = try c.decodeIfPresent(String.self, forKey: .hora)
+        recebido = try c.decodeIfPresent(Double.self, forKey: .recebido)
+        cpu = try c.decodeIfPresent(CPU.self, forKey: .cpu)
+        ram = try c.decodeIfPresent(RAM.self, forKey: .ram)
+        ssd = try c.decodeIfPresent(SSD.self, forKey: .ssd)
+        gpu = try c.decodeIfPresent(GPU.self, forKey: .gpu)
+        ventoinhas_rpm = try c.decodeIfPresent([Double].self, forKey: .ventoinhas_rpm)
+        perfil = try c.decodeIfPresent(String.self, forKey: .perfil)
+        top_cpu = try c.decodeIfPresent([Process].self, forKey: .top_cpu)
+        claude_sessoes = try c.decodeIfPresent(Int.self, forKey: .claude_sessoes)
+        uptime_s = try c.decodeIfPresent(Double.self, forKey: .uptime_s)
+        fila = try c.decodeIfPresent(Fila.self, forKey: .fila)
+        ia = try c.decodeIfPresent(IA.self, forKey: .ia)
+        usuarios = (try? c.decodeIfPresent(Usuarios.self, forKey: .usuarios)) ?? nil
+        let list = ((try? c.decodeIfPresent([Lenient<Volume>].self, forKey: .volumes)) ?? nil)?.compactMap(\.value) ?? []
+        volumes = list.isEmpty ? nil : list
+    }
+}
+
+extension WorkerReading.Usuarios {
+    private enum CodingKeys: String, CodingKey { case v, janela_s, itens }
+    /// Lança quando o valor não é um objeto ou `itens` não é lista: o `try?` do chamador vira ausente.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        v = (try? c.decodeIfPresent(Int.self, forKey: .v)) ?? nil
+        janela_s = ((try? c.decodeIfPresent(Double.self, forKey: .janela_s)) ?? nil).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        itens = try c.decode([Lenient<WorkerReading.UserUsage>].self, forKey: .itens).compactMap(\.value)
+    }
+}
+
+extension WorkerReading.UserUsage {
+    private enum CodingKeys: String, CodingKey { case nome, tipo, cpu, ram_mb, leitura_bs, escrita_bs }
+    /// Lança sem `nome`: o item some. Número negativo, infinito ou de outro tipo vira ausente (nunca zero).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let name = try c.decode(String.self, forKey: .nome).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw DecodingError.dataCorruptedError(forKey: .nome, in: c, debugDescription: "nome vazio") }
+        func number(_ key: CodingKeys) -> Double? { WorkerFormat.valid((try? c.decodeIfPresent(Double.self, forKey: key)) ?? nil) }
+        self.init(nome: name, tipo: ((try? c.decodeIfPresent(String.self, forKey: .tipo)) ?? nil)?.lowercased().nonEmpty,
+                  cpu: number(.cpu), ram_mb: number(.ram_mb), leitura_bs: number(.leitura_bs), escrita_bs: number(.escrita_bs))
+    }
+}
+
+extension WorkerReading.Volume {
+    private enum CodingKeys: String, CodingKey { case nome, total_gb, livre_gb, uso }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let name = try c.decode(String.self, forKey: .nome).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw DecodingError.dataCorruptedError(forKey: .nome, in: c, debugDescription: "nome vazio") }
+        func number(_ key: CodingKeys) -> Double? { WorkerFormat.valid((try? c.decodeIfPresent(Double.self, forKey: key)) ?? nil) }
+        self.init(nome: name, total_gb: number(.total_gb), livre_gb: number(.livre_gb), uso: number(.uso))
+    }
+}
+
+/// Ranking dos usuários por recurso. Valor ausente (`null`) não é zero: o item fica fora daquela lista.
+public enum UserRanking {
+    public enum Metric: String, CaseIterable, Sendable { case cpu, memory, disk }
+    public struct Entry: Equatable, Sendable {
+        public var item: WorkerReading.UserUsage
+        public var value: Double
+    }
+
+    /// Abaixo destes valores o item não entra: CPU 0,05%, RAM 1 MiB, disco 1 KiB/s.
+    public static let cpuMinimum = 0.05, memoryMinimumMB = 1.0, diskMinimum = 1024.0
+    public static let defaultLimit = 5
+
+    /// Valor do item na métrica, ou nil se ausente ou abaixo do mínimo. Disco é leitura + escrita e exige as duas taxas,
+    /// como a linha de E/S (`WorkerFormat.rates`).
+    public static func value(_ u: WorkerReading.UserUsage, _ metric: Metric) -> Double? {
+        switch metric {
+        case .cpu: return u.cpu.flatMap { $0 >= cpuMinimum ? $0 : nil }
+        case .memory: return u.ram_mb.flatMap { $0 >= memoryMinimumMB ? $0 : nil }
+        case .disk:
+            guard let read = u.leitura_bs, let write = u.escrita_bs else { return nil }
+            return read + write >= diskMinimum ? read + write : nil
+        }
+    }
+
+    /// Do maior para o menor; empate pelo nome (sem diferenciar maiúsculas, depois exato).
+    public static func rank(_ items: [WorkerReading.UserUsage], by metric: Metric, limit: Int = defaultLimit) -> [Entry] {
+        let entries = items.compactMap { item in value(item, metric).map { Entry(item: item, value: $0) } }
+        let sorted = entries.sorted { a, b in
+            if a.value != b.value { return a.value > b.value }
+            let (x, y) = (a.item.nome.lowercased(), b.item.nome.lowercased())
+            return x != y ? x < y : a.item.nome < b.item.nome
+        }
+        return Array(sorted.prefix(max(0, limit)))
+    }
+
+    public static func text(_ value: Double, _ metric: Metric) -> String {
+        switch metric {
+        case .cpu: return WorkerFormat.userCPU(value)
+        case .memory: return WorkerFormat.userMemory(value)
+        case .disk: return WorkerFormat.userDisk(value)
+        }
+    }
+
+    public static func title(_ metric: Metric) -> String {
+        switch metric {
+        case .cpu: return "CPU"
+        case .memory: return "Memória"
+        case .disk: return "Disco"
+        }
+    }
+
+    /// "1 min", "5 min" ou "30 s" para a janela da média; sem valor, nil.
+    public static func windowText(_ seconds: Double?) -> String? {
+        guard let s = WorkerFormat.valid(seconds), s >= 1 else { return nil }
+        let whole = Int(s.rounded())
+        return whole % 60 == 0 ? "\(whole / 60) min" : "\(whole) s"
+    }
+}
+
+/// Seções da coluna do cartão (à direita das métricas ou abaixo delas).
+public enum CardSection: String, Equatable, Sendable {
+    case accounts, users, volumes
+
+    /// Contas de IA quando a máquina tem contas, ou quando não publica nenhum dos blocos novos (como antes: "—"). Usuários e
+    /// volumes quando presentes. Todas as contas ocultas no PC escondem só a seção de contas.
+    public static func sections(for w: WorkerSnapshot) -> [CardSection] {
+        let users = w.reading?.usuarios != nil, volumes = w.reading?.volumes != nil
+        let hasAccounts = !(w.reading?.ia?.contas ?? []).isEmpty
+        var list: [CardSection] = []
+        if w.showsAccounts && (hasAccounts || (!users && !volumes)) { list.append(.accounts) }
+        if users { list.append(.users) }
+        if volumes { list.append(.volumes) }
+        return list
+    }
+}
+
+extension WorkerFormat {
+    /// CPU de um usuário: uma casa abaixo de 10 ("0,4%"), inteiro a partir daí ("12%").
+    public static func userCPU(_ v: Double?) -> String {
+        guard let v = valid(v) else { return missing }
+        return v < 9.95 ? number(v, digits: 1) + "%" : "\(Int(v.rounded()))%"
+    }
+    /// RAM de um usuário (MiB): GB com uma casa ("1,4 GB") ou MB abaixo de 100 MB.
+    public static func userMemory(_ mb: Double?) -> String {
+        guard let mb = valid(mb) else { return missing }
+        return mb < 100 ? "\(Int(mb.rounded())) MB" : number(mb / 1024, digits: 1) + " GB"
+    }
+    /// Disco de um usuário (bytes/s): "12 KB/s", "3,4 MB/s".
+    public static func userDisk(_ bs: Double?) -> String {
+        guard let bs = valid(bs) else { return missing }
+        let mega = bs >= 1_048_576
+        return rateNumber(bs, mega: mega) + (mega ? " MB/s" : " KB/s")
+    }
+
+    /// Tamanho de volume: GB, ou TB a partir de 1024 GB.
+    public static func volumeSize(_ gb: Double?) -> String {
+        guard let gb = valid(gb) else { return missing }
+        return gb >= 1024 ? number(gb / 1024, digits: 1) + " TB" : gigabytes(gb) + " GB"
+    }
+    /// "690 GB livres de 1,8 TB".
+    public static func volumeSpace(_ v: WorkerReading.Volume) -> String {
+        "\(volumeSize(v.livre_gb)) livres de \(volumeSize(v.total_gb))"
+    }
+    /// "690 GB · 62%": o livre e o % ocupado.
+    public static func volumeShort(_ v: WorkerReading.Volume) -> String {
+        "\(volumeSize(v.livre_gb)) · \(percent(v.usedPercent))"
+    }
+}
