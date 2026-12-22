@@ -14,13 +14,14 @@ public static class Program
         if (args.Length != 0 && args[0].StartsWith('/') || args.Any(a => a is "--silent" or "--check"))
         {
             var parsed = SilentArguments.Parse(args);
-            if (parsed.Error is not null) return SilentRunner.Usage(parsed, parsed.Error + " Uso: /silent [/config <servico.json>] [/sem-widbar] [/sem-autostart] [/sem-servico] [/sem-sensores] [/log <arquivo>] | /check [/log <arquivo>]");
+            if (parsed.Error is not null) return SilentRunner.Usage(parsed, parsed.Error + " Uso: /silent [/config <servico.json>] [/so-servico | /completo] [/sem-widbar] [/sem-autostart] [/sem-servico] [/sem-sensores] [/log <arquivo>] | /check [/log <arquivo>]");
             return SilentRunner.Run(parsed);
         }
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) || System.Runtime.InteropServices.RuntimeInformation.OSArchitecture != System.Runtime.InteropServices.Architecture.X64)
         { MessageBox.Show("O instalador exige Windows 11 x64.", "NexoBar"); return 1; }
         if (args.SequenceEqual(new[] { "--trust-embedded-certificate" })) return TrustEmbeddedCertificate();
         if (args.SequenceEqual(new[] { SensorInstaller.Argument })) return SensorInstaller.Run();
+        if (args.SequenceEqual(new[] { LegacyTaskRemoval.Argument })) return LegacyTaskRemoval.Run();
         if (args.SequenceEqual(new[] { "--verify-embedded-payload" }) || (args.Length == 2 && args[0] == "--verify-package"))
         {
             try

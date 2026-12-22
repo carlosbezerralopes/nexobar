@@ -92,6 +92,7 @@ public static class SilentRunner
 
     static async Task<int> Install(SilentArguments args, Log log)
     {
+        var requested = args;
         if (WindowsInstallServices.IsSandbox)
         {
             args = args with { NoWidget = true, NoSensors = true, NoService = true };
@@ -104,13 +105,21 @@ public static class SilentRunner
         SafePaths.NoReparseParents(environment.Preferences);
         byte[]? observed = File.Exists(environment.Preferences) ? File.ReadAllBytes(environment.Preferences) : null;
         TaskInfo? existingTask = null;
-        try { existingTask = services.Service?.ReadTask(); } catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { }
+        try { existingTask = SetupChoices.TaskForDefault(services.Service?.ReadTask(), services.Service?.ReadLegacyTask()); } catch (Exception e) when (e is IOException or System.Runtime.InteropServices.COMException) { }
         var choices = SetupChoices.Resolve(observed, File.Exists(environment.StatePath), File.Exists(environment.StartupShortcut), existingTask);
-        var options = choices.ToOptions(args);
-        var plan = transaction.Plan();
+        // The receipt's mode is the default: a plain /silent keeps a service-only machine service-only; /completo (or /so-servico) is the explicit change.
+        // An unknown receipt throws here, as it does in Plan: the run stops with the receipt message and touches nothing.
+        var receipt = transaction.ReadState();
+        if (requested.ConflictWith(receipt) is { } conflict) { log.Line(conflict); return ExitCodes.Usage; }
+        var options = choices.ToOptions(args, receipt);
+        bool only = options.ServiceOnly;
+        if (only && !args.ServiceOnly) log.Line("Modo só serviço mantido: o recibo desta máquina é só do serviço. Use /completo para instalar o aplicativo.");
+        else if (!only && receipt is { IsServiceOnly: true }) log.Line("Modo completo pedido (/completo): o aplicativo será instalado sobre a instalação só do serviço.");
+        var plan = transaction.Plan(only);
         log.Line("Plano: " + plan.Message + " Destino: " + plan.Target);
-        if (plan.Kind is InstallKind.RefuseDowngrade or InstallKind.UnknownCollision or InstallKind.Repair) return ExitCodes.Failed;
-        var signature = SignatureVerifier.Verify(payload.Companion, payload.Manifest.CompanionName, payload.Manifest.CompanionPublisher, payload.Manifest.CompanionVersion, cert);
+        if (plan.Refused) return ExitCodes.Failed;
+        // The companion is not installed in the service-only mode: its package is neither checked nor trusted.
+        var signature = only ? new SignatureStatus(true, false, "", null) : SignatureVerifier.Verify(payload.Companion, payload.Manifest.CompanionName, payload.Manifest.CompanionPublisher, payload.Manifest.CompanionVersion, cert);
         if (!signature.Integrity) { log.Line("Falha na integridade do companion: " + signature.Detail); return ExitCodes.Failed; }
         var pending = new List<string>();
         if (args.ConfigPath is not null)
@@ -133,11 +142,12 @@ public static class SilentRunner
                 }
             }
         }
-        bool reopen = await Task.Run(services.CloseApp);
+        // The service-only mode never touches the app: nothing to close, nothing to reopen.
+        bool reopen = !only && await Task.Run(services.CloseApp);
         var progress = new Progress<string>(m => log.Line(m));
         var result = await StaRunner.Run(() => transaction.ExecuteAsync(SetupPayload.OpenArchive, options, observed, default, progress));
         foreach (string message in result.Messages) log.Line(message);
-        if (!result.Complete) pending.Add("etapas do aplicativo ou do companion pendentes (veja as mensagens acima)");
+        if (!result.Complete) pending.Add(only ? "etapas do serviço pendentes (veja as mensagens acima)" : "etapas do aplicativo ou do companion pendentes (veja as mensagens acima)");
         if (!args.NoSensors && SensorInstaller.UpToDate(payload.Manifest)) log.Line("Serviço de sensores já instalado e atualizado; nada a elevar.");
         else if (!args.NoSensors)
         {
@@ -185,7 +195,7 @@ public static class SilentRunner
         string folder = Path.Combine(environment.Root, "versions", manifest.Version);
         bool intact = false, signed = false;
         if (receipt is not null && filesToo)
-            try { intact = manifest.VerifyInstalled(folder); } catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { }
+            try { intact = manifest.VerifyInstalled(folder, receipt.IsServiceOnly); } catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { }
         else intact = receipt is not null;
         if (receipt is not null)
             try
@@ -213,7 +223,8 @@ public static class SilentRunner
         try { if (ReadBounded(Path.Combine(ConfigDirectory(), "servico.json")) is { } config && JsonNode.Parse(config)?["maquina_s"]?.GetValue<int>() is { } m) machine = m; }
         catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException or FormatException) { }
         return SetupCheck.Evaluate(new(manifest.Version, environment.Root, hash, receipt, intact, signed, services.ReadProtocolCommand(),
-            services.Service?.ReadTask() ?? TaskInfo.Missing, estado, image, File.Exists(atual) ? File.GetLastWriteTimeUtc(atual) : null, machine, DateTime.UtcNow, telemetry));
+            services.Service?.ReadTask() ?? TaskInfo.Missing, estado, image, File.Exists(atual) ? File.GetLastWriteTimeUtc(atual) : null, machine, DateTime.UtcNow, telemetry,
+            services.Service?.ReadLegacyTask() is { Exists: true, OtherUser: false }));
     }
     static byte[]? ReadBounded(string path)
     {

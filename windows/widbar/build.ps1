@@ -16,6 +16,8 @@ if (!$ArtifactsDirectory) { $ArtifactsDirectory = Join-Path ([IO.Path]::GetTempP
 $ArtifactsDirectory = [IO.Path]::GetFullPath($ArtifactsDirectory)
 New-Item -ItemType Directory -Force $ArtifactsDirectory | Out-Null
 $env:DOTNET_CLI_HOME = Join-Path $ArtifactsDirectory 'dotnet-home'
+# Impede o dotnet de gravar <DOTNET_CLI_HOME>\.dotnet\tools no PATH do usuário (acumulava uma entrada por build).
+$env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
 if (!$PackagesDirectory) { $PackagesDirectory = Join-Path $ArtifactsDirectory 'nuget' }
 $env:NUGET_PACKAGES = [IO.Path]::GetFullPath($PackagesDirectory)
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'

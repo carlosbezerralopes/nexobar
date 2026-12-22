@@ -8,7 +8,7 @@ public sealed record PayloadFile(string Path, long Bytes, string Sha256);
 public sealed record InstallManifest(int SchemaVersion, string Version, string Architecture,
     string CompanionName, string CompanionPublisher, string CompanionVersion, List<PayloadFile> Files)
 {
-    public const string AppVersion = "0.7.4";
+    public const string AppVersion = "0.7.5";
     // Each companion build carries its own revision (AppVersion.<revision>); the payload's exact version is the target,
     // so a rebuilt widget with the same app version still replaces the installed one.
     public static System.Version CompanionTarget { get; set; } = System.Version.Parse(AppVersion + ".0");
@@ -32,12 +32,15 @@ public sealed record InstallManifest(int SchemaVersion, string Version, string A
                 throw new InvalidDataException("Entrada inválida ou duplicada no manifesto.");
         }
         if (!Files.Any(f => f.Path == "app/NexoBar.exe") || !Files.Any(f => f.Path == "companion/NexoBar.Widget.msix") ||
-            !Files.Any(f => f.Path == "app/nucleo/nexobar.exe") || !Files.Any(f => f.Path == "app/nucleo/nexobar-servico.exe"))
+            !Files.Any(f => f.Path == "app/nucleo/nexobar.exe") || !Files.Any(f => f.Path == "app/nucleo/" + ServiceLayout.ServiceExecutable))
             throw new InvalidDataException("Componentes obrigatórios ausentes.");
     }
     public static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
     public static string HashFile(string path) { using var f = File.OpenRead(path); return Convert.ToHexStringLower(SHA256.HashData(f)); }
-    public void ExtractVerified(Stream source, string target, CancellationToken cancellationToken)
+    // The files the service-only install copies: the Rust nucleus (CLI, service image, licenses) and nothing else.
+    public static bool IsNucleoFile(PayloadFile file) => file.Path.StartsWith("app/nucleo/", StringComparison.Ordinal);
+    // include: only the entries it accepts are written and hashed (every entry is still checked against the manifest by name and size). Null extracts everything.
+    public void ExtractVerified(Stream source, string target, CancellationToken cancellationToken, Func<PayloadFile, bool>? include = null)
     {
         Validate(); SafePaths.NoReparseParents(target);
         using var zip = new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true);
@@ -51,6 +54,7 @@ public sealed record InstallManifest(int SchemaVersion, string Version, string A
             if (type is 0xA000 || (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 ||
                 !seen.Add(entry.FullName) || !expected.TryGetValue(entry.FullName, out var file) || entry.Length != file.Bytes)
                 throw new InvalidDataException("ZIP contém entrada desconhecida, link, tamanho ou duplicata inválidos.");
+            if (include is not null && !include(file)) continue;
             string path = SafePaths.Under(target, file.Path);
             SafePaths.NoReparseParents(path);
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
@@ -65,7 +69,7 @@ public sealed record InstallManifest(int SchemaVersion, string Version, string A
         }
         if (seen.Count != Files.Count) throw new InvalidDataException("ZIP incompleto.");
     }
-    public bool VerifyInstalled(string target) => Files.Where(f => f.Path.StartsWith("app/", StringComparison.Ordinal)).All(f => {
+    public bool VerifyInstalled(string target, bool serviceOnly = false) => Files.Where(f => f.Path.StartsWith("app/", StringComparison.Ordinal) && (!serviceOnly || IsNucleoFile(f))).All(f => {
         string p = SafePaths.Under(target, f.Path[4..]); SafePaths.NoReparseParents(p);
         return File.Exists(p) && new FileInfo(p).Length == f.Bytes && HashFile(p).Equals(f.Sha256, StringComparison.OrdinalIgnoreCase);
     });

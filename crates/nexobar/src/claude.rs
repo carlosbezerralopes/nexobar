@@ -8,8 +8,10 @@
 use nexobar_contrato::Servico;
 use nexobar_ia::Leitura;
 use nexobar_ia::claude_atividade::atividade_da_conta;
-use nexobar_ia::claude_uso::{Protocolo, interpretar};
-use nexobar_ia::contas::{ContaRegistrada, descobrir, identidade_de, pasta_principal, sanear};
+use nexobar_ia::claude_uso::{Protocolo, interpretar, plano};
+use nexobar_ia::contas::{
+    ContaRegistrada, Identidade, descobrir, duplicadas, identidade_de, pasta_principal, sanear,
+};
 use nexobar_ia::erro::Erro;
 use nexobar_ia::janelas::janelas_do_contrato;
 use nexobar_ia::localizar::Localizador;
@@ -17,6 +19,7 @@ use nexobar_ia::sessoes::Processos;
 use nexobar_ia::tela::Tela;
 use nexobar_motor::{Atividade, ContaAlvo, Falha, LeituraIa, Provedor};
 use nexobar_pty::{Acao, Cancelamento, Consulta, ErroPty, Observador, Pty, TAMANHO};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -38,6 +41,8 @@ struct ObservadorUsage {
     bloqueio: Option<Erro>,
     /// Último motivo para a tela estável ainda não valer como leitura.
     pendente: Option<Erro>,
+    /// Plano do cabeçalho de partida: o `/usage` apaga a tela e não o repete.
+    plano_abertura: Option<String>,
 }
 
 impl ObservadorUsage {
@@ -48,6 +53,7 @@ impl ObservadorUsage {
             agora,
             bloqueio: None,
             pendente: None,
+            plano_abertura: None,
         }
     }
 }
@@ -66,6 +72,7 @@ impl Observador for ObservadorUsage {
             }
             Ok(true) => {
                 // A cota que já estava na tela antes do pedido nunca vale como resposta.
+                self.plano_abertura = plano(&quadro);
                 self.tela.apagar();
                 return Acao::PedirUsage;
             }
@@ -81,6 +88,12 @@ impl Observador for ObservadorUsage {
         }
         Acao::Esperar
     }
+}
+
+/// Plano da conta: o do cabeçalho da CLI vale primeiro, porque é o plano vigente. A organização
+/// (`organizationType`) só responde quando o cabeçalho não traz plano, e ela mente para Ultra.
+fn plano_da_conta(cabecalho: Option<String>, identidade: Option<&Identidade>) -> Option<String> {
+    cabecalho.or_else(|| identidade.and_then(|i| i.plano.clone()))
 }
 
 /// Falha de consulta em texto fixo de até 120 caracteres: nada do terminal, do sistema, de
@@ -137,6 +150,10 @@ pub(crate) struct ProvedorClaude {
     mapa: Mutex<Mapa>,
     /// `claude.pasta_trabalho` do último `servico.json` que o motor mostrou.
     pasta_trabalho: Mutex<Option<PathBuf>>,
+    /// Avisos de contas escondidas, à espera do motor (`drenar_avisos`).
+    avisos: Mutex<Vec<String>>,
+    /// Avisos já entregues ao motor: cada um sai uma vez, mesmo com `contas()` a cada minuto.
+    avisados: Mutex<HashSet<String>>,
 }
 
 impl std::fmt::Debug for ProvedorClaude {
@@ -164,6 +181,18 @@ impl ProvedorClaude {
             pty: Pty::new(),
             mapa: Mutex::new(Vec::new()),
             pasta_trabalho: Mutex::new(None),
+            avisos: Mutex::new(Vec::new()),
+            avisados: Mutex::new(HashSet::new()),
+        }
+    }
+
+    fn guardar_avisos(&self, novos: Vec<String>) {
+        let mut vistos = travar(&self.avisados);
+        let mut fila = travar(&self.avisos);
+        for aviso in novos {
+            if vistos.insert(aviso.clone()) {
+                fila.push(aviso);
+            }
         }
     }
 
@@ -207,8 +236,9 @@ impl Provedor for ProvedorClaude {
             .and_then(|c| c.pasta_trabalho.valor())
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
-        let mut mapa: Mapa = Vec::new();
-        let mut contas = Vec::new();
+        // Candidatas com a chave de identidade já conhecida pelo `.claude.json`: a deduplicação
+        // acontece aqui, antes de qualquer consulta de `/usage`.
+        let mut candidatas: Vec<(ContaAlvo, Option<PathBuf>, Option<String>)> = Vec::new();
         if cfg.efetivo().0.claude {
             let principal = pasta_principal(&self.home);
             let declaradas: Vec<_> = bloco
@@ -222,12 +252,16 @@ impl Provedor for ProvedorClaude {
                 .and_then(|c| c.rotulo.valor().cloned())
                 .filter(|r| !r.trim().is_empty())
                 .unwrap_or_else(|| "Claude".to_string());
-            contas.push(ContaAlvo {
-                id: "claude".to_string(),
-                rotulo: Some(rotulo_principal),
-                principal: true,
-            });
-            mapa.push(("claude".to_string(), None));
+            let chave_principal = identidade_de(None, &self.home).map(|i| i.chave);
+            candidatas.push((
+                ContaAlvo {
+                    id: "claude".to_string(),
+                    rotulo: Some(rotulo_principal),
+                    principal: true,
+                },
+                None,
+                chave_principal,
+            ));
             let ignoradas: Vec<String> =
                 bloco.and_then(|c| c.ignoradas.clone()).unwrap_or_default();
             let registradas = sanear(
@@ -249,12 +283,16 @@ impl Provedor for ProvedorClaude {
                 if ignoradas.iter().any(|i| *i == id || i.as_str() == pasta) {
                     continue;
                 }
-                contas.push(ContaAlvo {
-                    id: id.clone(),
-                    rotulo: Some(r.rotulo.clone()),
-                    principal: false,
-                });
-                mapa.push((id, Some(r.pasta.clone())));
+                let chave = identidade_de(Some(&r.pasta), &self.home).map(|i| i.chave);
+                candidatas.push((
+                    ContaAlvo {
+                        id: id.clone(),
+                        rotulo: Some(r.rotulo.clone()),
+                        principal: false,
+                    },
+                    Some(r.pasta.clone()),
+                    chave,
+                ));
             }
             if bloco.and_then(|c| c.detectar_contas).unwrap_or(true) {
                 let pastas: Vec<PathBuf> = registradas.iter().map(|r| r.pasta.clone()).collect();
@@ -262,17 +300,46 @@ impl Provedor for ProvedorClaude {
                     .into_iter()
                     .enumerate()
                 {
-                    contas.push(ContaAlvo {
-                        id: c.id.clone(),
-                        rotulo: Some(rotulo_da_pasta(&c.pasta, n + 2 + registradas.len())),
-                        principal: false,
-                    });
-                    mapa.push((c.id, Some(c.pasta)));
+                    candidatas.push((
+                        ContaAlvo {
+                            id: c.id.clone(),
+                            rotulo: Some(rotulo_da_pasta(&c.pasta, n + 2 + registradas.len())),
+                            principal: false,
+                        },
+                        Some(c.pasta),
+                        Some(c.identidade.chave),
+                    ));
                 }
             }
         }
+        // Mesma identidade: vence a primeira na ordem (a principal, depois a config). O id
+        // entra como rótulo da fonte, para o aviso não levar rótulo de texto livre.
+        let fontes: Vec<(String, String, Option<String>)> = candidatas
+            .iter()
+            .map(|(a, _, chave)| (a.id.clone(), a.id.clone(), chave.clone()))
+            .collect();
+        let ocultas = duplicadas(&fontes);
+        let mut mapa: Mapa = Vec::new();
+        let mut contas = Vec::new();
+        let mut avisos = Vec::new();
+        for (alvo, pasta, _) in candidatas {
+            if let Some(dono) = ocultas.get(&alvo.id) {
+                avisos.push(format!(
+                    "conta Claude {} escondida: mesma identidade de {dono}",
+                    alvo.id
+                ));
+                continue;
+            }
+            mapa.push((alvo.id.clone(), pasta));
+            contas.push(alvo);
+        }
+        self.guardar_avisos(avisos);
         *travar(&self.mapa) = mapa;
         contas
+    }
+
+    fn drenar_avisos(&self) -> Vec<String> {
+        std::mem::take(&mut *travar(&self.avisos))
     }
 
     fn consultar(&self, conta: &ContaAlvo, agora: i64) -> Result<LeituraIa, Falha> {
@@ -296,12 +363,11 @@ impl Provedor for ProvedorClaude {
             return Err(Falha::indisponivel("Cliente sem janelas de cota"));
         }
         let identidade = identidade_de(config_dir.as_deref(), &self.home);
+        let cabecalho = leitura.plano.clone().or(observador.plano_abertura.clone());
         Ok(LeituraIa {
             chave: identidade.as_ref().map(|i| i.chave.clone()),
             conta: identidade.as_ref().and_then(|i| i.mascara.clone()),
-            plano: identidade
-                .and_then(|i| i.plano)
-                .or_else(|| leitura.plano.clone()),
+            plano: plano_da_conta(cabecalho, identidade.as_ref()),
             origem: Some("cli".to_string()),
             janelas,
         })
@@ -319,7 +385,9 @@ impl Provedor for ProvedorClaude {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use nexobar_contrato::conta::id_conta_claude;
     use nexobar_contrato::leitura::ler_valor;
+    use nexobar_ia::contas::identidade_do_json;
     use nexobar_ia::localizar::LocalizadorFixo;
     use nexobar_ia::sessoes::ProcessosFixos;
     use std::fs;
@@ -379,6 +447,30 @@ mod testes {
         format!(
             r#"{{"oauthAccount":{{"accountUuid":"{uuid}","emailAddress":"{email}","organizationType":"claude_max"}}}}"#
         )
+    }
+
+    #[test]
+    fn plano_do_cabecalho_vence_a_organizacao() {
+        let conta = identidade_do_json(conta_json("u-ultra", "a@example.com").as_bytes());
+        let ultra = plano("Opus 5.5 \u{b7} Claude Ultra");
+        assert_eq!(
+            plano_da_conta(ultra, conta.as_ref()),
+            Some("Ultra".to_string())
+        );
+        assert_eq!(
+            plano_da_conta(None, conta.as_ref()),
+            Some("Max".to_string()),
+            "sem cabeçalho, vale a organização"
+        );
+    }
+
+    #[test]
+    fn observador_guarda_o_plano_do_cabecalho_da_abertura() {
+        let abertura = "Claude Code v2\r\nOpus 5.5 \u{b7} Claude Ultra\r\n\u{276f}\r\n";
+        let mut o = ObservadorUsage::novo(AGORA);
+        assert_eq!(o.observar(abertura.as_bytes(), s(1)), Acao::PedirUsage);
+        assert_eq!(o.plano_abertura.as_deref(), Some("Ultra"));
+        assert_eq!(o.tela.texto(), "", "o pedido apaga a tela, não o plano");
     }
 
     #[test]
@@ -560,5 +652,114 @@ mod testes {
         );
         p.contas(&servico(&cfg));
         assert!(p.pasta_de_trabalho().is_err());
+    }
+
+    /// `servico.json` com contas declaradas (`(pasta, rotulo)`) e a detecção ligada ou não.
+    fn cfg_declaradas(declaradas: &[(&Path, &str)], detectar: bool) -> Servico {
+        let contas: Vec<String> = declaradas
+            .iter()
+            .map(|(p, r)| {
+                format!(
+                    r#"{{"id":"claude:x","pasta":{},"rotulo":"{r}"}}"#,
+                    serde_json::to_string(&p.to_string_lossy()).unwrap()
+                )
+            })
+            .collect();
+        servico(&format!(
+            r#"{{"v":1,"claude":{{"detectar_contas":{detectar},"contas":[{}]}}}}"#,
+            contas.join(",")
+        ))
+    }
+
+    #[test]
+    fn declarada_com_identidade_da_principal_fica_escondida_uma_vez() {
+        let h = Pasta::nova();
+        fs::write(h.0.join(".claude.json"), conta_json("u-a", "a@example.com")).unwrap();
+        let dup = h.0.join("claude-conta2");
+        fs::create_dir_all(&dup).unwrap();
+        fs::write(dup.join(".claude.json"), conta_json("u-a", "a@example.com")).unwrap();
+        let p = provedor(&h.0);
+        let cfg = cfg_declaradas(&[(&dup, "Conta 2")], false);
+        let contas = p.contas(&cfg);
+        assert_eq!(contas.len(), 1, "{contas:?}");
+        assert!(contas[0].principal);
+        assert_eq!(contas[0].id, "claude");
+        assert!(
+            p.pasta_da_conta(&id_conta_claude(&dup.to_string_lossy()))
+                .is_none()
+        );
+        let avisos = p.drenar_avisos();
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert!(avisos[0].contains(&id_conta_claude(&dup.to_string_lossy())));
+        assert!(!avisos[0].contains('@') && !avisos[0].contains("Conta 2"));
+        // Nova leitura com a mesma situação não repete o aviso.
+        p.contas(&cfg);
+        assert!(p.drenar_avisos().is_empty());
+    }
+
+    #[test]
+    fn declarada_com_identidade_diferente_fica_ao_lado_da_principal() {
+        let h = Pasta::nova();
+        fs::write(h.0.join(".claude.json"), conta_json("u-a", "a@example.com")).unwrap();
+        let outra = h.0.join("fora").join("conta-b");
+        fs::create_dir_all(&outra).unwrap();
+        fs::write(
+            outra.join(".claude.json"),
+            conta_json("u-b", "b@example.com"),
+        )
+        .unwrap();
+        let p = provedor(&h.0);
+        let contas = p.contas(&cfg_declaradas(&[(&outra, "B")], false));
+        assert_eq!(contas.len(), 2, "{contas:?}");
+        assert!(p.drenar_avisos().is_empty());
+    }
+
+    #[test]
+    fn declaradas_com_a_mesma_identidade_ficam_so_com_a_primeira() {
+        let h = Pasta::nova();
+        fs::write(h.0.join(".claude.json"), conta_json("u-a", "a@example.com")).unwrap();
+        let a = h.0.join("fora").join("primeira");
+        let b = h.0.join("fora").join("segunda");
+        for pasta in [&a, &b] {
+            fs::create_dir_all(pasta).unwrap();
+            fs::write(
+                pasta.join(".claude.json"),
+                conta_json("u-b", "b@example.com"),
+            )
+            .unwrap();
+        }
+        let p = provedor(&h.0);
+        let contas = p.contas(&cfg_declaradas(&[(&a, "A"), (&b, "B")], false));
+        assert_eq!(contas.len(), 2, "{contas:?}");
+        assert_eq!(contas[1].id, id_conta_claude(&a.to_string_lossy()));
+        assert_eq!(contas[1].rotulo.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn descoberta_e_declarada_com_a_mesma_identidade_ficam_uma() {
+        let h = Pasta::nova();
+        fs::write(h.0.join(".claude.json"), conta_json("u-a", "a@example.com")).unwrap();
+        let declarada = h.0.join("fora").join("conta-b");
+        fs::create_dir_all(&declarada).unwrap();
+        fs::write(
+            declarada.join(".claude.json"),
+            conta_json("u-b", "b@example.com"),
+        )
+        .unwrap();
+        let descoberta = h.0.join(".claude-dup");
+        fs::create_dir_all(&descoberta).unwrap();
+        fs::write(
+            descoberta.join(".claude.json"),
+            conta_json("u-b", "b@example.com"),
+        )
+        .unwrap();
+        let p = provedor(&h.0);
+        let contas = p.contas(&cfg_declaradas(&[(&declarada, "B")], true));
+        assert_eq!(contas.len(), 2, "{contas:?}");
+        assert_eq!(contas[1].id, id_conta_claude(&declarada.to_string_lossy()));
+        assert!(
+            p.pasta_da_conta(&id_conta_claude(&descoberta.to_string_lossy()))
+                .is_none()
+        );
     }
 }

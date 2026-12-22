@@ -20,11 +20,14 @@ public sealed class WindowsInstallServices(PackageDeployment deployment) : IInst
             return new(services.root, Path.Combine(Sandbox, "prefs", "indicators.json"), Path.Combine(Sandbox, "menu", "NexoBar.lnk"), Path.Combine(Sandbox, "startup", "NexoBar.lnk"), services);
         }
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        services.root = Path.Combine(local, "Programs", "NexoBar");
+        services.root = DefaultRoot;
         return new(services.root, Path.Combine(local, "NexoBar", "indicators.json"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "NexoBar.lnk"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "NexoBar.lnk"), services);
     }
+    // The per-user install root; the elevated helper of the legacy task reads the same one.
+    public static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "NexoBar");
+    public Task<bool?> DeleteLegacyTaskElevatedAsync(CancellationToken cancellationToken) => LegacyTaskRemoval.RequestAsync();
     public IServiceController? Service { get; } = Sandbox is null ? new WindowsServiceController() : null;
     string root = "";
     // The app is NexoBar.exe under this install root. The core's nucleo\nexobar.exe has the same name apart from case and is not the app.

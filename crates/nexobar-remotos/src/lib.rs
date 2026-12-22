@@ -24,6 +24,7 @@
 mod comando;
 mod laco;
 mod sessao;
+pub mod unico;
 
 pub use comando::{comando_remoto, nome_valido};
 
