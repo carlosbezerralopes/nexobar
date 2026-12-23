@@ -194,6 +194,18 @@ fn campos_atividade(a: Option<Atividade>) -> (Nulavel<Medida>, Nulavel<Medida>, 
     }
 }
 
+/// Disco de um `VOLUME_DISK_EXTENTS` (`n` = bytes devolvidos pelo driver). Vale só com um extent
+/// de comprimento maior que zero: unidade virtual (como o Google Drive) copia o espaço do disco
+/// do cache e responde com comprimento 0. Vários extents ou resposta com menos de 32 bytes: `None`.
+pub fn disco_do_extent(b: &[u8], n: usize) -> Option<u32> {
+    let b = b.get(..n.min(b.len()))?;
+    if b.len() < 32 || u32::from_le_bytes(b[0..4].try_into().ok()?) != 1 {
+        return None;
+    }
+    let comprimento = i64::from_le_bytes(b[24..32].try_into().ok()?);
+    (comprimento > 0).then(|| u32::from_le_bytes(b[8..12].try_into().unwrap_or([0; 4])))
+}
+
 /// Letra com dois-pontos, em maiúscula, do caminho da pasta do Windows (`d:\\Windows` → `D:`).
 /// `None` sem letra de unidade (UNC, vazio, caminho relativo).
 pub fn letra_da_pasta(caminho: &str) -> Option<String> {
@@ -327,6 +339,31 @@ mod testes {
         }
         b[16..20].copy_from_slice(&(p as u32).to_le_bytes());
         b
+    }
+
+    fn extents(n: u32, disco: u32, comprimento: i64) -> Vec<u8> {
+        let mut b = vec![0u8; 8 + 24 * n.max(1) as usize];
+        b[0..4].copy_from_slice(&n.to_le_bytes());
+        b[8..12].copy_from_slice(&disco.to_le_bytes());
+        b[24..32].copy_from_slice(&comprimento.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn disco_do_extent_aceita_um_extent_com_comprimento() {
+        let b = extents(1, 2, 1_000_187_363_328);
+        assert_eq!(disco_do_extent(&b, 32), Some(2));
+        assert_eq!(disco_do_extent(&b, b.len()), Some(2));
+    }
+
+    #[test]
+    fn disco_do_extent_recusa_unidade_virtual_e_respostas_invalidas() {
+        assert_eq!(disco_do_extent(&extents(1, 0, 0), 32), None);
+        assert_eq!(disco_do_extent(&extents(1, 0, -1), 32), None);
+        assert_eq!(disco_do_extent(&extents(2, 0, 100), 56), None);
+        assert_eq!(disco_do_extent(&extents(1, 0, 100), 31), None);
+        assert_eq!(disco_do_extent(&extents(1, 0, 100)[..20], 32), None);
+        assert_eq!(disco_do_extent(&[], 0), None);
     }
 
     #[test]

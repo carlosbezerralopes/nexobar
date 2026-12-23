@@ -5,6 +5,16 @@ namespace NexoBar.Core;
 public sealed record SensorDisk(int DiskNumber, string Name, double? Temperature);
 public sealed record SensorSnapshot(int SchemaVersion, DateTimeOffset CapturedAt, double? CpuTemperature, IReadOnlyList<SensorDisk> Disks, string? CpuStatus = null);
 public sealed record DiskVolume(int DiskNumber, ulong Total, ulong Free);
+public static class VolumeExtents
+{
+    // VOLUME_DISK_EXTENTS: count at 0, first extent at 8 (DiskNumber u32 at 8, ExtentLength i64 at 24).
+    // A virtual drive (e.g. Google Drive) copies the cache disk's space and answers with length 0: not a disk volume.
+    public static int? Disk(byte[] buffer, int returned)
+    {
+        if (returned < 32 || returned > buffer.Length || BitConverter.ToUInt32(buffer, 0) != 1 || BitConverter.ToInt64(buffer, 24) <= 0) return null;
+        return (int)BitConverter.ToUInt32(buffer, 8);
+    }
+}
 public sealed record DiskActivity(double ActivePercent, double ReadRate, double WriteRate);
 // Cumulative IOCTL_DISK_PERFORMANCE counters; times in 100 ns units, as Resource Monitor uses them.
 public sealed record DiskCounters(long BytesRead, long BytesWritten, long IdleTime, long QueryTime)

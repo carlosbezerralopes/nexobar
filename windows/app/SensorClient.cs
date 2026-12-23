@@ -79,8 +79,8 @@ internal static class DiskProbe
                 if (handle.IsInvalid) continue;
                 var extents = new byte[8 + 24 * 4];
                 // A volume spanning several disks is ambiguous; it is not attributed to any single disk.
-                if (!DeviceIoControl(handle, 0x00560000, IntPtr.Zero, 0, extents, extents.Length, out _, IntPtr.Zero) || BitConverter.ToUInt32(extents, 0) != 1) continue;
-                result.Add(new((int)BitConverter.ToUInt32(extents, 8), (ulong)drive.TotalSize, (ulong)drive.TotalFreeSpace));
+                if (!DeviceIoControl(handle, 0x00560000, IntPtr.Zero, 0, extents, extents.Length, out int returned, IntPtr.Zero) || VolumeExtents.Disk(extents, returned) is not { } disk) continue;
+                result.Add(new(disk, (ulong)drive.TotalSize, (ulong)drive.TotalFreeSpace));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
