@@ -22,8 +22,11 @@ enum AIProviderIntegrations {
                      run: (AISessionPolicy.Command, URL) throws -> String,
                      claudeQuery: (Date) throws -> IndicatorReading) throws -> IndicatorReading {
         if id == .claude {
-            let reading = try claudeQuery(now)
-            guard !reading.isStale else { throw AIReadError.unavailable }
+            // A conta do terminal pode mudar durante a consulta: então a leitura não é de conta nenhuma e a próxima refaz.
+            let before = ClaudeAccount.currentKey(home: home)
+            var reading = try claudeQuery(now)
+            guard !reading.isStale, ClaudeAccount.currentKey(home: home) == before else { throw AIReadError.unavailable }
+            reading.accountKey = before
             // Único ponto de leitura do Claude (menu do app e `mac.json`): completa o limite do modelo que o `/usage` deixou de trazer.
             return ClaudeModelCompletion.complete(reading, now: now, home: home, memory: memory)
         }

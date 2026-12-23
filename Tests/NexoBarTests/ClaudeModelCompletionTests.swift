@@ -131,4 +131,16 @@ final class ClaudeModelCompletionTests: XCTestCase {
         let moved = screen().replacingOccurrences(of: "Oct 28 at 1pm", with: "Oct 29 at 1pm")
         XCTAssertEqual(ids(try read(moved, at: now.addingTimeInterval(60))), ["session", "weekly_all"], "outra renovação")
     }
+
+    func testReadingIsStampedWithTheLoggedAccountAndRejectedIfItChangesDuringTheQuery() throws {
+        try writeFile()
+        let reading = try read(screen())
+        XCTAssertEqual(reading.accountKey, ClaudeAccount.currentKey(home: home))
+        XCTAssertNotNil(reading.accountKey)
+        XCTAssertFalse(reading.accountKey?.contains("conta-a") ?? true, "a chave não é o UUID")
+        XCTAssertThrowsError(try AIProviderIntegrations.read(.claude, now: now, home: home, memory: memory, locate: { _ in nil }, run: { _, _ in "" }, claudeQuery: { [self] _ in
+            try writeFile(uuid: "conta-b", cacheUUID: nil)
+            return try ClaudeUsageParser.parse(screen(), now: now)
+        })) { XCTAssertEqual($0 as? AIReadError, .unavailable) }
+    }
 }

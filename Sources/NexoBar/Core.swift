@@ -79,6 +79,9 @@ struct IndicatorReading: Equatable, Codable {
     var plan: String? = nil
     /// Conta informada pelo próprio cliente, já mascarada (`AccountIdentity.maskEmail`): o e-mail inteiro nunca é guardado.
     var account: String? = nil
+    /// Claude: `chave` da conta logada no terminal quando a consulta rodou (`AccountIdentity`); nunca o UUID. O `mac.json` descarta a leitura
+    /// cuja conta já não é a do arquivo, para os números antigos não saírem com o e-mail novo.
+    var accountKey: String? = nil
     /// Detalhe antes da primeira consulta: não é falha.
     static let awaitingFirstReading = "Aguardando primeira leitura"
     /// Model reported by the hardware (CPU brand, GPU, SSD); offered as an alternative to the short name.
