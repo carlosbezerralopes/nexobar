@@ -20,6 +20,10 @@ final class AISessionPolicyTests: XCTestCase {
                        "{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":null}\n")
         for id in [IndicatorID.codex, .copilot, .antigravity, .claude] { XCTAssertNil(AISessionPolicy.fallbackCommand(for: id)) }
         XCTAssertEqual(AISessionPolicy.command(for: .antigravity)?.arguments, ["--print", "/usage"])
+        let account = AISessionPolicy.accountCommand(for: .antigravity)
+        XCTAssertEqual(account?.binary, "agy"); XCTAssertEqual(account?.arguments, ["login", "--status"]); XCTAssertEqual(account?.timeout, 10)
+        XCTAssertFalse(account?.arguments.contains("--print") ?? true, "outro comando em --print viraria prompt")
+        for id in IndicatorID.allCases where id != .antigravity { XCTAssertNil(AISessionPolicy.accountCommand(for: id)) }
         XCTAssertEqual(AISessionPolicy.command(for: .codex)?.arguments, ["app-server"])
         XCTAssertEqual(AISessionPolicy.command(for: .codex)?.rpc, true)
         let copilot = AISessionPolicy.command(for: .copilot)!

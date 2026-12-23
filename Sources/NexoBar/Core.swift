@@ -77,6 +77,8 @@ struct IndicatorReading: Equatable, Codable {
     var numericValue: Double? = nil
     /// Plano informado pelo próprio cliente na mesma leitura ("Max", "Team", `planName` do Kiro); nunca de credencial.
     var plan: String? = nil
+    /// Conta informada pelo próprio cliente, já mascarada (`AccountIdentity.maskEmail`): o e-mail inteiro nunca é guardado.
+    var account: String? = nil
     /// Detalhe antes da primeira consulta: não é falha.
     static let awaitingFirstReading = "Aguardando primeira leitura"
     /// Model reported by the hardware (CPU brand, GPU, SSD); offered as an alternative to the short name.

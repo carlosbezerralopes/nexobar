@@ -88,4 +88,14 @@ final class MultiAccountTests: XCTestCase {
         XCTAssertEqual(plain.map(\.compact), [false, true, true, true])
         XCTAssertEqual(plain.map { $0.accounts.count }, [2, 2, 1, 0])
     }
+
+    func testCodexPlanNamesFollowTheCodexClient() throws {
+        for raw in ["prolite", "ProLite", "pro_lite", "pro-lite", "Pro Lite", " PROLITE "] { XCTAssertEqual(WorkerReading.Account.codexPlanName(raw), "Pro 100", raw) }
+        for raw in ["pro", "Pro", "PRO"] { XCTAssertEqual(WorkerReading.Account.codexPlanName(raw), "Pro 200", raw) }
+        for raw in ["promax", "pro_max", "Pro Max"] { XCTAssertEqual(WorkerReading.Account.codexPlanName(raw), "Pro 500", raw) }
+        for raw in ["plus", "team", "free", "Pro 100", "business"] { XCTAssertNil(WorkerReading.Account.codexPlanName(raw), raw) }
+        let contas = try ia(#"{"cliente":"codex","plano":"Prolite"},{"cliente":"kiro","plano":"Pro"},{"cliente":"claude","id":"claude","plano":"Pro"}"#).contas
+        XCTAssertEqual(contas.map(\.plano), ["Pro", "Pro 100", "Pro"], "o Pro do Kiro e do Claude não muda")
+        XCTAssertEqual(try ia(#"{"cliente":"codex","plano":"plus"}"#).contas.first?.plano, "Plus")
+    }
 }

@@ -470,34 +470,41 @@ struct WorkerCard: View {
 
     private static let markSize: CGFloat = 10
 
-    /// Forma compacta: a conta sem e-mail (Codex, Kiro, Antigravity) cabe numa linha, "marca plano cota". Sem largura para ela,
-    /// volta às duas linhas. A conta com e-mail fica sempre em duas.
+    /// Forma compacta: a conta com um só identificador (só plano ou só e-mail) cabe numa linha, "marca plano cota". Sem largura
+    /// para ela, volta às duas linhas. A conta com plano e e-mail fica sempre em duas.
     @ViewBuilder private func accountRow(_ account: WorkerReading.Account, compact: Bool) -> some View {
-        if compact && account.conta == nil {
-            let dimmed = stale || WorkerFormat.aiStale(account, now: now)
+        if compact && (account.conta == nil || account.plano == nil) {
+            // Sem largura para a linha, volta às duas linhas.
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 3) {
-                    AIMark(client: account.cliente, size: Self.markSize)
-                    if let plan = account.plano {
-                        Text(plan).font(.system(size: 9, weight: .semibold))
-                    }
-                    if account.isDesktop { Text("Desktop").font(.system(size: 9)).foregroundStyle(.secondary) }
-                    Group {
-                        if account.janelas.isEmpty {
-                            Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
-                        } else {
-                            Text(Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed))
-                        }
-                    }
-                    .font(.system(size: 9).monospacedDigit())
-                }
-                .lineLimit(1).fixedSize()
-                .opacity(dimmed ? 0.45 : 1)
+                compactLine(account)
                 accountRow(account)
             }
         } else {
             accountRow(account)
         }
+    }
+
+    private func compactLine(_ account: WorkerReading.Account) -> some View {
+        let size: CGFloat = 9
+        let dimmed = stale || WorkerFormat.aiStale(account, now: now)
+        return HStack(spacing: 3) {
+            AIMark(client: account.cliente, size: Self.markSize)
+            if let plan = account.plano {
+                Text(plan).font(.system(size: size, weight: .semibold))
+            }
+            if let label = account.conta { Text(label).font(.system(size: size)).foregroundStyle(.secondary) }
+            if account.isDesktop { Text("Desktop").font(.system(size: size)).foregroundStyle(.secondary) }
+            Group {
+                if account.janelas.isEmpty {
+                    Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
+                } else {
+                    Text(Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed))
+                }
+            }
+            .font(.system(size: size).monospacedDigit())
+        }
+        .lineLimit(1).fixedSize()
+        .opacity(dimmed ? 0.45 : 1)
     }
 
     private func accountRow(_ account: WorkerReading.Account) -> some View {

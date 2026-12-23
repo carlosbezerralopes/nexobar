@@ -5,10 +5,10 @@ Sem leitura direta de Keychain/tokens, login, navegador de autenticação ou inf
 | Provedor | macOS | Windows |
 |---|---|---|
 | Claude | /usage nativo em PTY temporário, macOS0.3.1 | /usage nativo em ConPTY temporário, Windows0.3.1; teste físico pendente |
-| Codex | codex app-server → account/rateLimits/read | Mesmo protocolo pela CLI existente |
+| Codex | codex app-server → account/rateLimits/read | Mesmo protocolo pela CLI existente. Plano `prolite` = Pro 100, `pro` = Pro 200, `promax` = Pro 500. |
 | Kiro | kiro-cli acp --agent-engine v3 → _kiro/account/getUsage, sem sessão nem prompt; se indisponível ou sem cotas, kiro-cli chat --agent-engine v2 --no-interactive /usage | Mesma sequência e mesmo fallback pela CLI existente; ACP sem validação nativa no Windows |
 | Copilot | gh api --hostname github.com copilot_internal/user | Mesmo comando pela sessão gh |
-| Antigravity | agy --print /usage | Indisponível até validar interface segura nesta plataforma |
+| Antigravity | agy --print /usage; conta (Mac): agy login --status | Indisponível até validar interface segura nesta plataforma. A conta sai só depois de uma leitura boa, pelo mesmo caminho seguro (ambiente não interativo, saída limitada, 10 s); falha dá conta ausente e a cota continua. |
 | Cursor, Grok, OpenCode Go, GLM | Indisponíveis neste modo | Indisponíveis neste modo |
 
 ## Claude Code

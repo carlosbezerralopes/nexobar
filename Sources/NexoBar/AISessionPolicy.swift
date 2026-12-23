@@ -35,6 +35,15 @@ enum AISessionPolicy {
         }
     }
 
+    /// Consulta de conta, feita só depois de uma leitura boa de cota. O `agy login --status` não abre navegador nem usa o modelo
+    /// (saída 0 com login, 1 sem). Nunca rode outro comando em `agy --print`: o que ele não conhece vira prompt e gasta cota.
+    static func accountCommand(for id: IndicatorID) -> Command? {
+        switch id {
+        case .antigravity: return Command(binary: "agy", arguments: ["login", "--status"], timeout: 10)
+        default: return nil
+        }
+    }
+
     /// Tried only when the primary command is unavailable or malformed, never after authentication or rate limits.
     static func fallbackCommand(for id: IndicatorID) -> Command? {
         switch id {

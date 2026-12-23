@@ -36,7 +36,7 @@ final class AIAccountsTests: XCTestCase {
 
     func testLowercasePlanIsCapitalizedAndMixedCaseIsKept() throws {
         let ia = try XCTUnwrap(try reading(ia: #"{"v":1,"contas":[{"cliente":"codex","plano":"prolite"},{"cliente":"claude","plano":"Team"},{"cliente":"kiro","plano":"ProLite"}]}"#).ia)
-        XCTAssertEqual(ia.contas.map(\.plano), ["Team", "Prolite", "ProLite"])
+        XCTAssertEqual(ia.contas.map(\.plano), ["Team", "Pro 100", "ProLite"], "só o Codex tem os nomes Pro 100/200/500; o plano do Kiro não muda")
     }
 
     func testPartialBlockKeepsMissingFieldsAbsent() throws {

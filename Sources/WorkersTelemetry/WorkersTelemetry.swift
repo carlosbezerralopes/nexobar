@@ -180,7 +180,9 @@ extension WorkerReading.Account {
         principal = (try? c.decodeIfPresent(Bool.self, forKey: .principal)) ?? nil
         chave = ((try? c.decodeIfPresent(String.self, forKey: .chave)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         rotulo = ((try? c.decodeIfPresent(String.self, forKey: .rotulo)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-        plano = ((try? c.decodeIfPresent(String.self, forKey: .plano)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty.map(Self.displayPlan)
+        let rawPlan = ((try? c.decodeIfPresent(String.self, forKey: .plano)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        // Outros produtores publicam "Prolite" para o Codex; só o Codex tem esses nomes (o "Pro" do Kiro não muda).
+        plano = rawPlan.map { (cliente == "codex" ? Self.codexPlanName($0) : nil) ?? Self.displayPlan($0) }
         lido = (try? c.decodeIfPresent(Double.self, forKey: .lido)) ?? nil
         erro = ((try? c.decodeIfPresent(String.self, forKey: .erro)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         let windows = ((try? c.decodeIfPresent([Lenient<WorkerReading.QuotaWindow>].self, forKey: .janelas)) ?? nil)?.compactMap(\.value) ?? []

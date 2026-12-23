@@ -95,6 +95,7 @@ final class MacTelemetry: @unchecked Sendable {
             var label: String?, plan = shown?.plan ?? current.plan
             var codeKey: String?
             if id == .claude, let account = claudeAccount.read() { label = account.label; plan = plan ?? account.plan; codeKey = account.key }
+            if id == .antigravity { label = shown?.account ?? current.account }
             if id == .claude { conta["id"] = "claude"; conta["principal"] = true; conta["chave"] = codeKey ?? NSNull() }
             conta["conta"] = label ?? NSNull()
             conta["plano"] = plan ?? NSNull()

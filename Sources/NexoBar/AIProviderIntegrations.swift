@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import WorkersTelemetry
 
 enum AIProviderIntegrations {
     static let home = FileManager.default.homeDirectoryForCurrentUser
@@ -29,7 +30,13 @@ enum AIProviderIntegrations {
             throw AIReadError.unavailable
         }
         do {
-            return try parse(id, command: command, text: try run(command, binary), now: now)
+            var reading = try parse(id, command: command, text: try run(command, binary), now: now)
+            if id == .antigravity { reading.account = AntigravityAccount.shared.read(now: now, locate: locate, run: run) }
+            return reading
+        } catch let error as AIReadError where error == .authentication && id == .antigravity {
+            // Falha de autenticação do /usage: o login pode ter mudado, então a conta guardada vale nada.
+            AntigravityAccount.shared.reset()
+            throw error
         } catch let error as AIReadError where error == .unavailable || error == .malformed {
             // Authentication, rate limits, timeouts and excessive output never trigger another query.
             guard let fallback = AISessionPolicy.fallbackCommand(for: id) else { throw error }
@@ -107,6 +114,12 @@ enum AIProviderIntegrations {
         try handle.seek(toOffset: offset); let data = try handle.read(upToCount: cap) ?? Data()
         return offset > 0 ? Data(data.drop { $0 != 10 }.dropFirst()) : data
     }
+    /// Conta do Antigravity pelo `agy login --status` ("Signed in as fulano@example.com (Google OAuth)."): só o e-mail mascarado.
+    static func antigravityAccount(_ text: String) -> String? {
+        let groups = AIUsageParser.captures(text, pattern: #"Signed in as\s+([^\s()]+@[^\s()]+)"#)
+        guard let raw = groups.first else { return nil }
+        return AccountIdentity.maskEmail(raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:")))
+    }
     static func antigravityCLI(_ text: String, now: Date) throws -> IndicatorReading {
         let clean = text.replacingOccurrences(of: "\u{001B}\\[[0-9;:?]*[ -/]*[@-~]|\u{001B}\\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\\\)|\u{001B}[()][0-9A-Za-z]", with: "", options: .regularExpression)
         let lower = clean.lowercased()
@@ -129,3 +142,30 @@ enum AIProviderIntegrations {
     }
 }
 
+
+/// Conta mascarada do Antigravity, guardada por 1 h (ou 5 min quando a consulta não deu conta). Falha, timeout e formato novo
+/// dão conta ausente; a cota segue valendo. O e-mail inteiro não vai a log, erro nem arquivo.
+final class AntigravityAccount: @unchecked Sendable {
+    static let shared = AntigravityAccount()
+    static let found: TimeInterval = 3600, missing: TimeInterval = 300
+    private let lock = NSLock()
+    private var cached: (value: String?, at: Date)?
+
+    func reset() { lock.lock(); cached = nil; lock.unlock() }
+
+    func read(now: Date, locate: (String) -> URL?, run: (AISessionPolicy.Command, URL) throws -> String) -> String? {
+        lock.lock()
+        if let cached, now.timeIntervalSince(cached.at) >= 0, now.timeIntervalSince(cached.at) < (cached.value == nil ? Self.missing : Self.found) {
+            defer { lock.unlock() }
+            return cached.value
+        }
+        lock.unlock()
+        var value: String?
+        if let command = AISessionPolicy.accountCommand(for: .antigravity), let binary = locate(command.binary),
+           let text = try? run(command, binary) {
+            value = AIProviderIntegrations.antigravityAccount(text)
+        }
+        lock.lock(); cached = (value, now); lock.unlock()
+        return value
+    }
+}

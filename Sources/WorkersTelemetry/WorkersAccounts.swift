@@ -25,6 +25,17 @@ public enum AccountIdentity {
 }
 
 extension WorkerReading.Account {
+    /// Nome que o próprio Codex exibe: `prolite` é "Pro 100", `pro` é "Pro 200" e `promax` é "Pro 500". Sem diferenciar
+    /// maiúsculas e aceitando `pro_lite`, `pro-lite` e "Pro Lite". Outro plano: nil.
+    public static func codexPlanName(_ raw: String) -> String? {
+        switch raw.lowercased().filter({ !" _-".contains($0) }) {
+        case "prolite": return "Pro 100"
+        case "pro": return "Pro 200"
+        case "promax": return "Pro 500"
+        default: return nil
+        }
+    }
+
     /// Posições das contas a mais do mesmo cliente (a segunda e as seguintes).
     public static func extraIndices(_ list: [WorkerReading.Account]) -> [Int] {
         list.indices.filter { index in list[..<index].contains { $0.cliente == list[index].cliente } }

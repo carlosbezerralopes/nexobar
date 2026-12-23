@@ -1,4 +1,5 @@
 import Foundation
+import WorkersTelemetry
 import Darwin
 import CoreFoundation
 
@@ -177,6 +178,8 @@ enum AIUsageParser {
     static func codexPlan(_ raw: String) -> String? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.count <= 30, value.lowercased() != "unknown" else { return nil }
+        // Os nomes do próprio Codex: prolite = Pro 100, pro = Pro 200, promax = Pro 500.
+        if let name = WorkerReading.Account.codexPlanName(value) { return name }
         return value.prefix(1).uppercased() + value.dropFirst()
     }
     static func claude(_ data: Data, capturedAt: Date, now: Date) throws -> IndicatorReading {
