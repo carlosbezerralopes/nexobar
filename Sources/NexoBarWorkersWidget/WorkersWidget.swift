@@ -47,12 +47,13 @@ extension WorkersWidgetSize {
     }
 }
 
-/// Uma extensão, dois widgets: os workers e a fila de trabalho.
+/// Uma extensão, três widgets: os workers, a fila de trabalho e o uso por usuário.
 @main
 struct NexoBarWidgets: WidgetBundle {
     var body: some Widget {
         WorkersWidget()
         QueueWidget()
+        UserUsageWidget()
     }
 }
 

@@ -1,0 +1,492 @@
+import AppIntents
+import SwiftUI
+import WidgetKit
+import WorkersTelemetry
+import os
+
+private let log = Logger(subsystem: "com.carlosbezerralopes.nexobar.preview.workers", category: "users")
+
+// MARK: configuração
+
+/// Máquinas oferecidas no "Editar widget": só as que publicam `usuarios`. Texto, não `AppEntity` (veja `MachineOptions`).
+struct UsersMachineOptions: DynamicOptionsProvider {
+    func results() async throws -> ItemCollection<String> {
+        let options = UsersSelection.options(WorkersTelemetry.loadAll(), config: WidgetLayoutConfig.load())
+        log.info("opções: \(options.map(\.id).joined(separator: ","), privacy: .public)")
+        return ItemCollection(sections: [ItemSection(items: options.map { Item($0.id, title: "\($0.name)") })])
+    }
+}
+
+/// "Editar widget" do uso por usuário: uma máquina. Sem escolha, vale a primeira que publica `usuarios`.
+struct UsersWidgetIntent: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Uso por usuário"
+    static let description = IntentDescription("Escolha a máquina deste widget. Sem escolha, vale a primeira que publica o uso por usuário.")
+
+    @Parameter(title: "Máquina", optionsProvider: UsersMachineOptions())
+    var machineID: String?
+}
+
+// MARK: timeline
+
+struct UsersEntry: TimelineEntry {
+    var date: Date
+    /// Nil quando nenhuma máquina publica `usuarios`.
+    var worker: WorkerSnapshot?
+    /// Última hora da máquina, já lida: a view nunca abre arquivo.
+    var history: UsageHistory?
+}
+
+struct UsersProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> UsersEntry { UsersEntry(date: .now, worker: nil, history: nil) }
+
+    func snapshot(for configuration: UsersWidgetIntent, in context: Context) async -> UsersEntry { Self.read(configuration, now: Date()) }
+
+    /// Uma única entrada, como o widget dos workers: o app pede a recarga quando a telemetria muda, e a política cobre o
+    /// momento em que a leitura passa de fresca a desatualizada.
+    func timeline(for configuration: UsersWidgetIntent, in context: Context) async -> Timeline<UsersEntry> {
+        let now = Date()
+        let entry = Self.read(configuration, now: now)
+        log.info("timeline: escolha \(configuration.machineID ?? "-", privacy: .public), exibida \(entry.worker?.id ?? "-", privacy: .public), histórico \(entry.history?.points.count ?? 0) min")
+        let next = entry.worker.flatMap { WorkersTelemetry.transitionDates([$0], after: now).first } ?? now.addingTimeInterval(WorkersTelemetry.staleAfter)
+        return Timeline(entries: [entry], policy: .after(next))
+    }
+
+    static func read(_ configuration: UsersWidgetIntent, now: Date) -> UsersEntry {
+        let worker = UsersSelection.resolve(WorkersTelemetry.loadAll(now: now), config: WidgetLayoutConfig.load(), choice: configuration.machineID)
+        return UsersEntry(date: now, worker: worker, history: worker.map { UsageHistory.load(worker: $0.id, now: now) })
+    }
+}
+
+struct UserUsageWidget: Widget {
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: UsersWidget.widgetKind, intent: UsersWidgetIntent.self, provider: UsersProvider()) { entry in
+            UsersWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Uso por usuário")
+        .description("Quem usa CPU, memória e disco de uma máquina compartilhada, e a última hora da máquina. Escolha a máquina em Editar widget.")
+        .supportedFamilies(Self.families)
+    }
+
+    /// O extragrande vertical só existe a partir do macOS 27.
+    static var families: [WidgetFamily] {
+        var list: [WidgetFamily] = [.systemMedium, .systemLarge, .systemExtraLarge]
+        if #available(macOS 27, *) { list.append(.systemExtraLargePortrait) }
+        return list
+    }
+}
+
+// MARK: tema e medidas
+
+struct UsersTheme {
+    var dark: Bool
+    func color(_ hex: String) -> Color {
+        let v = UInt32(hex.dropFirst(), radix: 16) ?? 0
+        return Color(red: Double(v >> 16 & 0xff) / 255, green: Double(v >> 8 & 0xff) / 255, blue: Double(v & 0xff) / 255)
+    }
+    func person(_ index: Int?) -> Color { color(UserPalette.hex(index: index, dark: dark)) }
+    var chart: Color { color(dark ? UserPalette.chartDark : UserPalette.chartLight) }
+    /// Texto principal e fundo do widget; o contorno da curva de memória usa o fundo para não se misturar à área.
+    var text: Color { dark ? Color(white: 0.96) : Color(white: 0.09) }
+    var background: Color { dark ? Color(red: 0.115, green: 0.115, blue: 0.125) : .white }
+    var hairline: Color { text.opacity(dark ? 0.16 : 0.12) }
+    var track: Color { text.opacity(dark ? 0.14 : 0.08) }
+    var box: Color { text.opacity(dark ? 0.09 : 0.06) }
+    var container: Color { dark ? Color(white: 0.58) : Color(white: 0.50) }
+    var system: Color { dark ? Color(white: 0.40) : Color(white: 0.70) }
+    func machine(_ name: String) -> Color { name.lowercased().hasPrefix("sist") ? system : container }
+}
+
+enum UsersLayout {
+    case medium, large, extraLarge, portrait
+
+    init(family: WidgetFamily) {
+        if #available(macOS 27, *), family == .systemExtraLargePortrait { self = .portrait; return }
+        switch family {
+        case .systemMedium: self = .medium
+        case .systemExtraLarge: self = .extraLarge
+        default: self = .large
+        }
+    }
+
+    /// Tamanhos de texto e espaços de cada layout.
+    var title: CGFloat { switch self { case .portrait: return 15; case .extraLarge: return 14; case .large: return 13; case .medium: return 12 } }
+    var row: CGFloat { switch self { case .portrait: return 12; case .extraLarge: return 11; case .large: return 10; case .medium: return 9.5 } }
+    var small: CGFloat { switch self { case .portrait: return 10; case .extraLarge, .large: return 9; case .medium: return 8.5 } }
+    var statValue: CGFloat { switch self { case .portrait: return 19; case .extraLarge: return 16; case .large: return 14; case .medium: return 12 } }
+    var gap: CGFloat { self == .portrait ? 10 : 6 }
+    /// Altura do gráfico; nil ocupa o que sobra (extragrande, em que ele fica à esquerda).
+    var plotHeight: CGFloat? { switch self { case .portrait: return 120; case .large: return 46; default: return nil } }
+    func width(_ metric: UserRanking.Metric) -> CGFloat {
+        switch metric { case .cpu: return row * 4.0; case .memory: return row * 5.0; case .disk: return row * 5.8 }
+    }
+    /// Largura da coluna: a do valor mais o espaço até a coluna vizinha (as barras finas não se encostam).
+    func column(_ metric: UserRanking.Metric) -> CGFloat { width(metric) + row * 0.9 }
+    func padding(_ spacing: UserTable.Spacing) -> CGFloat { spacing == .normal ? (self == .portrait ? 6 : 4.5) : (self == .medium ? 1 : 1.5) }
+}
+
+// MARK: widget
+
+struct UsersWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var scheme
+    var entry: UsersEntry
+
+    var body: some View {
+        let theme = UsersTheme(dark: scheme == .dark)
+        Group {
+            if let worker = entry.worker {
+                UsersBoard(worker: worker, now: entry.date, history: entry.history, layout: UsersLayout(family: family))
+                    .widgetURL(WorkersDeepLink.url(machine: worker.id))
+            } else {
+                VStack(spacing: 4) {
+                    Image(systemName: "person.2").font(.title2).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text("Nenhuma máquina publica o uso por usuário").font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+                    Text("Escolha outra em Editar widget quando houver.").font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+            }
+        }
+        .containerBackground(for: .widget) { theme.background }
+    }
+}
+
+/// Conteúdo do widget, sem ambiente do WidgetKit além da cor: as prévias o desenham direto.
+struct UsersBoard: View {
+    @Environment(\.colorScheme) private var scheme
+    var worker: WorkerSnapshot
+    var now: Date
+    var history: UsageHistory?
+    var layout: UsersLayout
+
+    private var theme: UsersTheme { UsersTheme(dark: scheme == .dark) }
+    private var reading: WorkerReading? { worker.reading }
+    private var status: UsersStatus { UsersStatus.of(worker, now: now) }
+    private var model: UserTable.Model { UserTable.make(reading ?? .empty) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: layout.gap) {
+            header
+            switch layout {
+            case .portrait: portrait
+            case .large: large
+            case .extraLarge: extraLarge
+            case .medium: medium
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    // MARK: arranjos
+
+    private var portrait: some View {
+        Group {
+            stats
+            chart
+            table(columns: UserRanking.Metric.allCases)
+            footer
+        }
+        .opacity(status.isStale ? 0.45 : 1)
+    }
+
+    private var large: some View {
+        Group {
+            stats
+            chart
+            table(columns: UserRanking.Metric.allCases)
+            footer
+        }
+        .opacity(status.isStale ? 0.45 : 1)
+    }
+
+    /// Gráfico à esquerda, tabela à direita; o rodapé na largura inteira.
+    private var extraLarge: some View {
+        Group {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: layout.gap) {
+                    stats
+                    chart
+                }
+                .frame(width: 270)
+                table(columns: UserRanking.Metric.allCases)
+            }
+            .frame(maxHeight: .infinity)
+            footer
+        }
+        .opacity(status.isStale ? 0.45 : 1)
+    }
+
+    /// Só a tabela, com CPU e memória.
+    private var medium: some View {
+        table(columns: [.cpu, .memory]).opacity(status.isStale ? 0.45 : 1)
+    }
+
+    // MARK: cabeçalho e rodapé
+
+    private var stateColor: Color {
+        switch status.tone {
+        case .ok: return .green
+        case .stale, .waking: return .orange
+        case .connecting: return .yellow
+        case .disconnected: return .red
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+                Circle().fill(stateColor).frame(width: layout.title * 0.6, height: layout.title * 0.6)
+                Text(worker.displayName).font(.system(size: layout.title, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if let window = UserRanking.windowText(reading?.usuarios?.janela_s) {
+                    Text("média de \(window)").font(.system(size: layout.small + 1)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                }
+            }
+            if let text = status.text {
+                Text(text).font(.system(size: layout.small, weight: .medium)).foregroundStyle(stateColor).lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var footer: some View {
+        HStack {
+            Text(WorkerFormat.time(worker.sampledAt)).monospacedDigit()
+            Spacer(minLength: 4)
+            if let reading, let up = UsersWidget.uptimeText(reading) { Text(up) }
+        }
+        .font(.system(size: layout.small + 1)).foregroundStyle(.secondary).lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "Leitura às \(WorkerFormat.time(worker.sampledAt))" + (reading.flatMap(UsersWidget.uptimeText).map { ", \($0)" } ?? "")))
+    }
+
+    // MARK: quadros
+
+    private var stats: some View {
+        let s = UsageStats.make(reading ?? .empty)
+        let compact = layout != .portrait
+        return HStack(spacing: layout == .portrait ? 8 : 6) {
+            statBox("CPU", s.cpu, s.load, compact: compact)
+            statBox("Memória", s.memory, s.memoryTotal, compact: compact)
+            statBox("Disco", s.disk, s.diskFree, compact: compact)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func statBox(_ label: String, _ value: String, _ sub: String, compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 0 : 1) {
+            Text(label).font(.system(size: layout.small + (compact ? 0 : 1))).foregroundStyle(.secondary)
+            Text(value).font(.system(size: layout.statValue, weight: .medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+            Text(sub).font(.system(size: layout.small)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, compact ? 7 : 9).padding(.vertical, compact ? 4 : 7)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(theme.box))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(label) \(value), \(sub)"))
+    }
+
+    // MARK: gráfico
+
+    @ViewBuilder private var chart: some View {
+        let h = history
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Máquina, última hora").font(.system(size: layout.row + 1, weight: .medium)).lineLimit(1)
+                Spacer(minLength: 6)
+                if let peak = h?.peakText() {
+                    Text(peak).font(.system(size: layout.small + 1)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                }
+            }
+            if let h, !h.isEmpty {
+                legend(h)
+                UsersChart(history: h, theme: theme, small: layout.small)
+                    .frame(maxWidth: .infinity, minHeight: layout.plotHeight ?? 60, maxHeight: layout.plotHeight ?? .infinity)
+                    .layoutPriority(1)
+                axis(h)
+            } else {
+                Text("sem histórico da última hora").font(.system(size: layout.small + 1)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: layout.plotHeight ?? 60, maxHeight: layout.plotHeight ?? .infinity)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(theme.box))
+            }
+        }
+        .frame(maxHeight: layout.plotHeight == nil ? .infinity : nil, alignment: .top)
+        .opacity(1)
+    }
+
+    private func legend(_ h: UsageHistory) -> some View {
+        HStack(spacing: 6) {
+            if let cpu = h.cpuLegend {
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 2).fill(theme.chart.opacity(0.3)).overlay(alignment: .top) { Rectangle().fill(theme.chart).frame(height: 1.5) }
+                        .frame(width: 11, height: 8)
+                    Text(cpu).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 4)
+            if let memory = h.memoryLegend {
+                HStack(spacing: 4) {
+                    Capsule().fill(theme.text).frame(width: 12, height: 2)
+                    Text(memory).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .font(.system(size: layout.small + 1)).lineLimit(1).minimumScaleFactor(0.8)
+        .accessibilityHidden(true)
+    }
+
+    private func axis(_ h: UsageHistory) -> some View {
+        let labels = h.axisLabels()
+        return ZStack {
+            HStack { Text(labels[0]); Spacer(); Text(labels[2]) }
+            Text(labels[1])
+        }
+        .font(.system(size: layout.small + 1)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+        .accessibilityHidden(true)
+    }
+
+    // MARK: tabela
+
+    private func table(columns: [UserRanking.Metric]) -> some View {
+        UsersTable(model: model, columns: columns, layout: layout, theme: theme)
+    }
+}
+
+/// CPU em área preenchida e memória em linha, cada uma na sua escala (o teto está na legenda). Falta de mais de 2 min interrompe a curva.
+struct UsersChart: View {
+    var history: UsageHistory
+    var theme: UsersTheme
+    var small: CGFloat
+
+    var body: some View {
+        let cpu = history.plot(.cpu), memory = history.plot(.memory)
+        Canvas { context, size in
+            let inset: CGFloat = 1.5
+            let top = inset, bottom = size.height - inset
+            func point(_ p: UsageHistory.Plot) -> CGPoint { CGPoint(x: p.x * size.width, y: bottom - p.y * (bottom - top)) }
+            for fraction in [0.0, 0.5, 1.0] {
+                var line = Path()
+                let y = bottom - fraction * (bottom - top)
+                line.move(to: CGPoint(x: 0, y: y)); line.addLine(to: CGPoint(x: size.width, y: y))
+                context.stroke(line, with: .color(theme.hairline), lineWidth: 0.5)
+            }
+            for segment in cpu {
+                guard let first = segment.first, let last = segment.last else { continue }
+                if segment.count == 1 {
+                    context.fill(Path(ellipseIn: CGRect(x: point(first).x - 1.5, y: point(first).y - 1.5, width: 3, height: 3)), with: .color(theme.chart))
+                    continue
+                }
+                var line = Path()
+                line.move(to: point(first)); for p in segment.dropFirst() { line.addLine(to: point(p)) }
+                var area = line
+                area.addLine(to: CGPoint(x: point(last).x, y: bottom)); area.addLine(to: CGPoint(x: point(first).x, y: bottom)); area.closeSubpath()
+                context.fill(area, with: .color(theme.chart.opacity(theme.dark ? 0.32 : 0.26)))
+                context.stroke(line, with: .color(theme.chart), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+            }
+            for segment in memory {
+                guard let first = segment.first else { continue }
+                if segment.count == 1 {
+                    let c = point(first)
+                    context.fill(Path(ellipseIn: CGRect(x: c.x - 2.3, y: c.y - 2.3, width: 4.6, height: 4.6)), with: .color(theme.background))
+                    context.fill(Path(ellipseIn: CGRect(x: c.x - 1.5, y: c.y - 1.5, width: 3, height: 3)), with: .color(theme.text))
+                    continue
+                }
+                var line = Path()
+                line.move(to: point(first)); for p in segment.dropFirst() { line.addLine(to: point(p)) }
+                // Contorno da cor do fundo, para a linha não se misturar à área da CPU.
+                context.stroke(line, with: .color(theme.background), style: StrokeStyle(lineWidth: 3.6, lineCap: .round, lineJoin: .round))
+                context.stroke(line, with: .color(theme.text), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: history.summary()))
+    }
+}
+
+/// Pessoa, CPU, Memória, Disco: uma linha por pessoa, com marca de cor e uma barra fina sob cada valor (proporcional ao maior da
+/// coluna). Sem altura, o espaço entre as linhas diminui, depois some a barra e, por fim, as pessoas de menor uso viram "mais N".
+/// "Da máquina" (contêineres e sistema) fica sempre.
+struct UsersTable: View {
+    var model: UserTable.Model
+    var columns: [UserRanking.Metric]
+    var layout: UsersLayout
+    var theme: UsersTheme
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            ForEach(Array(UserTable.variants(peopleCount: model.people.count).enumerated()), id: \.offset) { _, variant in content(variant) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .clipped()
+    }
+
+    private func content(_ variant: UserTable.Variant) -> some View {
+        let split = UserTable.collapse(model.people, shown: variant.shown)
+        return VStack(alignment: .leading, spacing: 0) {
+            headerRow(variant)
+            ForEach(Array(split.rows.enumerated()), id: \.offset) { _, row in line(row, variant) }
+            if let more = split.more { moreLine(more, variant) }
+            if !model.machine.isEmpty {
+                Text("Da máquina").font(.system(size: layout.small + 1)).foregroundStyle(.secondary)
+                    .padding(.top, variant.spacing == .normal ? 9 : 3).padding(.bottom, variant.spacing == .normal ? 2 : 0)
+                ForEach(Array(model.machine.enumerated()), id: \.offset) { _, row in line(row, variant) }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func headerRow(_ variant: UserTable.Variant) -> some View {
+        HStack(spacing: 0) {
+            Text("Pessoa").frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(columns, id: \.rawValue) { metric in Text(UserRanking.title(metric)).frame(width: layout.column(metric), alignment: .trailing) }
+        }
+        .font(.system(size: layout.small + 1)).foregroundStyle(.secondary).lineLimit(1)
+        .padding(.bottom, variant.spacing == .normal ? 4 : 1)
+        .accessibilityHidden(true)
+    }
+
+    private func mark(_ color: Color) -> some View {
+        RoundedRectangle(cornerRadius: 2, style: .continuous).fill(color).frame(width: layout.row * 0.62, height: layout.row * 0.62)
+    }
+
+    private func line(_ row: UserTable.Row, _ variant: UserTable.Variant) -> some View {
+        let color = row.isMachine ? theme.machine(row.name) : theme.person(row.colorIndex)
+        return HStack(alignment: .top, spacing: 0) {
+            HStack(spacing: layout.row * 0.5) {
+                mark(color).alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                Text(row.name).lineLimit(1).truncationMode(.middle).foregroundStyle(row.isMachine ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(columns, id: \.rawValue) { metric in cell(row.text(metric), fraction: model.fraction(row.value(metric), metric), metric: metric, color: color, variant) }
+        }
+        .font(.system(size: layout.row))
+        .padding(.vertical, layout.padding(variant.spacing))
+        .overlay(alignment: .top) { Rectangle().fill(theme.hairline).frame(height: 0.5) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: row.accessibilityLabel))
+    }
+
+    private func moreLine(_ more: UserTable.More, _ variant: UserTable.Variant) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            Text(more.title).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, layout.row * 1.12)
+            ForEach(columns, id: \.rawValue) { metric in cell(more.text(metric), fraction: nil, metric: metric, color: theme.container, variant) }
+        }
+        .font(.system(size: layout.row))
+        .padding(.vertical, layout.padding(variant.spacing))
+        .overlay(alignment: .top) { Rectangle().fill(theme.hairline).frame(height: 0.5) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: more.accessibilityLabel))
+    }
+
+    private func cell(_ text: String, fraction: Double?, metric: UserRanking.Metric, color: Color, _ variant: UserTable.Variant) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            Text(text).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+            if variant.bars {
+                ZStack(alignment: .trailing) {
+                    Capsule().fill(theme.track)
+                    if let fraction { Capsule().fill(color).frame(width: max(2, layout.width(metric) * fraction)) }
+                }
+                .frame(width: layout.width(metric), height: 3)
+            }
+        }
+        .frame(width: layout.column(metric), alignment: .trailing)
+    }
+}

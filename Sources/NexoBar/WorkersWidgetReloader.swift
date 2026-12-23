@@ -26,7 +26,13 @@ final class WorkersWidgetReloader {
     func reload() {
         lastSignatures = nil
         lastReload = nil
+        reloadWidgets()
+    }
+
+    /// Os widgets que leem a pasta dos workers recarregam juntos: o dos cartões e o do uso por usuário.
+    private func reloadWidgets() {
         WidgetCenter.shared.reloadTimelines(ofKind: WorkersTelemetry.widgetKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: UsersWidget.widgetKind)
     }
 
     private func tick() {
@@ -45,7 +51,7 @@ final class WorkersWidgetReloader {
                 guard WorkersTelemetry.shouldReload(previous: self.lastSignatures, current: signatures, lastReload: self.lastReload, now: now) else { return }
                 self.lastSignatures = signatures
                 self.lastReload = now
-                WidgetCenter.shared.reloadTimelines(ofKind: WorkersTelemetry.widgetKind)
+                self.reloadWidgets()
             }
         }
     }

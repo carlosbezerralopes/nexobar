@@ -346,7 +346,9 @@ public enum WorkersTelemetry {
         let stale = all.filter { $0.isStale(at: now) }.map(\.id).sorted()
         structural.append("stale:" + stale.joined(separator: ","))
         let arranged = WorkersLayout.arrange(all, config: WidgetLayoutConfig.load(directory: app))
-        return Signatures(structural: structural.joined(separator: "|"), reading: displaySignature(arranged, now: now))
+        // O widget de uso por usuário mostra qualquer máquina que publique `usuarios`, também as fora das quatro posições.
+        let users = all.map { UsersWidget.displaySignature($0, now: now) }.filter { !$0.isEmpty }.joined(separator: "\n")
+        return Signatures(structural: structural.joined(separator: "|"), reading: displaySignature(arranged, now: now) + "\u{2}" + users)
     }
 
     /// Texto de tudo que `WorkerCard` (WorkersWidget.swift) exibe, em qualquer tamanho do widget: espelha as chamadas

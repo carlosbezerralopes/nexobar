@@ -10,7 +10,7 @@ Requisitos: macOS 14+, Xcode (toolchain Swift 6 e `appintentsmetadataprocessor`;
 pwsh -NoProfile -File scripts/build.ps1
 ```
 
-O script executa os testes Swift, compila release, monta `NexoBar.app` com a extensão do [widget dos workers](WORKERS-WIDGET.md) em `Contents/PlugIns`, gera o `Metadata.appintents` da extensão (compila o widget com `swiftc` e roda o `appintentsmetadataprocessor` do Xcode; sem ele o "Editar widget" não mostra a escolha das máquinas, e o build falha), aplica assinatura local e verifica o bundle antes de gerar `dist/NexoBar-macOS-preview.zip`. Essa assinatura não equivale a notarização Apple. Build e bundle ficam fora de pastas sincronizadas para evitar metadados do File Provider que invalidam a assinatura. O backend nativo do SwiftPM é uma contingência do toolchain atual.
+O script executa os testes Swift, compila release, monta `NexoBar.app` com a extensão do [widget dos workers](WORKERS-WIDGET.md) em `Contents/PlugIns`, gera o `Metadata.appintents` da extensão (compila o widget com `swiftc` e roda o `appintentsmetadataprocessor` do Xcode; sem ele o "Editar widget" não mostra a escolha das máquinas, e o build falha; confere os dois intents, `WorkersWidgetIntent` e `UsersWidgetIntent`), aplica assinatura local e verifica o bundle antes de gerar `dist/NexoBar-macOS-preview.zip`. Essa assinatura não equivale a notarização Apple. Build e bundle ficam fora de pastas sincronizadas para evitar metadados do File Provider que invalidam a assinatura. O backend nativo do SwiftPM é uma contingência do toolchain atual.
 
 Opções de `NexoBar.app/Contents/MacOS/NexoBar`:
 
