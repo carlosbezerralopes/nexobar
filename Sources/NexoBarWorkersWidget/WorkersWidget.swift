@@ -230,8 +230,9 @@ struct WorkerCard: View {
         let sections = worker.columnSections
         if sections == [.accounts] {
             framed(divider: divider) { accountsBlock(extras: nil) }
-        } else if sections.first == .accounts, !WorkerReading.Account.extraIndices(worker.visibleAccounts).isEmpty {
-            // Contas a mais do mesmo cliente (segunda conta do Claude) só aparecem com a altura que sobra das outras seções.
+        } else if sections.first == .accounts, !WorkerReading.Account.fitVariants(worker.visibleAccounts, extras: true).isEmpty {
+            // Contas a mais do mesmo cliente (segunda conta do Claude) e a linha da cota do modelo só aparecem com a altura que sobra
+            // das outras seções.
             framed(divider: divider) {
                 AccountsFirstLayout {
                     accountsBlock(extras: false)
@@ -277,7 +278,7 @@ struct WorkerCard: View {
                 if list.isEmpty {
                     Text(WorkerFormat.missing).font(.system(size: 10)).foregroundStyle(.secondary)
                 }
-                ForEach(Array(fit.accounts.enumerated()), id: \.offset) { _, account in accountRow(account, compact: fit.compact) }
+                ForEach(Array(fit.accounts.enumerated()), id: \.offset) { _, account in accountRow(account, compact: fit.compact, models: fit.models) }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -431,15 +432,15 @@ struct WorkerCard: View {
 
     /// Forma compacta: a conta com um só identificador (só plano ou só e-mail) cabe numa linha, "marca plano cota". Sem largura
     /// para ela, volta às duas linhas. A conta com plano e e-mail fica sempre em duas.
-    @ViewBuilder private func accountRow(_ account: WorkerReading.Account, compact: Bool) -> some View {
+    @ViewBuilder private func accountRow(_ account: WorkerReading.Account, compact: Bool, models: Bool) -> some View {
         if compact && (account.conta == nil || account.plano == nil) {
             // Sem largura para a linha, volta às duas linhas.
             ViewThatFits(in: .horizontal) {
                 compactLine(account)
-                accountRow(account)
+                accountRow(account, models: false)
             }
         } else {
-            accountRow(account)
+            accountRow(account, models: models)
         }
     }
 
@@ -454,7 +455,7 @@ struct WorkerCard: View {
             if let label = account.conta { Text(label).font(.system(size: size)).foregroundStyle(.secondary) }
             if account.isDesktop { Text("Desktop").font(.system(size: size)).foregroundStyle(.secondary) }
             Group {
-                if account.janelas.isEmpty {
+                if account.accountWindows.isEmpty {
                     Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
                 } else {
                     Text(Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed))
@@ -466,7 +467,7 @@ struct WorkerCard: View {
         .opacity(dimmed ? 0.45 : 1)
     }
 
-    private func accountRow(_ account: WorkerReading.Account) -> some View {
+    private func accountRow(_ account: WorkerReading.Account, models: Bool) -> some View {
         let dimmed = stale || WorkerFormat.aiStale(account, now: now)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 3) {
@@ -489,7 +490,7 @@ struct WorkerCard: View {
             }
             // Sem janelas, o motivo da última falha (se houver) ocupa a linha.
             Group {
-                if account.janelas.isEmpty {
+                if account.accountWindows.isEmpty {
                     Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
                 } else {
                     Text(Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed))
@@ -497,12 +498,18 @@ struct WorkerCard: View {
             }
             .font(.system(size: 9).monospacedDigit()).lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.85)
             .padding(.leading, Self.markSize + 3)
+            // Cota do modelo de maior uso, em cor secundária (alerta a partir de 80% e 95%); só com altura.
+            if models, let model = WorkerFormat.aiModelQuota(account, now: now) {
+                Text(Self.quotas([model], colored: !dimmed, normal: .secondary))
+                    .font(.system(size: 9).monospacedDigit()).lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.85)
+                    .padding(.leading, Self.markSize + 3)
+            }
         }
         .opacity(dimmed ? 0.45 : 1)
     }
 
     /// Cores da barra: 95% ou mais em vermelho, 80% ou mais em laranja. Leitura antiga fica sem cor, como na barra.
-    static func quotas(_ list: [WorkerFormat.AIQuota], colored: Bool) -> AttributedString {
+    static func quotas(_ list: [WorkerFormat.AIQuota], colored: Bool, normal: Color? = nil) -> AttributedString {
         var text = AttributedString()
         for (index, quota) in list.enumerated() {
             if index > 0 { text += AttributedString("  ") }
@@ -511,9 +518,9 @@ struct WorkerCard: View {
                 switch quota.level {
                 case .critical: part.foregroundColor = .red
                 case .warning: part.foregroundColor = .orange
-                case .normal: break
+                case .normal: if let normal { part.foregroundColor = normal }
                 }
-            }
+            } else if let normal { part.foregroundColor = normal }
             text += part
         }
         return text

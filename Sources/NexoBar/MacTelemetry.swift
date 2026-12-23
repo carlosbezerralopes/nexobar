@@ -105,6 +105,9 @@ final class MacTelemetry: @unchecked Sendable {
             conta["janelas"] = Self.windows(id, shown?.windows ?? []).map { w -> [String: Any] in
                 ["id": w.id, "nome": w.name, "uso": w.used.map { ($0 * 10).rounded() / 10 } ?? NSNull(),
                  "reset": w.reset.map { Int($0.timeIntervalSince1970) } ?? NSNull()]
+            } + Self.modelWindows(id, shown?.windows ?? []).map { w -> [String: Any] in
+                ["id": w.id, "nome": w.name, "uso": w.used.map { ($0 * 10).rounded() / 10 } ?? NSNull(),
+                 "reset": w.reset.map { Int($0.timeIntervalSince1970) } ?? NSNull(), "escopo": "modelo"]
             }
             contas.append(conta)
             // A conta do Desktop não depende da leitura do /usage: com a do Claude Code falha, a linha do Desktop continua.
@@ -116,16 +119,57 @@ final class MacTelemetry: @unchecked Sendable {
     /// Segunda conta do Claude (app Desktop). O arquivo do app só dá a identidade; e-mail mascarado, plano, janelas e `lido`
     /// vêm da conta de mesma `chave` lida pelos workers (a mais recente). Sem par, esses campos ficam vazios.
     private func desktopConta(key: String) -> [String: Any] {
-        let peer = peerAccounts().filter { $0.cliente == "claude" && $0.chave == key }.max { ($0.lido ?? 0) < ($1.lido ?? 0) }
+        let peer = WorkerReading.Account.preferredPeer(peerAccounts().filter { $0.cliente == "claude" && $0.chave == key })
         var conta: [String: Any] = ["cliente": "claude", "id": WorkerReading.Account.desktopID, "principal": false, "chave": key, "rotulo": "Desktop"]
         conta["conta"] = peer?.conta ?? NSNull()
         conta["plano"] = peer?.plano ?? NSNull()
         conta["lido"] = peer?.lido.map { Int($0) } ?? NSNull()
         conta["erro"] = NSNull()
         conta["janelas"] = (peer?.janelas ?? []).map { w -> [String: Any] in
-            ["id": w.id ?? NSNull(), "nome": w.nome ?? NSNull(), "uso": w.uso ?? NSNull(), "reset": w.reset.map { Int($0) } ?? NSNull()]
+            var window: [String: Any] = ["id": w.id ?? NSNull(), "nome": w.nome ?? NSNull(), "uso": w.uso ?? NSNull(), "reset": w.reset.map { Int($0) } ?? NSNull()]
+            if let scope = w.escopo { window["escopo"] = scope }
+            return window
         }
         return conta
+    }
+
+    /// `<modelo>` do id de uma janela por modelo: minúsculas, dígitos, `.`, `_` e `-`, até 48 caracteres (contrato G01a).
+    static func modelSlug(_ raw: String) -> String? {
+        let slug = raw.lowercased().replacingOccurrences(of: #"[^a-z0-9._-]+"#, with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        return slug.isEmpty ? nil : String(slug.prefix(48))
+    }
+
+    /// Janelas por modelo (`weekly_<modelo>`, `escopo: modelo`), que `windows` deixa de fora. Claude: `seven_day_<x>`,
+    /// `weekly_<x>` (do cache) e `weekly_model_<x>` (do `/usage`); `weekly_scoped` não nomeia o modelo e fica de fora. Codex: o balde
+    /// de limite por modelo (`<balde>.primary/secondary`), com a janela secundária (semanal) ou, sem ela, a principal; balde de
+    /// revisão não é modelo. Kiro e Antigravity não publicam.
+    static func modelWindows(_ id: IndicatorID, _ windows: [QuotaWindow]) -> [(id: String, name: String, used: Double?, reset: Date?)] {
+        var seen = Set<String>()
+        func entry(_ model: String, _ w: QuotaWindow) -> (id: String, name: String, used: Double?, reset: Date?)? {
+            guard w.usedPercent != nil, let slug = modelSlug(model), seen.insert(slug).inserted else { return nil }
+            return ("weekly_" + slug, slug, w.usedPercent, w.resetsAt)
+        }
+        switch id {
+        case .claude:
+            return windows.compactMap { w in
+                guard let raw = w.id?.lowercased() else { return nil }
+                for prefix in ["weekly_model_", "seven_day_", "weekly_"] where raw.hasPrefix(prefix) {
+                    let model = String(raw.dropFirst(prefix.count))
+                    return ["all", "scoped", ""].contains(model) ? nil : entry(model, w)
+                }
+                return nil
+            }
+        case .codex:
+            let buckets = Dictionary(grouping: windows.filter { ($0.id ?? "").contains(".") }) { String(($0.id ?? "").split(separator: ".").first ?? "") }
+            return buckets.keys.sorted().compactMap { bucket in
+                guard !bucket.lowercased().contains("review"), let rows = buckets[bucket] else { return nil }
+                let pick = rows.first { $0.id?.hasSuffix(".secondary") == true } ?? rows.first { $0.id?.hasSuffix(".primary") == true }
+                return pick.flatMap { entry(bucket, $0) }
+            }
+        default:
+            return []
+        }
     }
 
     /// Janelas da conta com ids canônicos (`session`, `weekly`, `credits`, `bonus`), para o widget rotular sem conhecer o provedor.

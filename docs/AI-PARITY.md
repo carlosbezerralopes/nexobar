@@ -17,7 +17,7 @@ Os parsers puros preservam percentuais utilizados, janelas, renovação e quanti
 
 ## Janelas realmente disponíveis
 
-A barra apresenta somente as janelas de conta informadas pelo cliente. Janelas por modelo não assumem o lugar de sessão/semanal. Uma janela semanal única ocupa uma única linha, mesmo com preferência de duas linhas. Se o plano passar a informar uma sessão e uma semanal, ambas reaparecem no layout escolhido. Não é uma regra fixa sobre assinatura ou duração: a decisão acompanha cada resposta.
+A barra apresenta somente as janelas de conta informadas pelo cliente. Janelas por modelo não assumem o lugar de sessão/semanal. O `mac.json` as publica à parte (`escopo: "modelo"`) e o widget dos workers as mostra numa linha própria abaixo da cota da conta, só com altura; a barra de menus não muda. Uma janela semanal única ocupa uma única linha, mesmo com preferência de duas linhas. Se o plano passar a informar uma sessão e uma semanal, ambas reaparecem no layout escolhido. Não é uma regra fixa sobre assinatura ou duração: a decisão acompanha cada resposta.
 
 Se nenhum dado for obtido, aparece apenas indisponibilidade, sem duas linhas artificiais. Tempo restante usa o reset informado e não confirma renovação sozinho. Cliques continuam abrindo apenas os detalhes do provedor escolhido.
 

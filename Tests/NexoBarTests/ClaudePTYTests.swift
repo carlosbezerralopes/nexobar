@@ -119,11 +119,13 @@ final class ClaudePTYTests: XCTestCase {
             "sleep 30 &\nprintf '%s' \"$!\" > \(quote(root.appendingPathComponent("child-pid").path))\nwait\n"
         }
         defer { try? FileManager.default.removeItem(at: test.root) }
+        // Com o Mac carregado, 0,2 s não bastava para o filho gravar o `child-pid`. O prazo e o teto sobem na mesma medida (+1,8 s).
+        let timeout = 2.0
         let start = ProcessInfo.processInfo.systemUptime
-        XCTAssertThrowsError(try ClaudePTY.read(binary: test.binary, workingDirectory: test.root, timeout: 0.2)) { error in
+        XCTAssertThrowsError(try ClaudePTY.read(binary: test.binary, workingDirectory: test.root, timeout: timeout)) { error in
             guard case AIReadError.timedOut = error else { return XCTFail("Expected timeout") }
         }
-        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 3)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 3 + (timeout - 0.2))
         let child = try XCTUnwrap(Int32(String(contentsOf: test.root.appendingPathComponent("child-pid"), encoding: .utf8)))
         // A briefly unreaped orphan may still exist, but it must no longer run.
         // SIGCONT cannot restart a killed child; wait briefly for init to reap it.

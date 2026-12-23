@@ -44,8 +44,9 @@ final class MacAIAccountsTests: XCTestCase {
         XCTAssertEqual(claude.conta, "f***@exemplo.com", "o e-mail sai mascarado")
         XCTAssertEqual(claude.plano, "Max")
         XCTAssertEqual(claude.lido, 1796166700)
-        XCTAssertEqual(claude.janelas, [.init(id: "session", nome: "Sessão", uso: 37, reset: 1796170000), .init(id: "weekly", nome: "Semanal", uso: 12, reset: 1796500000)],
-                       "as mesmas janelas da barra, sem as de modelo")
+        XCTAssertEqual(claude.accountWindows, [.init(id: "session", nome: "Sessão", uso: 37, reset: 1796170000), .init(id: "weekly", nome: "Semanal", uso: 12, reset: 1796500000)],
+                       "as janelas da conta são as mesmas da barra")
+        XCTAssertEqual(claude.modelWindows, [.init(id: "weekly_opus", nome: "opus", uso: 90, escopo: "modelo")], "a janela por modelo vai à parte, com escopo")
         XCTAssertNil(ia.contas[1].conta, "Codex sem consulta nova: sem conta")
         XCTAssertEqual(ia.contas[1].plano, "Plus")
         XCTAssertEqual(ia.contas[1].janelas, [.init(id: "weekly", nome: "Semanal", uso: 17, reset: 1796500000)], "Codex só semanal")
@@ -195,5 +196,34 @@ final class MacAIAccountsTests: XCTestCase {
         let text = try String(contentsOf: directory.appendingPathComponent("mac.json"), encoding: .utf8)
         for leak in ["99999999-2222", "bbbbbbbb-bbbb", "segredo", "11111111-2222", "fulano@"] { XCTAssertFalse(text.contains(leak), leak) }
         XCTAssertTrue(text.contains(desktopKey))
+    }
+
+    func testModelWindowsAreMappedToContractIdsPerClient() {
+        func w(_ id: String, _ used: Double?) -> QuotaWindow { QuotaWindow(name: id, usedPercent: used, id: id) }
+        let claude = MacTelemetry.modelWindows(.claude, [w("session", 1), w("weekly_all", 2), w("seven_day_opus", 3), w("weekly_sonnet", 4), w("weekly_model_Fable 2!", 5),
+                                                         w("weekly_scoped", 6), w("seven_day", 7), w("weekly_opus", 8), w("weekly_x", nil)])
+        XCTAssertEqual(claude.map(\.id), ["weekly_opus", "weekly_sonnet", "weekly_fable_2"], "sem duplicata, sem weekly_scoped (não nomeia o modelo) e sem uso ausente")
+        XCTAssertEqual(claude.map(\.used), [3, 4, 5])
+        let codex = MacTelemetry.modelWindows(.codex, [w("primary", 1), w("secondary", 2), w("spark.primary", 10), w("spark.secondary", 20), w("deep.primary", 30), w("code_review.secondary", 40)])
+        XCTAssertEqual(codex.map(\.id), ["weekly_deep", "weekly_spark"], "balde de revisão fora; secundária antes da principal")
+        XCTAssertEqual(codex.map(\.used), [30, 20])
+        for id in [IndicatorID.kiro, .antigravity] { XCTAssertTrue(MacTelemetry.modelWindows(id, [w("weekly_opus", 1), w("a.secondary", 1)]).isEmpty) }
+        XCTAssertEqual(MacTelemetry.modelSlug(String(repeating: "A", count: 60))?.count, 48)
+    }
+
+    func testDesktopPrefersThePeerWithTheGeneralQuotaThenTheNewest() throws {
+        try codeConfig(); try desktopConfig(desktopJSON())
+        let modelOnly = WorkerReading.Account(cliente: "claude", conta: "n***@example.com", plano: "Team", lido: 1796166900,
+                                              janelas: [.init(id: "weekly_fable", nome: "fable", uso: 17, reset: 1796170000, escopo: "modelo")], id: "claude", principal: true, chave: desktopKey)
+        let general = WorkerReading.Account(cliente: "claude", conta: "o***@example.com", plano: "Pro", lido: 1796166000,
+                                            janelas: [.init(id: "weekly", nome: "Semanal", uso: 84, reset: 1796170000),
+                                                      .init(id: "weekly_fable", nome: "fable", uso: 17, reset: 1796170000, escopo: "modelo")], id: "claude", principal: true, chave: desktopKey)
+        let ia = try decode(MacTelemetry(home: home, peerAccounts: { [modelOnly, general] }).ia([claudeReading()]))
+        let desktop = ia.contas[1]
+        XCTAssertEqual(desktop.plano, "Pro", "a leitura com a cota geral vence a mais recente")
+        XCTAssertEqual(desktop.janelas.map(\.id), ["weekly", "weekly_fable"])
+        XCTAssertEqual(desktop.modelWindows.first?.escopo, "modelo", "o escopo passa adiante")
+        let onlyModel = try decode(MacTelemetry(home: home, peerAccounts: { [modelOnly] }).ia([claudeReading()]))
+        XCTAssertEqual(onlyModel.contas[1].plano, "Team", "sem nenhuma com a geral, a mais recente")
     }
 }
