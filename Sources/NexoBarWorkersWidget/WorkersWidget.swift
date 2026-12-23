@@ -338,13 +338,21 @@ struct WorkerCard: View {
         let model = UserTable.make(reading ?? .empty, colors: worker.userColors)
         let window = UserRanking.windowText(reading?.usuarios?.janela_s)
         return ViewThatFits(in: .vertical) {
-            ForEach(UserTable.cardShownCounts(peopleCount: model.people.count), id: \.self) { shown in
-                UsersCardTable(model: model, shown: shown, window: window)
+            // As paradas não gastam uma linha cada: com altura sobrando, uma linha só, "3 parados"; sem ela, saem antes de qualquer pessoa ativa.
+            ForEach(cardUserVariants, id: \.id) { variant in
+                UsersCardTable(model: model, shown: variant.shown, window: window, showPaused: variant.paused)
             }
             compactUsers
             Color.clear.frame(height: 0)
         }
         .opacity(stale ? 0.45 : 1)
+    }
+
+    private var cardUserVariants: [(id: Int, shown: Int, paused: Bool)] {
+        let model = UserTable.make(reading ?? .empty, colors: worker.userColors)
+        var list: [(shown: Int, paused: Bool)] = model.paused.isEmpty ? [] : [(model.people.count, true)]
+        list += UserTable.cardShownCounts(peopleCount: model.people.count).map { ($0, false) }
+        return list.enumerated().map { (id: $0.offset, shown: $0.element.shown, paused: $0.element.paused) }
     }
 
     /// Três linhas, uma por recurso, só com quem mais usa: "CPU ana 12%".

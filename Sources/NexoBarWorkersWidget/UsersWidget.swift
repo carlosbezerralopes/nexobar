@@ -34,26 +34,40 @@ struct UsersEntry: TimelineEntry {
     var worker: WorkerSnapshot?
     /// Última hora da máquina, já lida: a view nunca abre arquivo.
     var history: UsageHistory?
+    /// Página da tabela (e a ordem congelada), já resolvida pelo provider.
+    var page: UserPaging.Page?
 }
 
 struct UsersProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> UsersEntry { UsersEntry(date: .now, worker: nil, history: nil) }
+    func placeholder(in context: Context) -> UsersEntry { UsersEntry(date: .now, worker: nil, history: nil, page: nil) }
 
-    func snapshot(for configuration: UsersWidgetIntent, in context: Context) async -> UsersEntry { Self.read(configuration, now: Date()) }
+    func snapshot(for configuration: UsersWidgetIntent, in context: Context) async -> UsersEntry {
+        Self.read(configuration, now: Date(), size: UsersLayout(family: context.family).key)
+    }
 
     /// Uma única entrada, como o widget dos workers: o app pede a recarga quando a telemetria muda, e a política cobre o
     /// momento em que a leitura passa de fresca a desatualizada.
     func timeline(for configuration: UsersWidgetIntent, in context: Context) async -> Timeline<UsersEntry> {
         let now = Date()
-        let entry = Self.read(configuration, now: now)
+        let size = UsersLayout(family: context.family).key
+        let entry = Self.read(configuration, now: now, size: size)
         log.info("timeline: escolha \(configuration.machineID ?? "-", privacy: .public), exibida \(entry.worker?.id ?? "-", privacy: .public), histórico \(entry.history?.points.count ?? 0) min")
         let next = entry.worker.flatMap { WorkersTelemetry.transitionDates([$0], after: now).first } ?? now.addingTimeInterval(WorkersTelemetry.staleAfter)
-        return Timeline(entries: [entry], policy: .after(next))
+        var entries = [entry]
+        // Página que não é a primeira: 5 minutos depois do último clique a tabela volta sozinha à primeira, sem esperar o app.
+        if let expiry = entry.page?.expiresAt, expiry > now {
+            entries.append(Self.read(configuration, now: expiry, size: size))
+        }
+        return Timeline(entries: entries, policy: .after(next))
     }
 
-    static func read(_ configuration: UsersWidgetIntent, now: Date) -> UsersEntry {
+    static func read(_ configuration: UsersWidgetIntent, now: Date, size: String) -> UsersEntry {
         let worker = UsersSelection.resolve(WorkersTelemetry.loadAll(now: now), config: WidgetLayoutConfig.load(), choice: configuration.machineID)
-        return UsersEntry(date: now, worker: worker, history: worker.map { UsageHistory.load(worker: $0.id, now: now) })
+        let page = worker.map { w -> UserPaging.Page in
+            let live = UserTable.make(w.reading ?? .empty, colors: w.userColors).allPeople.map(\.name)
+            return UserPaging.resolve(live: live, state: UsersPageStore.load().state(machine: w.id, size: size), size: size, now: now)
+        }
+        return UsersEntry(date: now, worker: worker, history: worker.map { UsageHistory.load(worker: $0.id, now: now) }, page: page)
     }
 }
 
@@ -99,6 +113,11 @@ struct UsersTheme {
 enum UsersLayout {
     case medium, large, extraLarge, portrait
 
+    /// Chave de tamanho do estado de páginas e do tamanho da página (`UserPaging.pageSize`).
+    var key: String {
+        switch self { case .portrait: return "portrait"; case .extraLarge: return "extraLarge"; case .large: return "large"; case .medium: return "medium" }
+    }
+
     init(family: WidgetFamily) {
         if #available(macOS 27, *), family == .systemExtraLargePortrait { self = .portrait; return }
         switch family {
@@ -110,7 +129,7 @@ enum UsersLayout {
 
     /// Tamanhos de texto e espaços de cada layout.
     var title: CGFloat { switch self { case .portrait: return 15; case .extraLarge: return 14; case .large: return 13; case .medium: return 12 } }
-    var row: CGFloat { switch self { case .portrait: return 12; case .extraLarge: return 11; case .large: return 10; case .medium: return 9.5 } }
+    var row: CGFloat { switch self { case .portrait: return 10.5; case .extraLarge: return 11; case .large: return 10; case .medium: return 9.5 } }
     var small: CGFloat { switch self { case .portrait: return 10; case .extraLarge, .large: return 9; case .medium: return 8.5 } }
     var statValue: CGFloat { switch self { case .portrait: return 19; case .extraLarge: return 16; case .large: return 14; case .medium: return 12 } }
     var gap: CGFloat { self == .portrait ? 10 : 6 }
@@ -121,7 +140,7 @@ enum UsersLayout {
     }
     /// Largura da coluna: a do valor mais o espaço até a coluna vizinha (as barras finas não se encostam).
     func column(_ metric: UserRanking.Metric) -> CGFloat { width(metric) + row * 0.9 }
-    func padding(_ spacing: UserTable.Spacing) -> CGFloat { spacing == .normal ? (self == .portrait ? 6 : 4.5) : (self == .medium ? 1 : 1.5) }
+    func padding(_ spacing: UserTable.Spacing) -> CGFloat { spacing == .normal ? (self == .portrait ? 3 : 4.5) : (self == .medium ? 1 : 1.5) }
 }
 
 // MARK: widget
@@ -135,7 +154,7 @@ struct UsersWidgetView: View {
         let theme = UsersTheme(dark: scheme == .dark)
         Group {
             if let worker = entry.worker {
-                UsersBoard(worker: worker, now: entry.date, history: entry.history, layout: UsersLayout(family: family))
+                UsersBoard(worker: worker, now: entry.date, history: entry.history, layout: UsersLayout(family: family), page: entry.page)
                     .widgetURL(WorkersDeepLink.url(machine: worker.id))
             } else {
                 VStack(spacing: 4) {
@@ -156,6 +175,8 @@ struct UsersBoard: View {
     var now: Date
     var history: UsageHistory?
     var layout: UsersLayout
+    /// Página e ordem congelada da tabela; nil desenha todas as pessoas (como numa prévia sem estado).
+    var page: UserPaging.Page?
 
     private var theme: UsersTheme { UsersTheme(dark: scheme == .dark) }
     private var reading: WorkerReading? { worker.reading }
@@ -356,7 +377,7 @@ struct UsersBoard: View {
     // MARK: tabela
 
     private func table(columns: [UserRanking.Metric]) -> some View {
-        UsersTable(model: model, columns: columns, layout: layout, theme: theme)
+        UsersTable(model: model, columns: columns, layout: layout, theme: theme, machineID: worker.id, page: page)
     }
 }
 
@@ -412,36 +433,78 @@ struct UsersChart: View {
 }
 
 /// Pessoa, CPU, Memória, Disco: uma linha por pessoa, com marca de cor e uma barra fina sob cada valor (proporcional ao maior da
-/// coluna). Sem altura, o espaço entre as linhas diminui, depois some a barra e, por fim, as pessoas de menor uso viram "mais N".
-/// "Da máquina" (contêineres e sistema) fica sempre.
+/// coluna). "Da máquina" (contêineres e sistema) fica sempre, encostada embaixo; a sobra de altura fica entre as pessoas e ela.
+/// Com mais pessoas que a página comporta (`UserPaging.pageSize`), mostra uma página e os botões de anterior e próxima. Pessoa com o
+/// ambiente parado vem depois das ativas, sem números e sem barras.
+/// Sem altura, o espaço entre as linhas diminui e some a barra; sem paginação, as pessoas de menor uso viram "mais N".
 struct UsersTable: View {
     var model: UserTable.Model
     var columns: [UserRanking.Metric]
     var layout: UsersLayout
     var theme: UsersTheme
+    var machineID: String
+    var page: UserPaging.Page?
+
+    private var people: [UserTable.Row] { page.map { UserPaging.rows(model.allPeople, page: $0) } ?? model.allPeople }
+    private var paged: Bool { page?.isPaged == true }
+
+    private var variants: [UserTable.Variant] {
+        // Página com altura exata: só o espaço e a barra cedem; "mais N" desmentiria o "1–10 de 14".
+        paged ? Array(UserTable.variants(peopleCount: people.count).prefix(3)) : UserTable.variants(peopleCount: people.count)
+    }
 
     var body: some View {
         ViewThatFits(in: .vertical) {
-            ForEach(Array(UserTable.variants(peopleCount: model.people.count).enumerated()), id: \.offset) { _, variant in content(variant) }
+            ForEach(Array(variants.enumerated()), id: \.offset) { _, variant in content(variant) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
     }
 
     private func content(_ variant: UserTable.Variant) -> some View {
-        let split = UserTable.collapse(model.people, shown: variant.shown)
+        let split = UserTable.collapse(people, shown: variant.shown)
         return VStack(alignment: .leading, spacing: 0) {
             headerRow(variant)
             ForEach(Array(split.rows.enumerated()), id: \.offset) { _, row in line(row, variant) }
             if let more = split.more { moreLine(more, variant) }
+            Spacer(minLength: 0)
+            if let page, page.isPaged { pager(page) }
             if !model.machine.isEmpty {
                 Text("Da máquina").font(.system(size: layout.small + 1)).foregroundStyle(.secondary)
-                    .padding(.top, variant.spacing == .normal ? 9 : 3).padding(.bottom, variant.spacing == .normal ? 2 : 0)
+                    .padding(.top, variant.spacing == .normal ? 6 : 3).padding(.bottom, variant.spacing == .normal ? 2 : 0)
                 ForEach(Array(model.machine.enumerated()), id: \.offset) { _, row in line(row, variant) }
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxHeight: .infinity, alignment: .top)
     }
+
+    // MARK: páginas
+
+    private static let buttonSide: CGFloat = 20
+
+    /// "1–10 de 14" e os dois botões. Área de clique de 20 × 20 pt; o clique não abre o app (o resto do widget abre).
+    private func pager(_ page: UserPaging.Page) -> some View {
+        HStack(spacing: 2) {
+            Text(page.rangeText).font(.system(size: layout.small + 1)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: 4)
+            pagerButton("chevron.left", enabled: page.hasPrevious, target: page.index - 1, page: page, label: page.previousAccessibilityLabel)
+            pagerButton("chevron.right", enabled: page.hasNext, target: page.index + 1, page: page, label: page.nextAccessibilityLabel)
+        }
+        .frame(height: Self.buttonSide)
+    }
+
+    @ViewBuilder private func pagerButton(_ symbol: String, enabled: Bool, target: Int, page: UserPaging.Page, label: String) -> some View {
+        let glyph = Image(systemName: symbol).font(.system(size: layout.small + 2, weight: .semibold))
+            .frame(width: Self.buttonSide, height: Self.buttonSide).contentShape(Rectangle())
+        if enabled {
+            Button(intent: UsersPageIntent(machineID: machineID, size: layout.key, page: target, order: page.order)) { glyph }
+                .buttonStyle(.plain).foregroundStyle(.primary).accessibilityLabel(Text(verbatim: label))
+        } else {
+            glyph.foregroundStyle(.tertiary).accessibilityHidden(true)
+        }
+    }
+
+    // MARK: linhas
 
     private func headerRow(_ variant: UserTable.Variant) -> some View {
         HStack(spacing: 0) {
@@ -449,7 +512,7 @@ struct UsersTable: View {
             ForEach(columns, id: \.rawValue) { metric in Text(UserRanking.title(metric)).frame(width: layout.column(metric), alignment: .trailing) }
         }
         .font(.system(size: layout.small + 1)).foregroundStyle(.secondary).lineLimit(1)
-        .padding(.bottom, variant.spacing == .normal ? 4 : 1)
+        .padding(.bottom, variant.spacing == .normal ? 3 : 1)
         .accessibilityHidden(true)
     }
 
@@ -457,15 +520,24 @@ struct UsersTable: View {
         RoundedRectangle(cornerRadius: 2, style: .continuous).fill(color).frame(width: layout.row * 0.62, height: layout.row * 0.62)
     }
 
+    private var columnsWidth: CGFloat { columns.reduce(0) { $0 + layout.column($1) } }
+
     private func line(_ row: UserTable.Row, _ variant: UserTable.Variant) -> some View {
         let color = row.isMachine ? theme.machine(row.name) : theme.person(row.colorIndex)
         return HStack(alignment: .top, spacing: 0) {
             HStack(spacing: layout.row * 0.5) {
-                mark(color).alignmentGuide(.firstTextBaseline) { $0[.bottom] }
-                Text(row.name).lineLimit(1).truncationMode(.middle).foregroundStyle(row.isMachine ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                mark(row.isParked ? color.opacity(0.4) : color).alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                Text(row.name).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(row.isMachine || row.isParked ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            ForEach(columns, id: \.rawValue) { metric in cell(row.text(metric), fraction: model.fraction(row.value(metric), metric), metric: metric, color: color, variant) }
+            if row.isParked {
+                // O ambiente parado não tem números nem barras: "parado" ocupa o lugar deles, com a altura de uma linha com barra.
+                Text("parado").foregroundStyle(.secondary).lineLimit(1).frame(width: columnsWidth, alignment: .trailing)
+                    .padding(.bottom, variant.bars ? 5 : 0)
+            } else {
+                ForEach(columns, id: \.rawValue) { metric in cell(row.text(metric), fraction: model.fraction(row.value(metric), metric), metric: metric, color: color, variant) }
+            }
         }
         .font(.system(size: layout.row))
         .padding(.vertical, layout.padding(variant.spacing))
@@ -487,7 +559,7 @@ struct UsersTable: View {
     }
 
     private func cell(_ text: String, fraction: Double?, metric: UserRanking.Metric, color: Color, _ variant: UserTable.Variant) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
+        VStack(alignment: .trailing, spacing: 1.5) {
             Text(text).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
             if variant.bars {
                 ZStack(alignment: .trailing) {

@@ -67,6 +67,8 @@ public enum UserTable {
         public var colorIndex: Int?
         /// Valores já filtrados pelos mínimos de `UserRanking`: nil é "—".
         public var cpu: Double?, memoryMB: Double?, disk: Double?
+        /// Ambiente parado: sem números, "parado" no lugar deles.
+        public var isParked = false
         public func value(_ metric: UserRanking.Metric) -> Double? {
             switch metric { case .cpu: return cpu; case .memory: return memoryMB; case .disk: return disk }
         }
@@ -74,7 +76,8 @@ public enum UserTable {
             value(metric).map { UserRanking.text($0, metric) } ?? WorkerFormat.missing
         }
         public var accessibilityLabel: String {
-            "\(name), CPU \(text(.cpu)), memória \(text(.memory)), disco \(text(.disk))"
+            if isParked { return "\(name), ambiente parado" }
+            return "\(name), CPU \(text(.cpu)), memória \(text(.memory)), disco \(text(.disk))"
         }
     }
 
@@ -91,8 +94,12 @@ public enum UserTable {
     }
 
     public struct Model: Equatable, Sendable {
-        /// Uma linha por pessoa, da que mais usa para a que menos usa.
+        /// Uma linha por pessoa ativa, da que mais usa para a que menos usa.
         public var people: [Row]
+        /// Pessoas com o ambiente parado, em ordem alfabética: depois das ativas, sem números.
+        public var paused: [Row] = []
+        /// Ativas e depois paradas: o que o widget "Uso por usuário" pagina.
+        public var allPeople: [Row] { people + paused }
         /// Contêineres e sistema, depois das pessoas.
         public var machine: [Row]
         /// Maior valor de cada coluna, entre pessoas e linhas da máquina (base das barras finas).
@@ -123,7 +130,7 @@ public enum UserTable {
         let totalMB = WorkerFormat.valid(reading.ram?.displayTotal).flatMap { $0 > 0 ? $0 * 1024 : nil }
             ?? items.compactMap { WorkerFormat.valid($0.ram_mb) }.reduce(0, +)
         func weight(_ r: Row) -> Double { (r.cpu ?? 0) / 100 + (totalMB > 0 ? (r.memoryMB ?? 0) / totalMB : 0) }
-        let people = personItems.compactMap { row($0, machine: false) }.sorted { a, b in
+        let people = personItems.filter { !$0.isParked }.compactMap { row($0, machine: false) }.sorted { a, b in
             let (x, y) = (weight(a), weight(b))
             return x != y ? x > y : nameLess(a.name, b.name)
         }
@@ -131,9 +138,11 @@ public enum UserTable {
             let (x, y) = (machineRank(a.name, items), machineRank(b.name, items))
             return x != y ? x < y : nameLess(a.name, b.name)
         }
+        let paused = personItems.filter(\.isParked).map { Row(name: $0.nome, isMachine: false, colorIndex: colors[$0.nome], cpu: nil, memoryMB: nil, disk: nil, isParked: true) }
+            .sorted { nameLess($0.name, $1.name) }
         let all = people + machine
         func maximum(_ m: UserRanking.Metric) -> Double { all.compactMap { $0.value(m) }.max() ?? 0 }
-        return Model(people: people, machine: machine, maxCPU: maximum(.cpu), maxMemory: maximum(.memory), maxDisk: maximum(.disk))
+        return Model(people: people, paused: paused, machine: machine, maxCPU: maximum(.cpu), maxMemory: maximum(.memory), maxDisk: maximum(.disk))
     }
 
     private static func nameLess(_ a: String, _ b: String) -> Bool {
@@ -156,6 +165,9 @@ public enum UserTable {
         }
         return (Array(people[..<k]), More(count: rest.count, cpu: sum(\.cpu), memoryMB: sum(\.memoryMB), disk: sum(\.disk)))
     }
+
+    /// "3 parados" (ou "1 parado"): a linha do cartão do Workers para as pessoas com o ambiente parado.
+    public static func pausedText(_ count: Int) -> String { count == 1 ? "1 parado" : "\(count) parados" }
 
     public enum Spacing: Equatable, Sendable { case normal, tight }
 
@@ -186,8 +198,8 @@ public enum UserTable {
 
     /// Texto de tudo o que a tabela exibe, para a assinatura de recarga do app (independe da altura).
     public static func signature(_ model: Model) -> String {
-        (model.people + model.machine).map { r in
-            "\(r.name)/\(r.colorIndex.map(String.init) ?? "m")=" + UserRanking.Metric.allCases.map { r.text($0) }.joined(separator: "|")
+        (model.people + model.paused + model.machine).map { r in
+            "\(r.name)/\(r.colorIndex.map(String.init) ?? "m")\(r.isParked ? "/parado" : "")=" + UserRanking.Metric.allCases.map { r.text($0) }.joined(separator: "|")
         }.joined(separator: ",")
     }
 }

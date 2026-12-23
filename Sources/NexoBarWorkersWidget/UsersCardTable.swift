@@ -10,6 +10,8 @@ struct UsersCardTable: View {
     var model: UserTable.Model
     var shown: Int
     var window: String?
+    /// Com altura, uma linha "N parados" depois das pessoas ativas.
+    var showPaused = false
 
     private static let font: CGFloat = 9
     private static let columns: [(metric: UserRanking.Metric, width: CGFloat)] = [(.cpu, 25), (.memory, 35), (.disk, 44)]
@@ -60,6 +62,10 @@ struct UsersCardTable: View {
                 .font(.system(size: Self.font))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: more.accessibilityLabel))
+            }
+            if showPaused, !model.paused.isEmpty {
+                Text(UserTable.pausedText(model.paused.count)).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 8)
+                    .font(.system(size: Self.font))
             }
             ForEach(Array(model.machine.enumerated()), id: \.offset) { _, row in line(row, theme, metrics) }
         }

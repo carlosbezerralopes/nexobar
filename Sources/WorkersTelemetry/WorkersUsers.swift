@@ -16,9 +16,13 @@ extension WorkerReading {
         /// `pessoa`, `conteineres` ou `sistema`; outro valor é mantido e tratado como pessoa na exibição.
         public var tipo: String?
         public var cpu: Double?; public var ram_mb: Double?; public var leitura_bs: Double?; public var escrita_bs: Double?
-        public init(nome: String, tipo: String? = "pessoa", cpu: Double? = nil, ram_mb: Double? = nil, leitura_bs: Double? = nil, escrita_bs: Double? = nil) {
-            self.nome = nome; self.tipo = tipo; self.cpu = cpu; self.ram_mb = ram_mb; self.leitura_bs = leitura_bs; self.escrita_bs = escrita_bs
+        /// `true` no ambiente parado da pessoa (valores zerados). Só o booleano `true` conta; ausente ou de outro tipo é ativa.
+        public var parado: Bool?
+        public init(nome: String, tipo: String? = "pessoa", cpu: Double? = nil, ram_mb: Double? = nil, leitura_bs: Double? = nil, escrita_bs: Double? = nil, parado: Bool? = nil) {
+            self.nome = nome; self.tipo = tipo; self.cpu = cpu; self.ram_mb = ram_mb; self.leitura_bs = leitura_bs; self.escrita_bs = escrita_bs; self.parado = parado
         }
+        /// Pessoa com o ambiente parado: aparece depois das ativas, sem números. Contêineres e sistema nunca ficam parados.
+        public var isParked: Bool { parado == true && !isSecondary }
         /// Contêineres e processos do sistema aparecem em cor secundária.
         public var isSecondary: Bool { tipo == "conteineres" || tipo == "sistema" }
     }
@@ -92,7 +96,7 @@ extension WorkerReading.Usuarios {
 }
 
 extension WorkerReading.UserUsage {
-    private enum CodingKeys: String, CodingKey { case nome, tipo, cpu, ram_mb, leitura_bs, escrita_bs }
+    private enum CodingKeys: String, CodingKey { case nome, tipo, cpu, ram_mb, leitura_bs, escrita_bs, parado }
     /// Lança sem `nome`: o item some. Número negativo, infinito ou de outro tipo vira ausente (nunca zero).
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -100,7 +104,8 @@ extension WorkerReading.UserUsage {
         guard !name.isEmpty else { throw DecodingError.dataCorruptedError(forKey: .nome, in: c, debugDescription: "nome vazio") }
         func number(_ key: CodingKeys) -> Double? { WorkerFormat.valid((try? c.decodeIfPresent(Double.self, forKey: key)) ?? nil) }
         self.init(nome: name, tipo: ((try? c.decodeIfPresent(String.self, forKey: .tipo)) ?? nil)?.lowercased().nonEmpty,
-                  cpu: number(.cpu), ram_mb: number(.ram_mb), leitura_bs: number(.leitura_bs), escrita_bs: number(.escrita_bs))
+                  cpu: number(.cpu), ram_mb: number(.ram_mb), leitura_bs: number(.leitura_bs), escrita_bs: number(.escrita_bs),
+                  parado: (try? c.decodeIfPresent(Bool.self, forKey: .parado)) ?? nil)
     }
 }
 
