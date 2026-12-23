@@ -1,9 +1,15 @@
 //! Atividade das contas do Claude: liga o `id` da conta à pasta de sessões dela. O provedor real
 //! do Claude (R2c e R2d) pode envolver-se por [`ClaudeComAtividade`] ou chamar
-//! [`pasta_da_conta`] e [`atividade_da_conta`] por conta própria.
+//! [`pasta_da_conta`] e [`atividade_da_conta`] por conta própria. [`ClaudeComAtividade`] também
+//! conta as sessões abertas de cada conta (`sessoes`, em [`crate::contagem`]); ele não vê as contas
+//! escondidas por identidade repetida, que só o provedor real conhece.
 
 use crate::atividade::ler_claude;
-use crate::contas::{descobrir, pasta_principal};
+use crate::contagem::{ContaClaude, EstadoClaude, sessoes_claude};
+use crate::contas::{
+    AmbienteDesktop, candidatos_do_desktop, descobrir, identidade_de, identidade_do_desktop,
+    pasta_principal,
+};
 use crate::sessoes::Processos;
 use nexobar_contrato::Servico;
 use nexobar_motor::{Atividade, ContaAlvo, Falha, LeituraIa, Provedor};
@@ -52,6 +58,8 @@ pub struct ClaudeComAtividade {
     registradas: Vec<PathBuf>,
     processos: Arc<dyn Processos>,
     mapa: Mutex<Option<(Instant, Mapa)>>,
+    /// O que a contagem de sessões usa, renovado a cada `contas()`.
+    estado: Mutex<EstadoClaude>,
 }
 
 impl ClaudeComAtividade {
@@ -70,6 +78,33 @@ impl ClaudeComAtividade {
             registradas,
             processos,
             mapa: Mutex::new(None),
+            estado: Mutex::new(EstadoClaude::default()),
+        }
+    }
+
+    /// Contas que `contas()` ofereceu, com a pasta e a `chave` de cada uma. Sem contas
+    /// escondidas: o provedor de baixo não as informa.
+    fn estado_das_contas(&self, alvos: &[ContaAlvo]) -> EstadoClaude {
+        let contas = alvos
+            .iter()
+            .filter_map(|a| {
+                let pasta = self.pasta(&a.id)?;
+                let principal = pasta == pasta_principal(&self.home);
+                let chave = identidade_de(if principal { None } else { Some(&pasta) }, &self.home)
+                    .map(|i| i.chave);
+                Some(ContaClaude {
+                    id: a.id.clone(),
+                    pasta,
+                    chave,
+                })
+            })
+            .collect();
+        EstadoClaude {
+            contas,
+            escondidas: Vec::new(),
+            desktop: identidade_do_desktop(&candidatos_do_desktop(&AmbienteDesktop::do_sistema(
+                &self.home,
+            ))),
         }
     }
 
@@ -99,7 +134,12 @@ impl Provedor for ClaudeComAtividade {
     }
 
     fn contas(&self, cfg: &Servico) -> Vec<ContaAlvo> {
-        self.base.contas(cfg)
+        let alvos = self.base.contas(cfg);
+        let novo = self.estado_das_contas(&alvos);
+        if let Ok(mut g) = self.estado.lock() {
+            *g = novo;
+        }
+        alvos
     }
 
     fn consultar(&self, conta: &ContaAlvo, agora: i64) -> Result<LeituraIa, Falha> {
@@ -109,5 +149,10 @@ impl Provedor for ClaudeComAtividade {
     fn atividade(&self, conta: &ContaAlvo, agora: i64) -> Option<Atividade> {
         let pasta = self.pasta(&conta.id)?;
         atividade_da_conta(&pasta, self.processos.as_ref(), agora)
+    }
+
+    fn sessoes(&self, _agora: i64) -> Vec<(String, i64)> {
+        let estado = self.estado.lock().map(|g| g.clone()).unwrap_or_default();
+        sessoes_claude(&estado, &self.processos.listar())
     }
 }

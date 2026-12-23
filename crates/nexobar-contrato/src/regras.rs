@@ -86,6 +86,11 @@ pub enum ViolacaoIa {
         /// Posição da conta em `contas`.
         indice: usize,
     },
+    /// `sessoes` negativa: contagem é inteiro de 0 em diante.
+    SessoesNegativas {
+        /// Posição da conta em `contas`.
+        indice: usize,
+    },
 }
 
 impl Ia {
@@ -116,6 +121,9 @@ impl Ia {
         for (indice, c) in self.contas.iter().enumerate() {
             if c.conta.valor().is_some_and(|s| !e_mascarado(s)) {
                 v.push(ViolacaoIa::ContaNaoMascarada { indice });
+            }
+            if c.sessoes.valor().is_some_and(|n| *n < 0) {
+                v.push(ViolacaoIa::SessoesNegativas { indice });
             }
         }
         v

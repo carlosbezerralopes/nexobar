@@ -136,4 +136,14 @@ pub trait Provedor: Send + Sync + Debug {
     fn atividade(&self, _conta: &ContaAlvo, _agora: i64) -> Option<Atividade> {
         None
     }
+
+    /// Sessões abertas de cada conta do cliente (`sessoes` do `ia.json`): o `id` da conta e o
+    /// número. Conta que a fonte não sabe contar fica de fora: ausente não é zero. O motor chama
+    /// na mesma cadência da [`atividade`](Self::atividade), uma vez por provedor com conta
+    /// ligada, na thread dele: as mesmas restrições valem (só arquivos pequenos, sem a trava
+    /// `ia.<cliente>.lock`, lista de processos pelo cache compartilhado, nunca processo novo).
+    /// O resultado não leva caminho, título nem texto de prompt: só números.
+    fn sessoes(&self, _agora: i64) -> Vec<(String, i64)> {
+        Vec::new()
+    }
 }

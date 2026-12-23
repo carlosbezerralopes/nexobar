@@ -14,6 +14,7 @@
 //!   tem conta e nunca abre processo.
 
 use crate::atividade;
+use crate::contagem::{CacheCodex, ClienteContado, EntradaCodex, sessoes_cli, sessoes_codex};
 use crate::erro::Erro;
 use crate::janelas::janelas_do_contrato;
 use crate::localizar::{Executavel, Localizador};
@@ -189,6 +190,10 @@ pub struct ProvedorCli {
     conta_cache: Mutex<Option<(Option<String>, i64)>>,
     /// Home e lista de processos para a atividade (R2e). Sem isso, o provedor não informa atividade.
     atividade: Option<(PathBuf, Arc<dyn Processos>)>,
+    /// Raiz do `/proc` para a contagem de sessões do Codex: `/proc` no Linux, nada nos outros.
+    raiz_proc: Option<PathBuf>,
+    /// Classe e último turno das conversas do Codex, para a contagem não reler arquivo a cada 10 s.
+    cache_codex: Mutex<CacheCodex>,
 }
 
 impl ProvedorCli {
@@ -202,7 +207,17 @@ impl ProvedorCli {
             pasta_codex: Mutex::new(None),
             conta_cache: Mutex::new(None),
             atividade: None,
+            raiz_proc: cfg!(target_os = "linux").then(|| PathBuf::from("/proc")),
+            cache_codex: Mutex::new(CacheCodex::default()),
         }
+    }
+
+    /// Troca a raiz do `/proc` da contagem do Codex (`None`: leitura por arquivos de sessão). Os
+    /// testes usam uma pasta sintética.
+    #[must_use]
+    pub fn com_raiz_proc(mut self, raiz: Option<PathBuf>) -> Self {
+        self.raiz_proc = raiz;
+        self
     }
 
     /// Liga a leitura da atividade das sessões locais em `home`.
@@ -428,6 +443,38 @@ impl Provedor for ProvedorCli {
             Cliente::Copilot => None,
         };
         resumo?.para_contrato()
+    }
+
+    fn sessoes(&self, agora: i64) -> Vec<(String, i64)> {
+        let Some((home, processos)) = self.atividade.as_ref() else {
+            return Vec::new();
+        };
+        let procs = processos.listar();
+        let servico = std::process::id();
+        let n = match self.cliente {
+            Cliente::Codex => {
+                let mut cache = self
+                    .cache_codex
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                sessoes_codex(
+                    &EntradaCodex {
+                        home,
+                        procs: &procs,
+                        raiz_proc: self.raiz_proc.as_deref(),
+                        agora,
+                        servico,
+                    },
+                    &mut cache,
+                )
+            }
+            Cliente::Kiro => sessoes_cli(ClienteContado::Kiro, &procs, servico),
+            Cliente::Antigravity => sessoes_cli(ClienteContado::Antigravity, &procs, servico),
+            Cliente::Copilot => None,
+        };
+        n.map(|n| (self.cliente.nome().to_string(), n))
+            .into_iter()
+            .collect()
     }
 }
 

@@ -9,8 +9,10 @@ use nexobar_contrato::Servico;
 use nexobar_ia::Leitura;
 use nexobar_ia::claude_atividade::atividade_da_conta;
 use nexobar_ia::claude_uso::{Protocolo, interpretar, plano};
+use nexobar_ia::contagem::{ContaClaude, EstadoClaude, sessoes_claude};
 use nexobar_ia::contas::{
-    ContaRegistrada, Identidade, descobrir, duplicadas, identidade_de, pasta_principal, sanear,
+    AmbienteDesktop, ContaRegistrada, Identidade, candidatos_do_desktop, descobrir, duplicadas,
+    identidade_de, identidade_do_desktop, pasta_principal, sanear,
 };
 use nexobar_ia::erro::Erro;
 use nexobar_ia::janelas::janelas_do_contrato;
@@ -148,6 +150,9 @@ pub(crate) struct ProvedorClaude {
     pty: Pty,
     /// Contas do último `contas()`, com a pasta de cada uma.
     mapa: Mutex<Mapa>,
+    /// Contas, pastas escondidas e identidade do Desktop do último `contas()`, para a contagem
+    /// de sessões.
+    estado: Mutex<EstadoClaude>,
     /// `claude.pasta_trabalho` do último `servico.json` que o motor mostrou.
     pasta_trabalho: Mutex<Option<PathBuf>>,
     /// Avisos de contas escondidas, à espera do motor (`drenar_avisos`).
@@ -180,6 +185,7 @@ impl ProvedorClaude {
             processos,
             pty: Pty::new(),
             mapa: Mutex::new(Vec::new()),
+            estado: Mutex::new(EstadoClaude::default()),
             pasta_trabalho: Mutex::new(None),
             avisos: Mutex::new(Vec::new()),
             avisados: Mutex::new(HashSet::new()),
@@ -322,19 +328,35 @@ impl Provedor for ProvedorClaude {
         let mut mapa: Mapa = Vec::new();
         let mut contas = Vec::new();
         let mut avisos = Vec::new();
-        for (alvo, pasta, _) in candidatas {
+        let mut estado = EstadoClaude::default();
+        let principal = pasta_principal(&self.home);
+        // O `ocultas` guarda o rótulo da fonte, que é o `id` (ver acima).
+        for (alvo, pasta, chave) in candidatas {
+            let pasta_real = pasta.clone().unwrap_or_else(|| principal.clone());
             if let Some(dono) = ocultas.get(&alvo.id) {
                 avisos.push(format!(
                     "conta Claude {} escondida: mesma identidade de {dono}",
                     alvo.id
                 ));
+                estado.escondidas.push((dono.clone(), pasta_real));
                 continue;
             }
+            estado.contas.push(ContaClaude {
+                id: alvo.id.clone(),
+                pasta: pasta_real,
+                chave,
+            });
             mapa.push((alvo.id.clone(), pasta));
             contas.push(alvo);
         }
+        if !estado.contas.is_empty() {
+            estado.desktop = identidade_do_desktop(&candidatos_do_desktop(
+                &AmbienteDesktop::do_sistema(&self.home),
+            ));
+        }
         self.guardar_avisos(avisos);
         *travar(&self.mapa) = mapa;
+        *travar(&self.estado) = estado;
         contas
     }
 
@@ -379,6 +401,11 @@ impl Provedor for ProvedorClaude {
             None => pasta_principal(&self.home),
         };
         atividade_da_conta(&pasta, self.processos.as_ref(), agora)
+    }
+
+    fn sessoes(&self, _agora: i64) -> Vec<(String, i64)> {
+        let estado = travar(&self.estado).clone();
+        sessoes_claude(&estado, &self.processos.listar())
     }
 }
 
@@ -761,5 +788,46 @@ mod testes {
             p.pasta_da_conta(&id_conta_claude(&descoberta.to_string_lossy()))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn sessoes_somam_a_pasta_escondida_na_conta_dona() {
+        use nexobar_ia::sessoes::Proc;
+        let h = Pasta::nova();
+        fs::write(h.0.join(".claude.json"), conta_json("u-a", "a@example.com")).unwrap();
+        let dup = h.0.join("claude-conta2");
+        fs::create_dir_all(&dup).unwrap();
+        fs::write(dup.join(".claude.json"), conta_json("u-a", "a@example.com")).unwrap();
+        let inicio = AGORA - 500;
+        let sessao = |pasta: &Path, pid: u32| {
+            let dir = pasta.join("sessions");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join(format!("{pid}.json")),
+                format!(
+                    r#"{{"pid":{pid},"cwd":"/x","status":"busy","startedAt":{}}}"#,
+                    (inicio + 1) * 1000
+                ),
+            )
+            .unwrap();
+        };
+        sessao(&h.0.join(".claude"), 10);
+        sessao(&dup, 11);
+        let vivo = |pid: u32| Proc {
+            inicio: Some(inicio),
+            meu: Some(true),
+            ..Proc::simples(pid, "claude")
+        };
+        let p = ProvedorClaude::novo(
+            h.0.clone(),
+            Vec::new(),
+            Arc::new(LocalizadorFixo::vazio()),
+            Arc::new(ProcessosFixos(vec![vivo(10), vivo(11)])),
+        );
+        // antes de `contas()` não há conta conhecida
+        assert!(p.sessoes(AGORA).is_empty());
+        let contas = p.contas(&cfg_declaradas(&[(&dup, "Conta 2")], false));
+        assert_eq!(contas.len(), 1);
+        assert_eq!(p.sessoes(AGORA), vec![("claude".to_string(), 2)]);
     }
 }

@@ -270,6 +270,8 @@ pub struct Motor {
     contas: Vec<ContaEstado>,
     /// Atividade da última leitura, por `id` de conta. Nunca vem do `ia.json` anterior.
     atividades: HashMap<String, Atividade>,
+    /// Sessões da última leitura, por `id` de conta. Nunca vem do `ia.json` anterior.
+    sessoes: HashMap<String, i64>,
     ultima_atividade: Option<i64>,
     tx: Sender<Retorno>,
     rx: Receiver<Retorno>,
@@ -435,6 +437,7 @@ impl Motor {
             salvas: Vec::new(),
             contas: Vec::new(),
             atividades: HashMap::new(),
+            sessoes: HashMap::new(),
             ultima_atividade: None,
             tx,
             rx,
@@ -521,6 +524,7 @@ impl Motor {
         self.despachar(agora);
         if self.atividade_devida(agora) {
             self.ler_atividades(agora);
+            self.ler_sessoes(agora);
         }
         self.atualizar_ia(agora);
         let mut passo = Passo::default();
@@ -972,6 +976,31 @@ impl Motor {
         self.atividades = novas;
     }
 
+    /// Pergunta a cada provedor com conta ligada quantas sessões cada conta tem. Pânico do
+    /// provedor vira "sem contagem". Número negativo e `id` que o provedor não tem são descartados.
+    fn ler_sessoes(&mut self, agora: i64) {
+        let mut novas = HashMap::new();
+        for provedor in &self.provedores {
+            let ids: Vec<&str> = self
+                .contas
+                .iter()
+                .filter(|c| c.cliente == provedor.cliente())
+                .map(|c| c.alvo.id.as_str())
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let lidas =
+                catch_unwind(AssertUnwindSafe(|| provedor.sessoes(agora))).unwrap_or_default();
+            for (id, n) in lidas {
+                if n >= 0 && ids.contains(&id.as_str()) {
+                    novas.insert(id, n);
+                }
+            }
+        }
+        self.sessoes = novas;
+    }
+
     fn construir_ia(&self, agora: i64) -> Ia {
         let contas = self
             .contas
@@ -995,6 +1024,10 @@ impl Motor {
                     }),
                     atividade_ts: atividade.map_or(Nulavel::Ausente, |a| Nulavel::Valor(a.ts)),
                     fonte: atividade.map_or(Nulavel::Ausente, |a| Nulavel::Valor(a.fonte.clone())),
+                    sessoes: self
+                        .sessoes
+                        .get(&c.alvo.id)
+                        .map_or(Nulavel::Ausente, |n| Nulavel::Valor(*n)),
                     cliente: c.cliente.clone(),
                     id: Some(c.alvo.id.clone()),
                     principal: Some(c.alvo.principal),

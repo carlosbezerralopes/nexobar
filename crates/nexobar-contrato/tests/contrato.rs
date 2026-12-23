@@ -272,6 +272,7 @@ fn ia_validos_fazem_ida_e_volta_sem_violacao() {
         ("ia-rev2-copilot", fx!("ia-rev2-copilot.json")),
         ("ia-rev2-janela-modelo", fx!("ia-rev2-janela-modelo.json")),
         ("ia-rev2-atividade", fx!("ia-rev2-atividade.json")),
+        ("ia-rev2-sessoes", fx!("ia-rev2-sessoes.json")),
     ] {
         let t: Ia = ida_e_volta(nome, bytes, true);
         assert!(bytes.len() <= TAM_IA);

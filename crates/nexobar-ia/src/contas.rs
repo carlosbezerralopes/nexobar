@@ -111,6 +111,142 @@ pub fn identidade_de(pasta: Option<&Path>, home: &Path) -> Option<Identidade> {
     identidade_do_json(&ler_limitado(&arquivo_config(pasta, home))?)
 }
 
+/// Só os dois campos do `config.json` do aplicativo Claude Desktop que dizem qual é a conta. O
+/// resto do arquivo tem material cifrado e nunca é guardado: o tipo não tem campo para ele.
+#[derive(serde::Deserialize)]
+struct ConfigDesktop {
+    #[serde(rename = "lastKnownAccountUuid")]
+    conta: Option<String>,
+    #[serde(rename = "lastActiveOrgUuid")]
+    organizacao: Option<String>,
+}
+
+/// `chave` da conta que um `config.json` do Desktop informa; sem conta, `None`.
+fn chave_do_desktop(bytes: &[u8]) -> Option<String> {
+    if bytes.len() as u64 > MAXIMO_CONFIG_BYTES {
+        return None;
+    }
+    let c: ConfigDesktop = serde_json::from_slice(bytes).ok()?;
+    let valido = |t: &Option<String>| {
+        t.as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && t.chars().count() <= 256)
+            .map(str::to_string)
+    };
+    let uuid = valido(&c.conta)?;
+    Some(chave_conta(
+        Some(&uuid),
+        valido(&c.organizacao).as_deref(),
+        None,
+    ))
+}
+
+/// Identidade da conta do app Claude Desktop pelos `config.json` candidatos. Com mais de um
+/// arquivo válido, vale o de `mtime` maior. Leitura de `config.json` é só desses dois campos.
+pub fn identidade_do_desktop(candidatos: &[PathBuf]) -> Option<String> {
+    candidatos
+        .iter()
+        .filter_map(|c| {
+            let chave = chave_do_desktop(&ler_limitado(c)?)?;
+            let mtime = fs::metadata(c).and_then(|m| m.modified()).ok()?;
+            Some((mtime, chave))
+        })
+        .max_by_key(|(m, _)| *m)
+        .map(|(_, chave)| chave)
+}
+
+/// Pastas e variáveis que definem onde o Desktop grava o `config.json`.
+#[derive(Debug, Clone)]
+pub struct AmbienteDesktop {
+    /// `windows`, `macos` ou outro (Linux).
+    pub so: &'static str,
+    /// Pasta pessoal.
+    pub home: PathBuf,
+    /// `%LOCALAPPDATA%` (Windows).
+    pub local_app_data: Option<PathBuf>,
+    /// `%APPDATA%` (Windows).
+    pub app_data: Option<PathBuf>,
+    /// `$XDG_CONFIG_HOME` (Linux).
+    pub xdg_config: Option<PathBuf>,
+}
+
+impl AmbienteDesktop {
+    /// O ambiente deste processo.
+    pub fn do_sistema(home: &Path) -> Self {
+        let var = |n: &str| {
+            std::env::var_os(n)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        };
+        Self {
+            so: std::env::consts::OS,
+            home: home.to_path_buf(),
+            local_app_data: var("LOCALAPPDATA"),
+            app_data: var("APPDATA"),
+            xdg_config: var("XDG_CONFIG_HOME"),
+        }
+    }
+}
+
+/// Máximo de arquivos `config.json` candidatos por padrão de pasta.
+const MAXIMO_CONFIGS_DESKTOP: usize = 8;
+
+/// `config.json` do Desktop onde cada sistema o grava. Windows: `Claude-Data\claude_*` (até 8),
+/// `%APPDATA%\Claude` e o pacote MSIX `Claude_*`; macOS: `Application Support/Claude`; Linux:
+/// `$XDG_CONFIG_HOME` ou `~/.config`, depois `/Claude`.
+pub fn candidatos_do_desktop(a: &AmbienteDesktop) -> Vec<PathBuf> {
+    let mut saida = Vec::new();
+    match a.so {
+        "windows" => {
+            if let Some(local) = &a.local_app_data {
+                saida.extend(
+                    filhas(
+                        &local.join("Claude-Data"),
+                        |n| n.starts_with("claude_"),
+                        MAXIMO_CONFIGS_DESKTOP,
+                    )
+                    .into_iter()
+                    .map(|p| p.join("config.json")),
+                );
+            }
+            if let Some(roaming) = &a.app_data {
+                saida.push(roaming.join("Claude").join("config.json"));
+            }
+            if let Some(local) = &a.local_app_data {
+                saida.extend(
+                    filhas(
+                        &local.join("Packages"),
+                        |n| n.starts_with("Claude_"),
+                        MAXIMO_CONFIGS_DESKTOP,
+                    )
+                    .into_iter()
+                    .map(|p| {
+                        p.join("LocalCache")
+                            .join("Roaming")
+                            .join("Claude")
+                            .join("config.json")
+                    }),
+                );
+            }
+        }
+        "macos" => saida.push(
+            a.home
+                .join("Library")
+                .join("Application Support")
+                .join("Claude")
+                .join("config.json"),
+        ),
+        _ => {
+            let base = a
+                .xdg_config
+                .clone()
+                .unwrap_or_else(|| a.home.join(".config"));
+            saida.push(base.join("Claude").join("config.json"));
+        }
+    }
+    saida
+}
+
 /// Conta extra encontrada no disco.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContaDescoberta {

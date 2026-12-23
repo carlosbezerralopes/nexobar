@@ -382,6 +382,8 @@ def checar_ia(doc, arq, rel, agora=None):
             rel.erro(arq, "atividade-ts-invalido", f"{rot}: atividade_ts precisa ser epoch inteiro")
         if "fonte" in c and not _texto_curto(c["fonte"], TAM_FONTE):
             rel.erro(arq, "fonte-invalida", f"{rot}: fonte é texto de 1 a {TAM_FONTE} caracteres, sem controle")
+        if "sessoes" in c and not (type(c["sessoes"]) is int and c["sessoes"] >= 0):
+            rel.erro(arq, "sessoes-invalido", f"{rot}: sessoes precisa ser inteiro de 0 em diante (ausente = não informada)")
         janelas = c.get("janelas")
         if not isinstance(janelas, list):
             rel.erro(arq, "janelas-invalidas", f"{rot}: janelas precisa ser lista")
@@ -1024,7 +1026,8 @@ def autoteste():
 
         # Adendo G01a: fixtures novas aceitas.
         for nome_f, tipo_f in (("ia-rev2-copilot.json", "ia"), ("ia-rev2-janela-modelo.json", "ia"),
-                               ("ia-rev2-atividade.json", "ia"), ("atual-rev2-mac.json", "atual"),
+                               ("ia-rev2-atividade.json", "ia"), ("ia-rev2-sessoes.json", "ia"),
+                               ("atual-rev2-mac.json", "atual"),
                                ("estado-consultando.json", "estado"), ("servico-remoto-acordar.json", "servico"),
                                ("atual-rev2-gpu-pci.json", "atual")):
             caso(f"G01a: {nome_f} aceito sem aviso", (FIXTURES / nome_f).read_bytes(), tipo_f,
@@ -1044,6 +1047,15 @@ def autoteste():
              "ia", erros=("caminho-pessoal",))
         caso("G01a: fonte acima do limite recusada", linha(com_conta(fonte="x" * (TAM_FONTE + 1))), "ia",
              erros=("fonte-invalida",))
+        # Sessões abertas por conta: inteiro de 0 em diante, no ia.json e no bloco ia do atual.json.
+        for valor_s in (0, 3):
+            caso(f"sessoes {valor_s} aceito", linha(com_conta(sessoes=valor_s)), "ia", sem_erro=True)
+            caso(f"sessoes {valor_s} aceito no bloco ia do atual.json",
+                 linha(dict(atual_w, ia=com_conta(sessoes=valor_s))), "atual", sem_erro=True)
+        for rotulo_s, valor_s in (("-1", -1), ('"3"', "3"), ("true", True), ("null", None), ("3.0", 3.0)):
+            caso(f"sessoes {rotulo_s} recusado", linha(com_conta(sessoes=valor_s)), "ia", erros=("sessoes-invalido",))
+            caso(f"sessoes {rotulo_s} recusado no bloco ia do atual.json",
+                 linha(dict(atual_w, ia=com_conta(sessoes=valor_s))), "atual", erros=("sessoes-invalido",))
         jm = fixture("ia-rev2-janela-modelo.json")
         jm["contas"][0]["janelas"][2]["escopo"] = "global"
         caso("G01a: escopo desconhecido recusado", linha(jm), "ia", erros=("escopo-invalido",))
