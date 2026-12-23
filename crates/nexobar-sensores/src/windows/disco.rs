@@ -77,10 +77,6 @@ impl Drop for Alca {
     }
 }
 
-fn u32_em(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(b[o..o + 4].try_into().unwrap_or([0; 4]))
-}
-
 fn i64_em(b: &[u8], o: usize) -> i64 {
     i64::from_le_bytes(b[o..o + 8].try_into().unwrap_or([0; 8]))
 }
@@ -97,7 +93,7 @@ pub(crate) fn letra_do_sistema() -> Option<String> {
     crate::disco::letra_da_pasta(&String::from_utf16_lossy(&b[..n]))
 }
 
-/// Volumes fixos e prontos, com extent único. Volume em vários discos é ambíguo e fica de fora.
+/// Volumes fixos e prontos, com extent único de comprimento maior que zero (unidade virtual fica de fora). Volume em vários discos é ambíguo e fica de fora.
 /// `letra_sistema` marca o volume da pasta do Windows. Os contadores saem da mesma alça.
 pub(crate) fn volumes(letra_sistema: Option<&str>) -> Vec<Volume> {
     // SAFETY: sem argumentos.
@@ -127,12 +123,12 @@ pub(crate) fn volumes(letra_sistema: Option<&str>) -> Vec<Volume> {
         let Some(n) = h.ioctl(IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut extents) else {
             continue;
         };
-        if n < 12 || u32_em(&extents, 0) != 1 {
+        let Some(disco) = crate::disco::disco_do_extent(&extents, n) else {
             continue;
-        }
+        };
         let letra = format!("{letra}:");
         r.push(Volume {
-            disco: u32_em(&extents, 8),
+            disco,
             sistema: false,
             letra,
             total,

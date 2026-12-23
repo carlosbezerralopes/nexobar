@@ -136,14 +136,12 @@ final class AIIntegrationTests: XCTestCase {
         XCTAssertEqual((try FileManager.default.attributesOfItem(atPath:url.path)[.posixPermissions] as? NSNumber)?.intValue,0o600)
     }
 
-    func testClaudeForwardCompatibleLimitsMergeOnlyKnownAliases() throws {
-        let data = Data(#"{"limits":[{"kind":"session","percent":0},{"kind":"weekly_scoped","percent":27},{"kind":"unknown_weekly_offer","percent":27}],"five_hour":{"utilization":98},"seven_day":{"utilization":27}}"#.utf8)
-        let reading = try AIUsageParser.claude(data,capturedAt:now,now:now)
-        XCTAssertEqual(reading.value,"0%")
-        XCTAssertEqual(reading.windows.count,4)
+    func testClaudeCacheLimitsKeepOnlyKnownAliasesAndIgnoreTheLegacyKeys() throws {
+        let data = Data(#"{"limits":[{"kind":"session","percent":0},{"kind":"weekly_scoped","percent":27},{"kind":"unknown_weekly_offer","percent":27}],"five_hour":{"utilization":98},"seven_day":{"utilization":27},"seven_day_cowork":{"utilization":77}}"#.utf8)
+        let reading = try AIUsageParser.claude(data, capturedAt: now)
+        XCTAssertEqual(reading.windows.map(\.id), ["session", "weekly_scoped", "unknown_weekly_offer"], "só o limits[]; five_hour e seven_day_* não entram")
         XCTAssertNil(reading.windows.first { $0.id == "unknown_weekly_offer" }?.durationMinutes)
-        XCTAssertEqual(reading.windows.first { $0.id == "weekly_scoped" }?.durationMinutes,10080)
-        XCTAssertNotNil(reading.windows.first { $0.id == "seven_day" })
+        XCTAssertEqual(reading.windows.first { $0.id == "weekly_scoped" }?.durationMinutes, 10080)
     }
 
     private func scoped(_ percent: Int, display: String?, key: String?) -> String {
@@ -153,7 +151,7 @@ final class AIIntegrationTests: XCTestCase {
     }
     private func cacheReading(_ limits: [String]) throws -> IndicatorReading {
         let data = Data(#"{"limits":[{"kind":"session","percent":10},{"kind":"weekly_all","percent":40},\#(limits.joined(separator: ","))]}"#.utf8)
-        return try AIUsageParser.claude(data, capturedAt: now, now: now)
+        return try AIUsageParser.claude(data, capturedAt: now)
     }
 
     func testCachedScopedLimitBecomesTheModelWindowTheUsageProducesToo() throws {

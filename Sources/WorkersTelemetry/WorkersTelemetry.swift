@@ -155,19 +155,28 @@ extension WorkerReading.IA {
         contas = Self.clients.flatMap { client in Self.accounts(of: client, in: all) }
     }
 
-    /// Contas de um cliente: as de `id` diferente, com a principal primeiro e sem `id` nem `chave` repetidos. Sem nenhum `id`
-    /// (coletor antigo), só a primeira, como antes.
+    /// Contas de um cliente: as de `id` diferente, na ordem Desktop (`claude:desktop`), principal e as demais (a ordem de chegada),
+    /// sem `id` nem `chave` repetidos. Sem nenhum `id` (coletor antigo), só a primeira, como antes. Com a mesma `chave` (a mesma conta
+    /// no Desktop e no terminal) fica uma só: a que tem leitura (janelas); empatando, a que não é Desktop, que não leva o rótulo.
     static func accounts(of client: String, in all: [WorkerReading.Account]) -> [WorkerReading.Account] {
         let mine = all.filter { $0.cliente == client }
         let withID = mine.filter { $0.id != nil }
         guard !withID.isEmpty else { return Array(mine.prefix(1)) }
-        let ordered = withID.filter { $0.principal == true } + withID.filter { $0.principal != true }
-        var ids = Set<String>(), keys = Set<String>()
-        return ordered.filter { account in
-            guard let id = account.id, ids.insert(id).inserted else { return false }
-            if let key = account.chave, !keys.insert(key).inserted { return false }
-            return true
+        let ordered = withID.filter(\.isDesktop) + withID.filter { !$0.isDesktop && $0.principal == true } + withID.filter { !$0.isDesktop && $0.principal != true }
+        func rank(_ account: WorkerReading.Account) -> Int { (account.janelas.isEmpty ? 0 : 2) + (account.isDesktop ? 0 : 1) }
+        var result: [WorkerReading.Account] = [], ids = Set<String>(), indexByKey: [String: Int] = [:]
+        for account in ordered {
+            guard let id = account.id, ids.insert(id).inserted else { continue }
+            if let key = account.chave {
+                if let index = indexByKey[key] {
+                    if rank(account) > rank(result[index]) { result[index] = account }
+                    continue
+                }
+                indexByKey[key] = result.count
+            }
+            result.append(account)
         }
+        return result
     }
 }
 

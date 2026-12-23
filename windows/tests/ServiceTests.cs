@@ -455,6 +455,17 @@ static class ServiceTests
 
     static void Devices(Action<bool, string> check)
     {
+        byte[] Extents(uint count, uint disk, long length)
+        {
+            var b = new byte[8 + 24 * (int)Math.Max(count, 1)];
+            BitConverter.GetBytes(count).CopyTo(b, 0); BitConverter.GetBytes(disk).CopyTo(b, 8); BitConverter.GetBytes(length).CopyTo(b, 24);
+            return b;
+        }
+        check(VolumeExtents.Disk(Extents(1, 2, 1_000_187_363_328), 32) == 2, "extents: one extent with length is a disk volume");
+        check(VolumeExtents.Disk(Extents(1, 0, 0), 32) is null, "extents: zero length (virtual drive) is refused");
+        check(VolumeExtents.Disk(Extents(1, 0, -1), 32) is null, "extents: negative length is refused");
+        check(VolumeExtents.Disk(Extents(2, 0, 100), 56) is null, "extents: two extents are ambiguous");
+        check(VolumeExtents.Disk(Extents(1, 0, 100), 31) is null && VolumeExtents.Disk(new byte[8], 32) is null, "extents: short answer is refused");
         var p = new Preferences();
         var disk = new Reading("disk:0", "SSD", Now, 3, FreeBytes: 500UL << 30);
         check(Presentation.FreeSpace(disk) == 500UL << 30 && Presentation.FreeSpace(new Reading("disk:0", "SSD", Now, UsedBytes: 100, TotalBytes: 150)) == 50 && Presentation.FreeSpace(new Reading("disk:0", "SSD", Now)) is null, "devices: free space from the file, or capacity minus use, or absent");

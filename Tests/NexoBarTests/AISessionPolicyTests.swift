@@ -100,13 +100,14 @@ final class AISessionPolicyTests: XCTestCase {
 
     func testClaudeQueryReturnsFreshResultWithoutFallback() throws {
         let fresh = IndicatorReading(id: .claude, value: "12%", detail: "native usage fixture", sampledAt: now)
-        let reading = try AIProviderIntegrations.read(.claude, now: now,
+        let empty = FileManager.default.temporaryDirectory.appendingPathComponent("NexoBar/sem-claude-json-\(UUID().uuidString)")
+        let reading = try AIProviderIntegrations.read(.claude, now: now, home: empty, memory: ClaudeModelMemory(),
             locate: { _ in XCTFail("Injected query owns native command"); return nil },
             run: { _, _ in XCTFail("No extra query outside native usage adapter"); return "" },
             claudeQuery: { _ in fresh })
         XCTAssertEqual(reading, fresh)
         var stale = fresh; stale.isStale = true
-        XCTAssertThrowsError(try AIProviderIntegrations.read(.claude, now: now,
+        XCTAssertThrowsError(try AIProviderIntegrations.read(.claude, now: now, home: empty, memory: ClaudeModelMemory(),
             locate: { _ in XCTFail("No fallback"); return nil },
             run: { _, _ in XCTFail("No fallback"); return "" }, claudeQuery: { _ in stale }))
     }

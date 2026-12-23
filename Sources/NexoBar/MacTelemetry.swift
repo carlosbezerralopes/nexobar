@@ -91,9 +91,15 @@ final class MacTelemetry: @unchecked Sendable {
             guard let current = readings.first(where: { $0.id == id }) else { lastGood[id] = nil; continue }
             let failed = current.sampledAt == nil || current.windows.isEmpty
             if !failed { lastGood[id] = current }
-            let shown = failed ? lastGood[id] : current
+            var shown = failed ? lastGood[id] : current
+            // Conta trocada no terminal depois da leitura: os números são da conta antiga e não saem com o e-mail novo. A linha fica sem
+            // janelas ("—") até a próxima leitura; a leitura e o `lastGood` antigos são descartados.
+            var accountChanged = false
+            if id == .claude, let known = shown?.accountKey, let nowKey = claudeAccount.read()?.key, known != nowKey {
+                lastGood[id] = nil; shown = nil; accountChanged = true
+            }
             var conta: [String: Any] = ["cliente": id.rawValue]
-            var label: String?, plan = shown?.plan ?? current.plan
+            var label: String?, plan = accountChanged ? nil : (shown?.plan ?? current.plan)
             var codeKey: String?
             if id == .claude, let account = claudeAccount.read() { label = account.label; plan = plan ?? account.plan; codeKey = account.key }
             if id == .antigravity { label = shown?.account ?? current.account }
@@ -164,7 +170,7 @@ final class MacTelemetry: @unchecked Sendable {
     }
 
     /// Janelas por modelo (`weekly_<modelo>`, `escopo: modelo`), que `windows` deixa de fora. Claude: `seven_day_<x>`,
-    /// `weekly_<x>` e `weekly_model_<x>` (o `/usage` e o cache passivo, que `AIUsageParser.claude` converte para o mesmo id); `weekly_scoped` sem modelo não nomeia o modelo e fica de fora. Codex: o balde
+    /// `weekly_<x>` e `weekly_model_<x>` (o `/usage`; quando ele vem só com a cota geral, `ClaudeModelCompletion` acrescenta as do cache de `~/.claude.json`, que `AIUsageParser.claude` converte para o mesmo id, ou da última leitura boa); `weekly_scoped` sem modelo não nomeia o modelo e fica de fora. Codex: o balde
     /// de limite por modelo (`<balde>.primary/secondary`), com a janela secundária (semanal) ou, sem ela, a principal; balde de
     /// revisão não é modelo. Kiro e Antigravity não publicam.
     static func modelWindows(_ id: IndicatorID, _ windows: [QuotaWindow]) -> [(id: String, name: String, used: Double?, reset: Date?)] {
@@ -367,21 +373,35 @@ final class MacTelemetry: @unchecked Sendable {
     }
 }
 
+/// Identidade de uma versão do arquivo: data de modificação (ns), tamanho e inode. Vem de `stat`, a cada chamada. A `URL.resourceValues`
+/// guarda o valor lido na própria `URL` e só o descarta no giro do run loop; numa fila de fundo, sem run loop, a primeira data valeria
+/// para sempre e a conta trocada no arquivo nunca seria relida.
+struct FileStamp: Equatable {
+    var seconds: Int, nanoseconds: Int, size: Int64, inode: UInt64
+    init?(path: String) {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        seconds = info.st_mtimespec.tv_sec; nanoseconds = info.st_mtimespec.tv_nsec; size = info.st_size; inode = info.st_ino
+    }
+}
+
 /// Conta do Claude pelo `~/.claude.json` (`oauthAccount.emailAddress`, senão `displayName`) e plano pelo `organizationType`.
 /// O arquivo não guarda token; a leitura é limitada a 2 MB e só se repete quando a data de modificação muda.
 final class ClaudeAccount: @unchecked Sendable {
     /// `label` é o e-mail mascarado (nunca inteiro) ou o `displayName`; `key` é a `chave` da conta (`AccountIdentity`).
     struct Value: Equatable { var label: String?; var plan: String?; var key: String? }
     private let url: URL
-    private var cached: (date: Date, value: Value?)?
+    private var cached: (stamp: FileStamp, value: Value?)?
+    private let lock = NSLock()
 
     init(home: URL) { url = home.appendingPathComponent(".claude.json") }
 
     func read() -> Value? {
-        guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { cached = nil; return nil }
-        if let cached, cached.date == date { return cached.value }
+        lock.lock(); defer { lock.unlock() }
+        guard let stamp = FileStamp(path: url.path) else { cached = nil; return nil }
+        if let cached, cached.stamp == stamp { return cached.value }
         let value = (try? AIProviderIntegrations.bounded(url)).flatMap(Self.parse)
-        cached = (date, value)
+        cached = (stamp, value)
         return value
     }
 
@@ -399,6 +419,11 @@ final class ClaudeAccount: @unchecked Sendable {
         let value = Value(label: label.map { String($0.prefix(80)) }, plan: text("organizationType").flatMap { plans[$0] }, key: key)
         return value.label == nil && value.plan == nil ? nil : value
     }
+
+    /// Só a `chave` da conta logada (sem o UUID), para marcar a leitura do `/usage`. `nil` sem arquivo, ilegível ou sem identidade.
+    static func currentKey(home: URL) -> String? {
+        (try? AIProviderIntegrations.bounded(home.appendingPathComponent(".claude.json"))).flatMap(parse)?.key
+    }
 }
 
 /// Identidade do login do app Claude Desktop (`~/Library/Application Support/Claude/config.json`): só `lastKnownAccountUuid` e
@@ -406,15 +431,17 @@ final class ClaudeAccount: @unchecked Sendable {
 /// repetida só quando a data de modificação muda. Devolve a `chave` da conta.
 final class ClaudeDesktopAccount: @unchecked Sendable {
     private let url: URL
-    private var cached: (date: Date, key: String?)?
+    private var cached: (stamp: FileStamp, key: String?)?
+    private let lock = NSLock()
 
     init(home: URL) { url = home.appendingPathComponent("Library/Application Support/Claude/config.json") }
 
     func read() -> String? {
-        guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { cached = nil; return nil }
-        if let cached, cached.date == date { return cached.key }
+        lock.lock(); defer { lock.unlock() }
+        guard let stamp = FileStamp(path: url.path) else { cached = nil; return nil }
+        if let cached, cached.stamp == stamp { return cached.key }
         let key = (try? AIProviderIntegrations.bounded(url)).flatMap(Self.parse)
-        cached = (date, key)
+        cached = (stamp, key)
         return key
     }
 

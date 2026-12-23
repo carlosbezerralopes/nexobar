@@ -5,7 +5,7 @@ import WorkersTelemetry
 enum AIProviderIntegrations {
     static let home = FileManager.default.homeDirectoryForCurrentUser
     static func read(_ id: IndicatorID, now: Date, cliDirectories: CLIWorkingDirectories = .load()) throws -> IndicatorReading {
-        try read(id, now: now, locate: UsageCommand.locate,
+        try read(id, now: now, home: home, memory: .shared, locate: UsageCommand.locate,
                  run: { command, binary in
                      try UsageCommand.run(command, binary: binary,
                                           workingDirectory: id == .codex ? try cliDirectories.directory(for: .codex) : nil)
@@ -17,14 +17,18 @@ enum AIProviderIntegrations {
     }
 
     // Only the client executes authenticated requests. This app never obtains its credentials.
-    static func read(_ id: IndicatorID, now: Date,
+    static func read(_ id: IndicatorID, now: Date, home: URL = home, memory: ClaudeModelMemory = .shared,
                      locate: (String) -> URL?,
                      run: (AISessionPolicy.Command, URL) throws -> String,
                      claudeQuery: (Date) throws -> IndicatorReading) throws -> IndicatorReading {
         if id == .claude {
-            let reading = try claudeQuery(now)
-            guard !reading.isStale else { throw AIReadError.unavailable }
-            return reading
+            // A conta do terminal pode mudar durante a consulta: então a leitura não é de conta nenhuma e a próxima refaz.
+            let before = ClaudeAccount.currentKey(home: home)
+            var reading = try claudeQuery(now)
+            guard !reading.isStale, ClaudeAccount.currentKey(home: home) == before else { throw AIReadError.unavailable }
+            reading.accountKey = before
+            // Único ponto de leitura do Claude (menu do app e `mac.json`): completa o limite do modelo que o `/usage` deixou de trazer.
+            return ClaudeModelCompletion.complete(reading, now: now, home: home, memory: memory)
         }
         guard let command = AISessionPolicy.command(for: id), let binary = locate(command.binary) else {
             throw AIReadError.unavailable

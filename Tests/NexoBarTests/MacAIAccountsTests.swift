@@ -170,8 +170,8 @@ final class MacAIAccountsTests: XCTestCase {
         try codeConfig(); try desktopConfig(desktopJSON())
         let peers = [peer(1796166000, plan: "Pro", email: "o***@example.com"), peer(1796166600, plan: "Team", email: "n***@example.com")]
         let ia = try decode(MacTelemetry(home: home, peerAccounts: { peers }).ia([claudeReading()]))
-        XCTAssertEqual(ia.contas.map(\.id), ["claude", "claude:desktop"])
-        let desktop = ia.contas[1]
+        XCTAssertEqual(ia.contas.map(\.id), ["claude:desktop", "claude"], "quem lê (WorkerReading) põe o Desktop antes do terminal")
+        let desktop = ia.contas[0]
         XCTAssertEqual(desktop.principal, false); XCTAssertEqual(desktop.chave, desktopKey); XCTAssertEqual(desktop.rotulo, "Desktop")
         XCTAssertEqual(desktop.conta, "n***@example.com", "o par de lido mais recente"); XCTAssertEqual(desktop.plano, "Team")
         XCTAssertEqual(desktop.lido, 1796166600)
@@ -179,13 +179,80 @@ final class MacAIAccountsTests: XCTestCase {
         XCTAssertNil(desktop.erro)
     }
 
+    func testMacJSONKeepsTheTerminalAccountFirstWhileTheReaderPutsTheDesktopFirst() throws {
+        try codeConfig(); try desktopConfig(desktopJSON())
+        let block = MacTelemetry(home: home, peerAccounts: { [] }).ia([claudeReading()])
+        XCTAssertEqual((block["contas"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["claude", "claude:desktop"], "o arquivo não muda de ordem")
+        XCTAssertEqual(try decode(block).contas.map(\.id), ["claude:desktop", "claude"])
+    }
+
+    // MARK: Conta trocada no terminal
+
+    private func claudeReading(key: String?, used: Double = 40) -> IndicatorReading {
+        var r = reading(.claude, [QuotaWindow(name: "Sessão", usedPercent: used, id: "session")]); r.accountKey = key; return r
+    }
+    private func otherAccountConfig(_ uuid: String = "99999999-2222-4333-8444-555555555555") throws {
+        try claudeConfig(#"{"oauthAccount":{"emailAddress":"nova@exemplo.com","accountUuid":"\#(uuid)","organizationUuid":"\#(orgUUID)","organizationType":"claude_pro"}}"#)
+    }
+
+    func testAccountChangedAfterTheReadingNeverShowsOldNumbersWithTheNewEmail() throws {
+        try codeConfig()
+        let oldKey = try XCTUnwrap(ClaudeAccount.currentKey(home: home))
+        let mac = MacTelemetry(home: home, peerAccounts: { [] })
+        var good = try decode(mac.ia([claudeReading(key: oldKey)])).contas[0]
+        XCTAssertEqual(good.janelas.count, 1); XCTAssertEqual(good.conta, "f***@exemplo.com")
+        try otherAccountConfig()
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: home.appendingPathComponent(".claude.json").path)
+        good = try decode(mac.ia([claudeReading(key: oldKey)])).contas[0]
+        XCTAssertEqual(good.conta, "n***@exemplo.com")
+        XCTAssertEqual(good.plano, "Pro", "o plano é o da conta nova, não o da leitura antiga")
+        XCTAssertTrue(good.janelas.isEmpty, "sem números até a próxima leitura")
+        XCTAssertNil(good.lido); XCTAssertNil(good.erro)
+        XCTAssertEqual(good.chave, ClaudeAccount.currentKey(home: home))
+        // A leitura seguinte, já da conta nova, volta com os números.
+        let newKey = try XCTUnwrap(ClaudeAccount.currentKey(home: home))
+        XCTAssertEqual(try decode(mac.ia([claudeReading(key: newKey, used: 2)])).contas[0].janelas.first?.uso, 2)
+    }
+
+    func testFailureRightAfterTheAccountChangeDoesNotResurrectTheOldNumbers() throws {
+        try codeConfig()
+        let oldKey = try XCTUnwrap(ClaudeAccount.currentKey(home: home))
+        let mac = MacTelemetry(home: home, peerAccounts: { [] })
+        _ = mac.ia([claudeReading(key: oldKey)])
+        try otherAccountConfig()
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: home.appendingPathComponent(".claude.json").path)
+        let failed = try decode(mac.ia([.unavailable(.claude, "Sessão indisponível")])).contas[0]
+        XCTAssertTrue(failed.janelas.isEmpty, "o lastGood da conta antiga é descartado")
+        XCTAssertEqual(failed.conta, "n***@exemplo.com"); XCTAssertEqual(failed.erro, "Sessão indisponível")
+    }
+
+    func testReadingWithoutAKeyOrOfTheSameAccountIsKept() throws {
+        try codeConfig()
+        let key = try XCTUnwrap(ClaudeAccount.currentKey(home: home))
+        let mac = MacTelemetry(home: home, peerAccounts: { [] })
+        XCTAssertEqual(try decode(mac.ia([claudeReading(key: key)])).contas[0].janelas.count, 1)
+        XCTAssertEqual(try decode(mac.ia([claudeReading(key: nil)])).contas[0].janelas.count, 1, "sem chave guardada, nada a comparar")
+    }
+
+    func testTerminalChangedToTheDesktopAccountBecomesASingleLineWithTheSessionSum() throws {
+        try codeConfig(); try desktopConfig(desktopJSON())
+        let mac = MacTelemetry(home: home, peerAccounts: { [] })
+        XCTAssertEqual(try decode(mac.ia([claudeReading()])).contas.count, 2)
+        try claudeConfig(#"{"oauthAccount":{"emailAddress":"nova@exemplo.com","accountUuid":"99999999-2222-4333-8444-555555555555","organizationUuid":"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee"}}"#)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: home.appendingPathComponent(".claude.json").path)
+        let block = mac.ia([claudeReading()], sessions: ClaudeSessions(cli: 3, desktop: 5))
+        let contas = try XCTUnwrap(block["contas"] as? [[String: Any]])
+        XCTAssertEqual(contas.count, 1); XCTAssertEqual(contas[0]["sessoes"] as? Int, 8)
+        XCTAssertEqual(contas[0]["chave"] as? String, desktopKey)
+    }
+
     func testDesktopWithoutPeerHasEmptyFieldsAndSurvivesAClaudeCodeFailure() throws {
         try codeConfig(); try desktopConfig(desktopJSON())
         let ia = try decode(MacTelemetry(home: home, peerAccounts: { [] }).ia([.unavailable(.claude, "Sessão indisponível")]))
-        XCTAssertEqual(ia.contas.map(\.id), ["claude", "claude:desktop"])
-        let desktop = ia.contas[1]
+        XCTAssertEqual(ia.contas.map(\.id), ["claude:desktop", "claude"])
+        let desktop = ia.contas[0]
         XCTAssertNil(desktop.conta); XCTAssertNil(desktop.plano); XCTAssertNil(desktop.lido); XCTAssertNil(desktop.erro); XCTAssertTrue(desktop.janelas.isEmpty)
-        XCTAssertEqual(ia.contas[0].erro, "Sessão indisponível")
+        XCTAssertEqual(ia.contas[1].erro, "Sessão indisponível")
     }
 
     func testDesktopEqualToClaudeCodeIsASingleLine() throws {
@@ -234,11 +301,11 @@ final class MacAIAccountsTests: XCTestCase {
                                             janelas: [.init(id: "weekly", nome: "Semanal", uso: 84, reset: 1796170000),
                                                       .init(id: "weekly_fable", nome: "fable", uso: 17, reset: 1796170000, escopo: "modelo")], id: "claude", principal: true, chave: desktopKey)
         let ia = try decode(MacTelemetry(home: home, peerAccounts: { [modelOnly, general] }).ia([claudeReading()]))
-        let desktop = ia.contas[1]
+        let desktop = ia.contas[0]
         XCTAssertEqual(desktop.plano, "Pro", "a leitura com a cota geral vence a mais recente")
         XCTAssertEqual(desktop.janelas.map(\.id), ["weekly", "weekly_fable"])
         XCTAssertEqual(desktop.modelWindows.first?.escopo, "modelo", "o escopo passa adiante")
         let onlyModel = try decode(MacTelemetry(home: home, peerAccounts: { [modelOnly] }).ia([claudeReading()]))
-        XCTAssertEqual(onlyModel.contas[1].plano, "Team", "sem nenhuma com a geral, a mais recente")
+        XCTAssertEqual(onlyModel.contas[0].plano, "Team", "sem nenhuma com a geral, a mais recente")
     }
 }

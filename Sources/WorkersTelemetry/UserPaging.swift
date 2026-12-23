@@ -14,8 +14,11 @@ public enum UserPaging {
 
     /// Pessoas por página em cada layout (`portrait`, `extraLarge`, `large`, `medium`).
     public static func pageSize(_ size: String) -> Int {
-        switch size { case "portrait": return 10; case "extraLarge": return 10; case "large": return 5; case "medium": return 3; default: return 5 }
+        switch size { case "portrait": return 12; case "extraLarge": return 10; case "large": return 5; case "medium": return 3; default: return 5 }
     }
+
+    /// Tamanho da página antes de o extragrande vertical passar de 10 para 12: vale para o estado guardado sem `per`.
+    static func legacyPageSize(_ size: String) -> Int { size == "portrait" ? 10 : pageSize(size) }
 
     public static func key(machine: String, size: String) -> String { "\(machine)|\(size)" }
 
@@ -26,7 +29,9 @@ public enum UserPaging {
         public var order: [String]
         /// Epoch do clique.
         public var clicked: Double
-        public init(page: Int, order: [String], clicked: Double) { self.page = page; self.order = order; self.clicked = clicked }
+        /// Tamanho da página quando o clique foi guardado. Ausente (estado antigo): o tamanho que o layout tinha antes de 12.
+        public var per: Int?
+        public init(page: Int, order: [String], clicked: Double, per: Int? = nil) { self.page = page; self.order = order; self.clicked = clicked; self.per = per }
     }
 
     /// O que a view desenha.
@@ -72,7 +77,12 @@ public enum UserPaging {
         // Páginas pela posição da última pessoa ainda presente: sem página vazia no fim.
         let lastPresent = sequence.lastIndex { alive.contains($0) }
         let pages = lastPresent.map { $0 / per + 1 } ?? 1
-        let index = active.map { max(0, min($0.page, pages - 1)) } ?? 0
+        // Estado de outro tamanho de página: segue a primeira pessoa da página guardada, sem pular ninguém (pode repetir quem já foi visto).
+        let index = active.map { state -> Int in
+            let stored = max(1, state.per ?? legacyPageSize(size))
+            let page = stored == per ? state.page : (max(0, state.page) * stored) / per
+            return max(0, min(page, pages - 1))
+        } ?? 0
         let slice = sequence[min(sequence.count, index * per)..<min(sequence.count, (index + 1) * per)]
         let names = slice.filter { alive.contains($0) }
         let before = sequence[..<min(sequence.count, index * per)].filter { alive.contains($0) }.count
@@ -85,7 +95,7 @@ public enum UserPaging {
     public static func clicked(page: Int, order: [String], size: String, now: Date) -> State {
         let per = max(1, pageSize(size))
         let pages = max(1, (order.count + per - 1) / per)
-        return State(page: max(0, min(page, pages - 1)), order: order, clicked: now.timeIntervalSince1970)
+        return State(page: max(0, min(page, pages - 1)), order: order, clicked: now.timeIntervalSince1970, per: per)
     }
 
     /// As pessoas da tabela na ordem e no recorte da página.
