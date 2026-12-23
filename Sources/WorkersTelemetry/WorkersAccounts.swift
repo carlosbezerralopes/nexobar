@@ -41,3 +41,28 @@ extension WorkerReading.Account {
         }
     }
 }
+
+/// Uma forma de desenhar a seção de contas: as contas que ficam e se as sem e-mail vão numa linha só.
+public struct AccountFit: Equatable, Sendable {
+    public var accounts: [WorkerReading.Account]
+    public var compact: Bool
+    /// Quantas contas saíram da lista cheia (`dropVariants`).
+    public var dropped: Int
+}
+
+extension WorkerReading.Account {
+    /// Formas que o cartão tenta, da que mostra mais para a que mostra menos: tudo em duas linhas por conta; depois a forma
+    /// compacta (conta sem e-mail em uma linha) com todas as contas, sem as contas a mais, e assim por diante.
+    /// `extras` nil: todas as formas. `false`: só as sem conta a mais. `true`: só as com alguma conta a mais.
+    public static func fitVariants(_ list: [WorkerReading.Account], extras: Bool? = nil) -> [AccountFit] {
+        let drops = dropVariants(list), extraCount = extraIndices(list).count
+        func fit(_ dropped: Int, compact: Bool) -> AccountFit { AccountFit(accounts: drops[dropped], compact: compact, dropped: dropped) }
+        let first = extras == false ? extraCount : 0
+        var result = [fit(first, compact: false)]
+        for dropped in drops.indices {
+            if let extras, extras != (dropped < extraCount) { continue }
+            result.append(fit(dropped, compact: true))
+        }
+        return result
+    }
+}

@@ -73,4 +73,19 @@ final class MultiAccountTests: XCTestCase {
         let variants = WorkerReading.Account.dropVariants(list).map { $0.map(\.id!) }
         XCTAssertEqual(variants, [["claude", "claude:desktop", "codex", "kiro"], ["claude", "codex", "kiro"], ["claude", "codex"], ["claude"], []])
     }
+
+    func testFitVariantsTryCompactFormBeforeDroppingAnyAccount() {
+        func a(_ client: String, _ id: String) -> WorkerReading.Account { .init(cliente: client, id: id) }
+        let list = [a("claude", "claude"), a("claude", "claude:desktop"), a("codex", "codex")]
+        func summary(_ extras: Bool?) -> [String] {
+            WorkerReading.Account.fitVariants(list, extras: extras).map { "\($0.compact ? "c" : "d"):\($0.accounts.map(\.id!).joined(separator: "+"))" }
+        }
+        XCTAssertEqual(summary(nil), ["d:claude+claude:desktop+codex", "c:claude+claude:desktop+codex", "c:claude+codex", "c:claude", "c:"])
+        XCTAssertEqual(summary(true), ["d:claude+claude:desktop+codex", "c:claude+claude:desktop+codex"], "com a conta a mais: duas linhas e compacta")
+        XCTAssertEqual(summary(false), ["d:claude+codex", "c:claude+codex", "c:claude", "c:"], "sem a conta a mais: duas linhas, compacta e depois cortes")
+        // Sem conta a mais, a primeira forma é a de hoje (duas linhas) e o corte vem depois da compacta.
+        let plain = WorkerReading.Account.fitVariants([a("claude", "claude"), a("codex", "codex")])
+        XCTAssertEqual(plain.map(\.compact), [false, true, true, true])
+        XCTAssertEqual(plain.map { $0.accounts.count }, [2, 2, 1, 0])
+    }
 }

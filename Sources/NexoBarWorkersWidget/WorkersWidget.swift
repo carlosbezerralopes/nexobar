@@ -269,23 +269,19 @@ struct WorkerCard: View {
     /// `extras` nil: todas as variantes. `false`: só as sem conta a mais. `true`: só as com alguma conta a mais (some se nenhuma couber).
     private func accountsBlock(extras: Bool?) -> some View {
         let list = worker.visibleAccounts
-        let extraCount = WorkerReading.Account.extraIndices(list).count
-        let variants = WorkerReading.Account.dropVariants(list).enumerated().filter { index, _ in
-            guard let extras else { return true }
-            return extras ? index < extraCount : index >= extraCount
-        }.map(\.element)
-        func section(_ accounts: [WorkerReading.Account]) -> some View {
+        let variants = WorkerReading.Account.fitVariants(list, extras: extras)
+        func section(_ fit: AccountFit) -> some View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Contas de IA").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1)
                 if list.isEmpty {
                     Text(WorkerFormat.missing).font(.system(size: 10)).foregroundStyle(.secondary)
                 }
-                ForEach(Array(accounts.enumerated()), id: \.offset) { _, account in accountRow(account) }
+                ForEach(Array(fit.accounts.enumerated()), id: \.offset) { _, account in accountRow(account, compact: fit.compact) }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
         return ViewThatFits(in: .vertical) {
-            ForEach(Array(variants.enumerated()), id: \.offset) { _, accounts in section(accounts) }
+            ForEach(Array(variants.enumerated()), id: \.offset) { _, fit in section(fit) }
             Color.clear.frame(height: 0)
         }
     }
@@ -474,6 +470,35 @@ struct WorkerCard: View {
 
     private static let markSize: CGFloat = 10
 
+    /// Forma compacta: a conta sem e-mail (Codex, Kiro, Antigravity) cabe numa linha, "marca plano cota". Sem largura para ela,
+    /// volta às duas linhas. A conta com e-mail fica sempre em duas.
+    @ViewBuilder private func accountRow(_ account: WorkerReading.Account, compact: Bool) -> some View {
+        if compact && account.conta == nil {
+            let dimmed = stale || WorkerFormat.aiStale(account, now: now)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 3) {
+                    AIMark(client: account.cliente, size: Self.markSize)
+                    if let plan = account.plano {
+                        Text(plan).font(.system(size: 9, weight: .semibold))
+                    }
+                    if account.isDesktop { Text("Desktop").font(.system(size: 9)).foregroundStyle(.secondary) }
+                    Group {
+                        if account.janelas.isEmpty {
+                            Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
+                        } else {
+                            Text(Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed))
+                        }
+                    }
+                    .font(.system(size: 9).monospacedDigit())
+                }
+                .lineLimit(1).fixedSize()
+                .opacity(dimmed ? 0.45 : 1)
+                accountRow(account)
+            }
+        } else {
+            accountRow(account)
+        }
+    }
 
     private func accountRow(_ account: WorkerReading.Account) -> some View {
         let dimmed = stale || WorkerFormat.aiStale(account, now: now)
