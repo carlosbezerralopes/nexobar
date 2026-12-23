@@ -192,10 +192,14 @@ struct WorkerCard: View {
             if aiColumn {
                 // Cabeçalho e status ficam na largura inteira; só o corpo se divide.
                 AIColumnLayout {
-                    VStack(alignment: .leading, spacing: 2) {
-                        content
-                        Spacer(minLength: 0)
-                        footer
+                    if splitsDisks {
+                        metricsAndFooter
+                    } else {
+                        VStack(alignment: .leading, spacing: 2) {
+                            content
+                            Spacer(minLength: 0)
+                            footer
+                        }
                     }
                     column(divider: .leading)
                 }
@@ -212,6 +216,8 @@ struct WorkerCard: View {
                 compactSections
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 footer
+            } else if splitsDisks {
+                metricsAndFooter
             } else {
                 content
                 Spacer(minLength: 0)
@@ -224,11 +230,33 @@ struct WorkerCard: View {
         .overlay { if let highlight { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(highlight, lineWidth: 1) } }
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private var content: some View { content(perVolume: false) }
+
+    @ViewBuilder private func content(perVolume: Bool) -> some View {
         if let reading {
-            metrics(reading).opacity(stale ? 0.45 : 1)
+            metrics(reading, perVolume: perVolume).opacity(stale ? 0.45 : 1)
         } else {
             Text(detail ?? "sem leitura").font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(3)
+        }
+    }
+
+    /// PC com vários volumes, fora do compacto: o disco tem mais de uma forma e a escolha depende da altura do rodapé.
+    private var splitsDisks: Bool { !compact && reading.map { PCDisks.rows($0) != nil } == true }
+
+    /// Métricas, folga e rodapé do PC com vários volumes. Ordem de preferência: uma linha por volume com todos os processos do
+    /// rodapé; SO e DATA com o rodapé de sempre, que cede processos conforme a altura. A linha por volume nunca tira processo.
+    private var metricsAndFooter: some View {
+        ViewThatFits(in: .vertical) {
+            VStack(alignment: .leading, spacing: 2) {
+                content(perVolume: true)
+                Spacer(minLength: 0)
+                footerLines(processCount: footerProcessBudget)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                content
+                Spacer(minLength: 0)
+                footer
+            }
         }
     }
 
@@ -586,21 +614,25 @@ struct WorkerCard: View {
         if compact {
             footerLines(processCount: 0)
         } else {
-            let item = WorkerFormat.queueItem(id: worker.id, fila: reading?.fila, now: now)
-            let off = shutdownInHeader ? nil : WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now)
-            let queueLines = (item == nil ? 0 : 1) + (off == nil ? 0 : 1)
-            // Com algo rodando (item da fila, GPU ou CPU ativa), o grande mostra só o maior processo.
-            let running = item != nil || gpuActive || cpuActive
-            let budget = tall ? 3 : (running ? min(1, 3 - queueLines) : 3 - queueLines)
-            let available = min((reading?.topProcesses ?? []).count, max(0, min(3, budget)))
             FooterSlackLayout(slack: Self.footerSlack) {
                 ViewThatFits(in: .vertical) {
-                    ForEach(WorkerFormat.footerProcessCounts(maximum: available), id: \.self) { footerLines(processCount: $0) }
+                    ForEach(WorkerFormat.footerProcessCounts(maximum: footerProcessBudget), id: \.self) { footerLines(processCount: $0) }
                 }
             }
             // Sem prioridade, o VStack propõe ao rodapé só parte da sobra e ele perderia processos que cabem.
             .layoutPriority(1)
         }
+    }
+
+    /// Quantos processos o rodapé mostra quando há altura para todos.
+    private var footerProcessBudget: Int {
+        let item = WorkerFormat.queueItem(id: worker.id, fila: reading?.fila, now: now)
+        let off = shutdownInHeader ? nil : WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now)
+        let queueLines = (item == nil ? 0 : 1) + (off == nil ? 0 : 1)
+        // Com algo rodando (item da fila, GPU ou CPU ativa), o grande mostra só o maior processo.
+        let running = item != nil || gpuActive || cpuActive
+        let budget = tall ? 3 : (running ? min(1, 3 - queueLines) : 3 - queueLines)
+        return min((reading?.topProcesses ?? []).count, max(0, min(3, budget)))
     }
 
     /// O rodapé de 3 processos já entrava até 4 pt na margem inferior do cartão: a escolha da variante tolera essa folga.
@@ -642,57 +674,64 @@ struct WorkerCard: View {
         worker.connection?.detalhe?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     }
 
-    @ViewBuilder private func metrics(_ r: WorkerReading) -> some View {
+    /// Só aparece a linha que tem valor; CPU e RAM ficam sempre (`CardLines`). `perVolume`: no PC com vários volumes, uma linha
+    /// por volume no lugar de SO e DATA.
+    @ViewBuilder private func metrics(_ r: WorkerReading, perVolume: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            row("CPU", [WorkerFormat.percent(r.cpu?.uso), WorkerFormat.temperature(r.cpu?.temp)] + (compact && !wide ? [] : ["load \(WorkerFormat.load(r.cpu?.load1))"]))
+            row("CPU", CardLines.cpu(r, withLoad: !(compact && !wide)))
+            // Igual para NVIDIA e Mac: uso, temperatura e watts; a memória na linha de baixo (no Mac, sobre o limite que o
+            // macOS dá à GPU). Sem GPU, ou com a GPU toda nula, as duas linhas não existem.
+            if let gpu = CardLines.gpu(r) { row("GPU", gpu) }
+            if !compact, let vram = CardLines.vram(r) { row("VRAM", [vram]) }
             if r.isFileServer {
-                // Servidor de arquivos (volumes): sem GPU, e a linha de disco é só de E/S; o espaço fica na seção Volumes.
-            } else if let gpu = r.gpu {
-                // Igual para NVIDIA e Mac: uso, temperatura e watts; a memória na linha de baixo (no Mac, sobre o limite que o
-                // macOS dá à GPU). Fonte sem watts nem memória omite os dois em vez de mostrar "—".
-                let reportsPower = gpu.watts != nil || gpu.vram_total_mb != nil
-                row("GPU", [WorkerFormat.percent(gpu.uso), WorkerFormat.temperature(gpu.temp)] + (reportsPower ? [WorkerFormat.watts(gpu.watts)] : []))
-                if !compact, gpu.vram_total_mb != nil {
-                    row("VRAM", [WorkerFormat.vram(used: gpu.vram_mb, total: gpu.vram_total_mb)])
-                }
-            } else {
-                row("GPU", ["sem GPU"], secondary: true)
-            }
-            let rates = WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs)
-            if r.isFileServer {
-                let io = [WorkerFormat.percent(r.ssd?.ativo)] + (r.ssd?.temp == nil ? [] : [WorkerFormat.temperature(r.ssd?.temp)])
-                row("E/S", io + [rates].compactMap { $0 }, fallback: io)
-            } else {
-                // PC com vários volumes: duas linhas, SO e DATA (no compacto, só a SO). Com um volume só, a linha SSD mostra o espaço dele.
-                if let disks = PCDisks.rows(r) {
-                    diskRow(compact ? disks.compact : disks.system)
-                    if !compact { diskRow(disks.data) }
+                // Servidor de arquivos (volumes): a linha de disco é só de E/S; o espaço fica na seção Volumes.
+                if let io = CardLines.io(r) { row("E/S", io.values, fallback: io.fallback) }
+            } else if let disks = PCDisks.rows(r) {
+                // PC com vários volumes: SO e DATA (no compacto, só a SO) ou, com altura de sobra, uma linha por volume.
+                if compact {
+                    diskRow(disks.compact)
+                } else if perVolume {
+                    ForEach(Array(disks.perVolume.enumerated()), id: \.offset) { _, disk in diskRow(disk) }
                 } else {
-                    let free = "\(WorkerFormat.gigabytes(r.pcVolumes?.first?.livre_gb ?? r.ssd?.livre_gb)) GB livre"
-                    let ssd = [WorkerFormat.percent(r.ssd?.ativo), WorkerFormat.temperature(r.ssd?.temp), free]
-                    row("SSD", ssd + [rates].compactMap { $0 }, fallback: ssd)
+                    diskRow(disks.system)
+                    diskRow(disks.data)
                 }
+            } else if let ssd = CardLines.ssd(r) {
+                row("SSD", ssd.values, fallback: ssd.fallback)
             }
-            row("RAM", ["\(WorkerFormat.gigabytes(r.ram?.usada_gb))/\(WorkerFormat.gigabytes(r.ram?.displayTotal)) GB"] + (compact && !wide ? [] : ["swap \(WorkerFormat.gigabytes(r.ram?.swap_gb)) GB"]))
-            HStack(spacing: 5) {
-                Image(systemName: "fan").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
-                    .frame(width: 20, alignment: .leading).accessibilityLabel(Text(verbatim: "Ventoinha"))
-                Text(WorkerFormat.fans(r.ventoinhas_rpm)).font(.system(size: 10).monospacedDigit()).lineLimit(1)
+            row("RAM", CardLines.ram(r, withSwap: !(compact && !wide)))
+            if let fans = CardLines.fans(r) {
+                HStack(spacing: 5) {
+                    Image(systemName: "fan").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 20, alignment: .leading).accessibilityLabel(Text(verbatim: "Ventoinha"))
+                    Text(fans).font(.system(size: 10).monospacedDigit()).lineLimit(1)
+                }
             }
         }
         // Sem o ajuste vertical, o minimumScaleFactor dos rótulos encolhe o texto.
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// Linha de disco de um PC com vários volumes (SO ou DATA): atividade, temperatura e espaço livre, e as taxas se sobrar largura.
-    /// Só o espaço livre leva cor (laranja a partir de 80% de ocupação, vermelho a partir de 90%); leitura velha, sem cor.
-    private func diskRow(_ disk: PCDisks.Row) -> some View {
+    /// Linha de disco de um PC com vários volumes (SO, DATA ou um volume): atividade, temperatura e espaço livre, e as taxas se
+    /// sobrar largura. Linha sem nenhum valor não aparece. Só o espaço livre leva cor (laranja a partir de 80% de ocupação,
+    /// vermelho a partir de 90%); leitura velha, sem cor.
+    @ViewBuilder private func diskRow(_ disk: PCDisks.Row) -> some View {
+        if !disk.isEmpty { diskLine(disk) }
+    }
+
+    private func diskLine(_ disk: PCDisks.Row) -> some View {
         let alert: AlertLevel? = stale ? nil : (disk.level == .critical ? .red : disk.level == .warning ? .orange : nil)
-        func text(_ values: [String], _ separator: String, rates: String?, fixed: Bool = true) -> some View {
-            let lead = values.isEmpty ? "" : values.joined(separator: separator) + separator
-            let free = alert.map { Text(disk.free).foregroundStyle(AlertStyle.text($0, scheme)).fontWeight(AlertStyle.weight(scheme)) } ?? Text(disk.free).foregroundStyle(.primary)
+        func text(_ separator: String, rates: String?, fixed: Bool = true) -> some View {
+            var line = Text(disk.values.joined(separator: separator))
+            var empty = disk.values.isEmpty
+            if let free = disk.free {
+                let freeText = alert.map { Text(free).foregroundStyle(AlertStyle.text($0, scheme)).fontWeight(AlertStyle.weight(scheme)) } ?? Text(free).foregroundStyle(.primary)
+                line = line + Text(empty ? "" : separator) + freeText
+                empty = false
+            }
             // O espaço livre vem antes das taxas; elas só entram com largura sobrando.
-            return (Text(lead) + free + Text(rates.map { separator + $0 } ?? ""))
+            if let rates { line = line + Text((empty ? "" : separator) + rates) }
+            return line
                 .font(.system(size: 10).monospacedDigit()).lineLimit(1).minimumScaleFactor(fixed ? 1 : 0.8)
                 .fixedSize(horizontal: fixed, vertical: false)
         }
@@ -700,11 +739,11 @@ struct WorkerCard: View {
             Text(disk.label).font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
                 .lineLimit(1).minimumScaleFactor(0.7).frame(width: 20, alignment: .leading).accessibilityLabel(Text(verbatim: disk.accessibilityLabel))
             ViewThatFits(in: .horizontal) {
-                text(disk.values, "  ", rates: disk.rates)
-                text(disk.values, " ", rates: disk.rates)
-                text(disk.values, "  ", rates: nil)
-                text(disk.values, " ", rates: nil)
-                text(disk.values, " ", rates: nil, fixed: false)
+                text("  ", rates: disk.rates)
+                text(" ", rates: disk.rates)
+                text("  ", rates: nil)
+                text(" ", rates: nil)
+                text(" ", rates: nil, fixed: false)
             }
         }
     }

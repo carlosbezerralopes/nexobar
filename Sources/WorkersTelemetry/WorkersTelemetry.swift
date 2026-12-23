@@ -385,6 +385,7 @@ public enum WorkersTelemetry {
               WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs) ?? "-"]
         f += [WorkerFormat.gigabytes(r.ram?.usada_gb), WorkerFormat.gigabytes(r.ram?.displayTotal), WorkerFormat.gigabytes(r.ram?.swap_gb), WorkerFormat.fans(r.ventoinhas_rpm)]
         f += columnSignature(w, r, stale: stale)
+        f.append(CardLines.signature(r))
         f.append(PCDisks.signature(r, stale: stale))
         f += r.topProcesses.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.percent($0.cpu))" }
         f.append(r.topGPU.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.megabytesAsGB($0.vram_mb))" } ?? "-")
