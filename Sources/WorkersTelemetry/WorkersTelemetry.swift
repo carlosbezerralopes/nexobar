@@ -40,6 +40,14 @@ public struct WorkerReading: Codable, Equatable, Sendable {
     public var fila: Fila?
     /// Contas de IA configuradas na máquina; ausente ou `null` em coletor antigo.
     public var ia: IA?
+    /// Uso por pessoa (máquina compartilhada); ausente, `null` ou de tipo trocado = a máquina não publica.
+    public var usuarios: Usuarios?
+    /// Espaço por volume (NAS); ausente, `null`, de tipo trocado ou sem item válido = a máquina não publica.
+    public var volumes: [Volume]?
+    /// Discos físicos (id e temperatura), para a temperatura de cada volume de um PC; ausente em coletor antigo.
+    public var discos: [Disco]?
+    /// Contêineres do servidor de arquivos (raiz da leitura): o rodapé do cartão deles os mostra no lugar dos processos.
+    public var conteineres: [Container]?
 
     /// Bloco `ia` (esquema v1). Decodificação tolerante: tipo trocado vira ausente; só clientes conhecidos, um por cliente, na ordem fixa.
     public struct IA: Codable, Equatable, Sendable {
@@ -51,14 +59,26 @@ public struct WorkerReading: Codable, Equatable, Sendable {
     public struct Account: Codable, Equatable, Sendable {
         public var cliente: String?; public var conta: String?; public var plano: String?
         public var lido: Double?; public var erro: String?; public var janelas: [QuotaWindow]
-        public init(cliente: String? = nil, conta: String? = nil, plano: String? = nil, lido: Double? = nil, erro: String? = nil, janelas: [QuotaWindow] = []) {
+        /// Identidade da conta (esquema de várias contas): `id` do produtor, `principal`, `chave` (início do SHA-256 da identidade)
+        /// e `rotulo`. O rótulo de outros produtores não diz qual é a conta do Desktop: só o `id` conta.
+        public var id: String?; public var principal: Bool?; public var chave: String?; public var rotulo: String?
+        /// Sessões abertas da conta, quando o produtor as publica (só o Mac, para as contas do Claude); ausente = não mostra.
+        public var sessoes: Int?
+        public init(cliente: String? = nil, conta: String? = nil, plano: String? = nil, lido: Double? = nil, erro: String? = nil, janelas: [QuotaWindow] = [],
+                    id: String? = nil, principal: Bool? = nil, chave: String? = nil, rotulo: String? = nil, sessoes: Int? = nil) {
             self.cliente = cliente; self.conta = conta; self.plano = plano; self.lido = lido; self.erro = erro; self.janelas = janelas
+            self.id = id; self.principal = principal; self.chave = chave; self.rotulo = rotulo; self.sessoes = sessoes
         }
+        /// Conta do Claude Desktop publicada pelo NexoBar do Mac.
+        public static let desktopID = "claude:desktop"
+        public var isDesktop: Bool { id == Self.desktopID }
     }
     public struct QuotaWindow: Codable, Equatable, Sendable {
         public var id: String?; public var nome: String?; public var uso: Double?; public var reset: Double?
-        public init(id: String? = nil, nome: String? = nil, uso: Double? = nil, reset: Double? = nil) {
-            self.id = id; self.nome = nome; self.uso = uso; self.reset = reset
+        /// `modelo` nas janelas por modelo (contrato G01a); ausente nas janelas da conta.
+        public var escopo: String?
+        public init(id: String? = nil, nome: String? = nil, uso: Double? = nil, reset: Double? = nil, escopo: String? = nil) {
+            self.id = id; self.nome = nome; self.uso = uso; self.reset = reset; self.escopo = escopo
         }
     }
 
@@ -120,7 +140,7 @@ extension WorkerReading.LastItem {
 }
 
 /// Decodifica um elemento de array sem falhar, para um item com tipo trocado não derrubar os vizinhos.
-private struct Lenient<T: Decodable>: Decodable {
+struct Lenient<T: Decodable>: Decodable {
     var value: T?
     init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }
@@ -132,35 +152,77 @@ extension WorkerReading.IA {
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
         v = (try? c.decodeIfPresent(Int.self, forKey: .v)) ?? nil
         let all = ((try? c.decodeIfPresent([Lenient<WorkerReading.Account>].self, forKey: .contas)) ?? nil)?.compactMap(\.value) ?? []
-        contas = Self.clients.compactMap { client in all.first { $0.cliente == client } }
+        contas = Self.clients.flatMap { client in Self.accounts(of: client, in: all) }
+    }
+
+    /// Contas de um cliente: as de `id` diferente, com a principal primeiro e sem `id` nem `chave` repetidos. Sem nenhum `id`
+    /// (coletor antigo), só a primeira, como antes.
+    static func accounts(of client: String, in all: [WorkerReading.Account]) -> [WorkerReading.Account] {
+        let mine = all.filter { $0.cliente == client }
+        let withID = mine.filter { $0.id != nil }
+        guard !withID.isEmpty else { return Array(mine.prefix(1)) }
+        let ordered = withID.filter { $0.principal == true } + withID.filter { $0.principal != true }
+        var ids = Set<String>(), keys = Set<String>()
+        return ordered.filter { account in
+            guard let id = account.id, ids.insert(id).inserted else { return false }
+            if let key = account.chave, !keys.insert(key).inserted { return false }
+            return true
+        }
     }
 }
 
 extension WorkerReading.Account {
+    /// Nome do plano do Kiro, igual em todas as máquinas ("Pro Max", "Pro+", "Pro"): sem o prefixo "Kiro", com a inicial de cada
+    /// palavra em maiúscula e o resto em minúscula. Vazio e "Unknown" não são plano. Mesma regra do coletor (`nome_plano`).
+    public static func kiroPlanName(_ raw: String) -> String? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count > 4, text.prefix(4).lowercased() == "kiro", text.dropFirst(4).first?.isWhitespace == true {
+            text = text.dropFirst(4).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !text.isEmpty, text.count <= 40, text.lowercased() != "unknown", !text.contains(where: { $0.isNewline }) else { return nil }
+        var result = "", start = true
+        for ch in text {
+            result += start ? ch.uppercased() : ch.lowercased()
+            start = !(ch.isLetter || ch.isNumber)
+        }
+        return result
+    }
+
     /// Plano todo em minúsculas ("prolite") ganha a primeira maiúscula; os demais ficam como vieram.
     static func displayPlan(_ plan: String) -> String {
         plan == plan.lowercased() ? plan.prefix(1).uppercased() + plan.dropFirst() : plan
     }
-    private enum CodingKeys: String, CodingKey { case cliente, conta, plano, lido, erro, janelas }
+    private enum CodingKeys: String, CodingKey { case cliente, conta, plano, lido, erro, janelas, id, principal, chave, rotulo, sessoes }
     public init(from decoder: Decoder) throws {
         self.init()
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
         cliente = ((try? c.decodeIfPresent(String.self, forKey: .cliente)) ?? nil)?.lowercased()
+        // O e-mail nunca aparece inteiro: produtor antigo que o grave sem máscara é mascarado aqui. E-mail sem máscara possível some.
         conta = ((try? c.decodeIfPresent(String.self, forKey: .conta)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-        plano = ((try? c.decodeIfPresent(String.self, forKey: .plano)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty.map(Self.displayPlan)
+            .flatMap { $0.contains("@") ? AccountIdentity.maskEmail($0) : $0 }
+        id = ((try? c.decodeIfPresent(String.self, forKey: .id)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        principal = (try? c.decodeIfPresent(Bool.self, forKey: .principal)) ?? nil
+        chave = ((try? c.decodeIfPresent(String.self, forKey: .chave)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        rotulo = ((try? c.decodeIfPresent(String.self, forKey: .rotulo)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        let rawPlan = ((try? c.decodeIfPresent(String.self, forKey: .plano)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        // Outros produtores publicam "Prolite" para o Codex; só o Codex tem esses nomes (o "Pro" do Kiro não muda).
+        plano = cliente == "kiro" ? rawPlan.flatMap(Self.kiroPlanName)
+            : rawPlan.map { (cliente == "codex" ? Self.codexPlanName($0) : nil) ?? Self.displayPlan($0) }
         lido = (try? c.decodeIfPresent(Double.self, forKey: .lido)) ?? nil
+        sessoes = ((try? c.decodeIfPresent(Int.self, forKey: .sessoes)) ?? nil).flatMap { $0 >= 0 ? $0 : nil }
         erro = ((try? c.decodeIfPresent(String.self, forKey: .erro)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         let windows = ((try? c.decodeIfPresent([Lenient<WorkerReading.QuotaWindow>].self, forKey: .janelas)) ?? nil)?.compactMap(\.value) ?? []
-        // Janela sem id nem nome não é janela real.
-        janelas = windows.filter { $0.id != nil || $0.nome != nil }
+        // Janela sem id nem nome não é janela real; `escopo` diferente de "modelo" é inválido pelo contrato.
+        janelas = windows.filter { ($0.id != nil || $0.nome != nil) && ($0.escopo == nil || $0.escopo == "modelo") }
     }
 }
 
 extension WorkerReading.QuotaWindow {
-    private enum CodingKeys: String, CodingKey { case id, nome, uso, reset }
+    private enum CodingKeys: String, CodingKey { case id, nome, uso, reset, escopo }
     public init(from decoder: Decoder) throws {
         self.init()
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        escopo = ((try? c.decodeIfPresent(String.self, forKey: .escopo)) ?? nil)?.nonEmpty
         id = ((try? c.decodeIfPresent(String.self, forKey: .id)) ?? nil)?.nonEmpty
         nome = ((try? c.decodeIfPresent(String.self, forKey: .nome)) ?? nil)?.nonEmpty
         uso = ((try? c.decodeIfPresent(Double.self, forKey: .uso)) ?? nil).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
@@ -168,7 +230,7 @@ extension WorkerReading.QuotaWindow {
     }
 }
 
-private extension String {
+extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
 
@@ -185,17 +247,22 @@ public struct WorkerSnapshot: Equatable, Sendable, Identifiable {
     public var connection: WorkerConnection?
     /// Apelido escolhido ao clicar no cartão.
     public var nickname: String?
-    /// Posição do widget que o cartão ocupa (o clique edita essa posição); nil fora das quatro posições.
+    /// Posição do widget que o cartão ocupa (o clique edita essa posição); nil fora das quatro posições e nos cartões
+    /// de um widget com escolha própria de máquinas (`WorkersSelection`), cujo clique usa o nome da máquina.
     public var position: Int?
     /// O NexoBar está tentando acordar este worker (ver `WakeMarks`).
     public var waking = false
     /// Contas de IA que o widget esconde neste PC, escolhidas ao clicar no cartão. Filtro de exibição: a leitura não muda.
     public var hiddenAccounts: Set<String> = []
+    /// Cor fixa de cada pessoa desta máquina (nome → índice da paleta), do `cores-usuarios.json`; pessoa fora do mapa é neutra.
+    public var userColors: [String: Int] = [:]
 
     /// Contas da leitura menos as ocultas, na ordem do coletor.
     public var visibleAccounts: [WorkerReading.Account] {
         (reading?.ia?.contas ?? []).filter { !hiddenAccounts.contains($0.cliente ?? "") }
     }
+    /// Seções da coluna do cartão (contas, usuários, volumes), na ordem em que aparecem.
+    public var columnSections: [CardSection] { CardSection.sections(for: self) }
     /// Falso só com todos os clientes conhecidos ocultos: aí a seção de contas some do cartão. Com algum cliente marcado,
     /// a seção fica, mesmo sem conta na leitura ("—").
     public var showsAccounts: Bool { !WorkerReading.IA.clients.allSatisfy(hiddenAccounts.contains) }
@@ -253,14 +320,15 @@ public enum WorkersTelemetry {
     /// Workers do coletor e o Mac, gravado pelo NexoBar no mesmo formato.
     public static func loadAll(workers: URL = defaultDirectory, app: URL = appDirectory, now: Date = Date()) -> [WorkerSnapshot] {
         let waking = WakeMarks.load(directory: app, now: now)
+        let colors = UserColorBook.load(directory: app)
         return (load(directory: workers).filter { $0.id != macID } + load(directory: app).filter { $0.id == macID })
-            .map { var w = $0; w.waking = waking.contains(w.id); return w }
+            .map { var w = $0; w.waking = waking.contains(w.id); w.userColors = colors.colors(for: w.id); return w }
     }
 
     public static func load(directory: URL = defaultDirectory) -> [WorkerSnapshot] {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         var ids = Set<String>()
-        for file in files where file.hasSuffix(".json") && file != WidgetLayoutConfig.fileName && file != WakeMarks.fileName {
+        for file in files where file.hasSuffix(".json") && file != WidgetLayoutConfig.fileName && file != WakeMarks.fileName && file != UserColorBook.fileName {
             ids.insert(file.hasSuffix(".estado.json") ? String(file.dropLast(12)) : String(file.dropLast(5)))
         }
         let decoder = JSONDecoder()
@@ -295,7 +363,7 @@ public enum WorkersTelemetry {
         for directory in [workers, app] {
             let files = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
             for name in files {
-                if name.hasSuffix(".estado.json") || name == WidgetLayoutConfig.fileName || name == WakeMarks.fileName {
+                if name.hasSuffix(".estado.json") || name == WidgetLayoutConfig.fileName || name == WakeMarks.fileName || name == UserColorBook.fileName {
                     let attributes = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(name).path)
                     let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
                     structural.append("\(name)@\(date)")
@@ -308,7 +376,9 @@ public enum WorkersTelemetry {
         let stale = all.filter { $0.isStale(at: now) }.map(\.id).sorted()
         structural.append("stale:" + stale.joined(separator: ","))
         let arranged = WorkersLayout.arrange(all, config: WidgetLayoutConfig.load(directory: app))
-        return Signatures(structural: structural.joined(separator: "|"), reading: displaySignature(arranged, now: now))
+        // O widget de uso por usuário mostra qualquer máquina que publique `usuarios`, também as fora das quatro posições.
+        let users = all.map { UsersWidget.displaySignature($0, now: now) }.filter { !$0.isEmpty }.joined(separator: "\n")
+        return Signatures(structural: structural.joined(separator: "|"), reading: displaySignature(arranged, now: now) + "\u{2}" + users)
     }
 
     /// Texto de tudo que `WorkerCard` (WorkersWidget.swift) exibe, em qualquer tamanho do widget: espelha as chamadas
@@ -336,6 +406,10 @@ public enum WorkersTelemetry {
         f += [WorkerFormat.percent(r.ssd?.ativo), WorkerFormat.temperature(r.ssd?.temp), WorkerFormat.gigabytes(r.ssd?.livre_gb),
               WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs) ?? "-"]
         f += [WorkerFormat.gigabytes(r.ram?.usada_gb), WorkerFormat.gigabytes(r.ram?.displayTotal), WorkerFormat.gigabytes(r.ram?.swap_gb), WorkerFormat.fans(r.ventoinhas_rpm)]
+        f += columnSignature(w, r, stale: stale)
+        f.append(CardLines.signature(r))
+        f.append(ContainerLines.signature(r))
+        f.append(PCDisks.signature(r, stale: stale))
         f += r.topProcesses.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.percent($0.cpu))" }
         f.append(r.topGPU.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.megabytesAsGB($0.vram_mb))" } ?? "-")
         f += [WorkerFormat.queueItem(id: w.id, fila: r.fila, now: now) ?? "-",
@@ -343,14 +417,27 @@ public enum WorkersTelemetry {
               WorkerFormat.shutdown(id: w.id, fila: r.fila, now: now, next24h: true) ?? "-",
               WorkerFormat.shutdown(id: w.id, fila: r.fila, now: now, short: true, next24h: true) ?? "-"]
         f.append(WorkerFormat.time(w.sampledAt))
-        f.append(w.id == macID ? WorkerFormat.count(r.claude_sessoes) : WorkerFormat.uptime(r.uptime_s))
+        f.append(WorkerFormat.uptime(r.uptime_s))
         for account in w.visibleAccounts {
             let dimmed = stale || WorkerFormat.aiStale(account, now: now)
-            let quotas = account.janelas.isEmpty ? (account.erro ?? WorkerFormat.missing)
-                : WorkerFormat.aiQuotas(account, now: now).map { "\($0.text)/\($0.level)" }.joined(separator: ",")
-            f.append("ia:\(account.cliente ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(dimmed)|\(quotas)")
+            let lines = WorkerFormat.accountLines(account, now: now)
+            let state = account.accountWindows.isEmpty ? (account.erro ?? WorkerFormat.missing) : lines.signature
+            f.append("ia:\(account.cliente ?? "-")|\(account.id ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(account.isDesktop)|\(dimmed)|\(state)")
         }
         return f.joined(separator: "\u{1}")
+    }
+
+    /// O que as seções de usuários e volumes exibem. A tabela já vem ordenada: a ordem dos itens publicados não conta.
+    private static func columnSignature(_ w: WorkerSnapshot, _ r: WorkerReading, stale: Bool) -> [String] {
+        var f = ["sec:" + w.columnSections.map(\.rawValue).joined(separator: ",")]
+        if let users = r.usuarios {
+            f.append("usr:\(UserRanking.windowText(users.janela_s) ?? "-")")
+            f.append(UserTable.signature(UserTable.make(r, colors: w.userColors)))
+        }
+        if let volumes = r.volumes {
+            f.append("vol:" + volumes.map { "\($0.nome)=\(WorkerFormat.volumeSpace($0))|\(WorkerFormat.volumeShort($0))|\(stale ? "-" : "\(QuotaLevel(volumePercent: $0.usedPercent))")" }.joined(separator: ","))
+        }
+        return f
     }
 
     /// Decide se o app pede `reloadTimelines`. `previous` é a assinatura da última recarga pedida (nil: nunca pediu).
@@ -436,11 +523,15 @@ public struct WidgetLayoutConfig: Codable, Equatable, Sendable {
         guard ordem.indices.contains(position) else { return }
         if let worker, let other = ordem.firstIndex(of: worker), other != position { ordem[other] = ordem[position] }
         ordem[position] = worker
-        if let worker {
-            let trimmed = nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            apelidos[worker] = trimmed.isEmpty ? nil : trimmed
-            if let hiddenAccounts { contasOcultas[worker] = Self.normalizedHidden(hiddenAccounts) }
-        }
+        if let worker { update(worker: worker, nickname: nickname, hiddenAccounts: hiddenAccounts) }
+    }
+
+    /// Apelido e contas ocultas de um PC, sem mexer na ordem das posições. Valem para todos os widgets. Apelido vazio volta
+    /// ao nome original; `hiddenAccounts` nil não mexe nas contas ocultas, e conjunto vazio volta a mostrar todas.
+    public mutating func update(worker: String, nickname: String?, hiddenAccounts: Set<String>? = nil) {
+        let trimmed = nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        apelidos[worker] = trimmed.isEmpty ? nil : trimmed
+        if let hiddenAccounts { contasOcultas[worker] = Self.normalizedHidden(hiddenAccounts) }
     }
 }
 
@@ -451,7 +542,6 @@ public enum WorkersLayout {
     /// pasta (máquina que saiu, arquivo arquivado) é ignorado só na exibição: a posição volta ao automático e o `posicoes.json`
     /// não muda, então o PC que voltar reocupa a posição. Os apelidos e as contas ocultas valem para o PC onde ele estiver.
     public static func arrange(_ workers: [WorkerSnapshot], config: WidgetLayoutConfig) -> [WorkerSnapshot] {
-        func rank(_ w: WorkerSnapshot) -> (Int, String) { (w.id == WorkersTelemetry.macID ? 0 : 1, w.id) }
         var remaining = workers.sorted { rank($0) < rank($1) }
         let order = presentOrder(config.ordem, present: Set(workers.map(\.id)))
         let chosen = Set(order.compactMap { $0 })
@@ -469,6 +559,9 @@ public enum WorkersLayout {
         }
         return (result + remaining).map { var w = $0; w.nickname = config.apelidos[w.id]; w.hiddenAccounts = config.hiddenAccounts(of: w.id); return w }
     }
+
+    /// Ordem automática: o Mac primeiro, depois os workers em ordem alfabética.
+    static func rank(_ w: WorkerSnapshot) -> (Int, String) { (w.id == WorkersTelemetry.macID ? 0 : 1, w.id) }
 
     /// `ordem` sem os ids que não estão em `present`: a posição desses fica automática (nil).
     static func presentOrder(_ ordem: [String?], present: Set<String>) -> [String?] {
@@ -506,16 +599,24 @@ public enum QuotaLevel: Equatable, Sendable {
     }
 }
 
+extension QuotaLevel {
+    /// Volume: 90% ou mais ocupado é crítico (vermelho), 80% ou mais é alerta (laranja).
+    public init(volumePercent percent: Double?) {
+        guard let percent, percent.isFinite else { self = .normal; return }
+        self = percent >= 90 ? .critical : percent >= 80 ? .warning : .normal
+    }
+}
+
 /// Textos em pt-BR; leitura ausente vira "—".
 public enum WorkerFormat {
     public static let missing = "—"
-    private static func number(_ value: Double, digits: Int) -> String {
+    static func number(_ value: Double, digits: Int) -> String {
         let f = NumberFormatter()
         f.locale = Locale(identifier: "pt_BR"); f.numberStyle = .decimal
         f.minimumFractionDigits = 0; f.maximumFractionDigits = digits
         return f.string(from: NSNumber(value: value)) ?? missing
     }
-    private static func valid(_ value: Double?) -> Double? { value.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }
+    static func valid(_ value: Double?) -> Double? { value.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }
     public static func percent(_ v: Double?) -> String { valid(v).map { "\(Int($0.rounded()))%" } ?? missing }
     public static func temperature(_ v: Double?) -> String { valid(v).map { "\(Int($0.rounded()))°" } ?? missing }
     public static func gigabytes(_ v: Double?, digits: Int = 1) -> String { valid(v).map { number($0, digits: $0 >= 100 ? 0 : digits) } ?? missing }
@@ -524,10 +625,18 @@ public enum WorkerFormat {
     /// Mesmo formato do disco no Windows: uma unidade para o par, "L 1,2 E 0,4 MB/s".
     public static func rates(read: Double?, write: Double?) -> String? {
         guard let read = valid(read), let write = valid(write) else { return nil }
-        let mega = max(read, write) >= 1_048_576, unit: Double = mega ? 1_048_576 : 1024
-        func f(_ v: Double) -> String { number(v / unit, digits: mega && v / unit < 10 ? 1 : 0) }
-        return "L \(f(read)) E \(f(write)) \(mega ? "MB/s" : "KB/s")"
+        let mega = max(read, write) >= 1_048_576
+        return "L \(rateNumber(read, mega: mega)) E \(rateNumber(write, mega: mega)) \(mega ? "MB/s" : "KB/s")"
     }
+    static func rateNumber(_ v: Double, mega: Bool) -> String {
+        let scaled = v / (mega ? 1_048_576 : 1024)
+        return number(scaled, digits: mega && scaled < 10 ? 1 : 0)
+    }
+    /// Quantidades de processos de CPU que o rodapé tenta, do máximo a zero (tenta a maior que cabe). Nunca é vazia; máximo negativo vale 0.
+    public static func footerProcessCounts(maximum: Int) -> [Int] {
+        Array((0...max(0, maximum)).reversed())
+    }
+
     /// Tempo ligado, do maior para o menor par de unidades: "42 min", "5h 12min", "3d 4h".
     public static func uptime(_ v: Double?) -> String {
         guard let s = valid(v).map({ Int($0) }) else { return missing }
@@ -535,6 +644,16 @@ public enum WorkerFormat {
         if d > 0 { return "\(d)d \(h)h" }
         if h > 0 { return "\(h)h \(m)min" }
         return "\(m) min"
+    }
+    /// Sessões abertas da conta, à direita da segunda linha: "15 sessões", "1 sessão"; zero ou ausente não mostra nada.
+    public static func sessionsText(_ n: Int?) -> String? {
+        guard let n, n > 0 else { return nil }
+        return n == 1 ? "1 sessão" : "\(n) sessões"
+    }
+    /// Para o VoiceOver: "15 sessões abertas", "1 sessão aberta".
+    public static func sessionsSpoken(_ n: Int?) -> String? {
+        guard let n, n > 0 else { return nil }
+        return n == 1 ? "1 sessão aberta" : "\(n) sessões abertas"
     }
     public static func count(_ v: Int?) -> String { v.flatMap { $0 >= 0 ? "\($0)" : nil } ?? missing }
     /// VRAM em GB com uma casa, para caber junto dos watts: "1,2/6 GB".
@@ -629,7 +748,7 @@ public enum WorkerFormat {
     }
 
     /// Janela de conta, como as da barra: sessão (ou principal) primeiro, semanal (ou secundária) depois.
-    private static func accountSlot(_ w: WorkerReading.QuotaWindow) -> Int? {
+    static func accountSlot(_ w: WorkerReading.QuotaWindow) -> Int? {
         switch windowLabel(w) {
         case "5h", "princ": return 0
         case "sem", "sec": return 1
@@ -637,33 +756,6 @@ public enum WorkerFormat {
         case let label where w.id == nil && label.hasPrefix("secund"): return 1
         default: return nil
         }
-    }
-
-    /// Um limite da conta: texto ("28%·1h14m") e nível de cor da barra.
-    public struct AIQuota: Equatable, Sendable {
-        public var text: String
-        public var level: QuotaLevel
-        public init(text: String, level: QuotaLevel) { self.text = text; self.level = level }
-    }
-
-    /// Limites de uma conta no formato da barra do Mac: % usado e tempo detalhado até o reset, sem rótulo ("28%·1h14m").
-    /// Com janelas de conta (sessão e semanal), só elas aparecem, sessão primeiro; sem a de sessão, só a semanal.
-    /// Sem janela de conta (créditos e bônus do Kiro, janela desconhecida), as duas primeiras levam o rótulo curto ("créd 40%").
-    public static func aiQuotas(_ account: WorkerReading.Account, now: Date) -> [AIQuota] {
-        func quota(_ w: WorkerReading.QuotaWindow, label: String?) -> AIQuota {
-            let time = remaining(reset: w.reset, now: now, detailed: true).map { "·\($0)" } ?? ""
-            return AIQuota(text: (label.map { "\($0) " } ?? "") + quotaPercent(w.uso) + time, level: QuotaLevel(percent: w.uso))
-        }
-        var slots: [Int: WorkerReading.QuotaWindow] = [:]
-        for w in account.janelas { if let slot = accountSlot(w), slots[slot] == nil { slots[slot] = w } }
-        if !slots.isEmpty { return slots.keys.sorted().compactMap { slots[$0] }.map { quota($0, label: nil) } }
-        return account.janelas.prefix(2).map { quota($0, label: windowLabel($0)) }
-    }
-
-    /// Linha dos limites em texto: "28%·1h14m  100%·1d4h". Sem janelas, "—".
-    public static func aiWindows(_ account: WorkerReading.Account, now: Date) -> String {
-        let parts = aiQuotas(account, now: now).map(\.text)
-        return parts.isEmpty ? missing : parts.joined(separator: "  ")
     }
 
     /// Nome do cliente para a linha da conta.

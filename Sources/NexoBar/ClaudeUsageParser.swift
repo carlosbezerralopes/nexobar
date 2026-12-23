@@ -184,7 +184,11 @@ enum ClaudeUsageParser {
             guard seen.insert(section.id).inserted else { throw AIReadError.malformed }
             let candidates = section.lines.filter { $0.lowercased().hasSuffix("used") && $0.contains("%") }
             guard candidates.count <= 1 else { throw AIReadError.malformed }
-            guard let line = candidates.first else { continue }
+            // A seção geral presente e sem percentual legível é erro: o app mantém a última leitura boa.
+            guard let line = candidates.first else {
+                if section.id == "weekly_all" { throw AIReadError.malformed }
+                continue
+            }
             guard let used = percent(line) else { throw AIReadError.malformed }
             let resets = section.lines.filter { $0.hasPrefix("Resets ") }
             let reset = resets.count == 1 ? resetDate(resets[0], weekly: section.weekly, now: now) : nil
@@ -198,7 +202,10 @@ enum ClaudeUsageParser {
                                          source: "Claude Code · /usage · consulta pela sessão existente")
     }
 
-    private static func heading(_ line: String) -> Section? {
+    /// O Claude Code 2.1.357 acrescenta ` · <texto>` ao título ("Current week (all models) · Up to 2x"). O sufixo não entra
+    /// no nome nem no id.
+    private static func heading(_ rawLine: String) -> Section? {
+        let line = capture(#"^(Current session|Current week \([^\r\n()]+\))(?: · [^\r\n]{1,64})?$"#, rawLine)?.first ?? rawLine
         if line == "Current session" { return Section(id: "session", name: "Sessão", weekly: false) }
         guard let scope = capture(#"^Current week \(([^\r\n()]+)\)$"#, line)?.first,
               scope.count <= 64 else { return nil }

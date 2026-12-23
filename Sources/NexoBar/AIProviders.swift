@@ -1,4 +1,5 @@
 import Foundation
+import WorkersTelemetry
 import Darwin
 import CoreFoundation
 
@@ -177,7 +178,17 @@ enum AIUsageParser {
     static func codexPlan(_ raw: String) -> String? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, value.count <= 30, value.lowercased() != "unknown" else { return nil }
+        // Os nomes do próprio Codex: prolite = Pro 100, pro = Pro 200, promax = Pro 500.
+        if let name = WorkerReading.Account.codexPlanName(value) { return name }
         return value.prefix(1).uppercased() + value.dropFirst()
+    }
+    /// Nome do modelo de um `weekly_scoped` do cache: `scope.model.display_name`, senão `scope_key`; vazio ou longo demais é sem modelo.
+    static func scopedModel(_ entry: [String: Any]) -> String? {
+        let scope = entry["scope"] as? [String: Any]
+        let name = ((scope?["model"] as? [String: Any])?["display_name"] as? String) ?? (entry["scope_key"] as? String)
+        guard let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty, trimmed.count <= 60,
+              !trimmed.contains(where: \.isNewline) else { return nil }
+        return trimmed
     }
     static func claude(_ data: Data, capturedAt: Date, now: Date) throws -> IndicatorReading {
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw AIReadError.malformed }
@@ -193,8 +204,17 @@ enum AIUsageParser {
         var windows: [QuotaWindow] = []
         var seen = Set<String>()
         for entry in obj["limits"] as? [[String: Any]] ?? [] {
-            guard let kind = entry["kind"] as? String, !kind.isEmpty, kind.count <= 100,
-                  let used = number(entry["percent"]), seen.insert(canonical(kind)).inserted else { continue }
+            guard let kind = entry["kind"] as? String, !kind.isEmpty, kind.count <= 100, let used = number(entry["percent"]) else { continue }
+            // Limite semanal de um modelo: o cache o traz como `weekly_scoped` com o modelo em `scope.model.display_name` (ou
+            // `scope_key`). Vira a mesma janela que o `/usage` gera (`weekly_model_<modelo>`, "Semanal · <Modelo>"); modelos
+            // diferentes entram todos. Sem modelo, fica como `weekly_scoped` (um só), que o widget não mostra.
+            if kind == "weekly_scoped", let model = scopedModel(entry), let slug = MacTelemetry.modelSlug(model) {
+                let id = "weekly_model_" + slug
+                guard seen.insert(id).inserted else { continue }
+                windows.append(QuotaWindow(name: "Semanal · " + model, usedPercent: used, resetsAt: date(entry["resets_at"]), id: id, durationMinutes: 10080))
+                continue
+            }
+            guard seen.insert(canonical(kind)).inserted else { continue }
             windows.append(QuotaWindow(name: label(kind), usedPercent: used, resetsAt: date(entry["resets_at"]), id: kind, durationMinutes: duration(kind)))
         }
         let legacy = ["five_hour", "seven_day", "seven_day_sonnet", "seven_day_opus"] + obj.keys.filter { $0.hasPrefix("seven_day_") && !["seven_day_sonnet", "seven_day_opus"].contains($0) }.sorted()

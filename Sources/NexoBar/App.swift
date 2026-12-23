@@ -610,7 +610,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         }
     }
 
-    /// Clique num cartão do widget: nexobar://workers/posicao/<n>; no widget da fila, nexobar://fila lê a fila na hora. O handler de Apple Event é explícito porque o
+    /// Clique num cartão do widget: nexobar://workers/posicao/<n> (ordem do app) ou nexobar://workers/maquina/<nome> (widget com
+    /// escolha própria de máquinas); no widget da fila, nexobar://fila lê a fila na hora. O handler de Apple Event é explícito porque o
     /// `application(_:open:)` não recebeu o URL com o NSApplication montado à mão no `main`.
     @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
         guard let text = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let url = URL(string: text) else { return }
@@ -619,12 +620,17 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
     private func openURLs(_ urls: [URL]) {
         if urls.contains(where: { $0.scheme == "nexobar" && $0.host == "fila" }) { queueWidget.refresh() }
-        for url in urls where url.scheme == "nexobar" && url.host == "workers" {
-            let parts = url.pathComponents.filter { $0 != "/" }
-            if parts.count == 2, parts[0] == "posicao", let position = Int(parts[1]), (0..<WidgetLayoutConfig.positions).contains(position) {
-                // A posição clicada abre a página Widgets das configurações (plano, seção 5).
+        for url in urls {
+            // A posição ou a máquina clicada abre a página Widgets das configurações (plano, seção 5).
+            switch WorkersDeepLink.parse(url) {
+            case .position(let position):
                 settingsNavigation.openWidget(position: position)
                 openSettings(page: .widgets)
+            case .machine(let id):
+                settingsNavigation.openWidget(machine: id)
+                openSettings(page: .widgets)
+            case nil:
+                break
             }
         }
     }

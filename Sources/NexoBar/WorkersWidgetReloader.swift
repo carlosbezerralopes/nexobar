@@ -26,7 +26,13 @@ final class WorkersWidgetReloader {
     func reload() {
         lastSignatures = nil
         lastReload = nil
+        reloadWidgets()
+    }
+
+    /// Os widgets que leem a pasta dos workers recarregam juntos: o dos cartões e o do uso por usuário.
+    private func reloadWidgets() {
         WidgetCenter.shared.reloadTimelines(ofKind: WorkersTelemetry.widgetKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: UsersWidget.widgetKind)
     }
 
     private func tick() {
@@ -37,6 +43,8 @@ final class WorkersWidgetReloader {
         queue.async {
             try? mac.write(hardware: snapshot, now: Date())
             let now = Date()
+            // Cor fixa por pessoa: o app atribui e grava (só quando há pessoa nova ou a data tem mais de um dia); a extensão só lê.
+            UserColorBook.sync(workers: WorkersTelemetry.loadAll(now: now), now: now)
             let signatures = WorkersTelemetry.signatures(now: now)
             Task { @MainActor in
                 self.writing = false
@@ -45,7 +53,7 @@ final class WorkersWidgetReloader {
                 guard WorkersTelemetry.shouldReload(previous: self.lastSignatures, current: signatures, lastReload: self.lastReload, now: now) else { return }
                 self.lastSignatures = signatures
                 self.lastReload = now
-                WidgetCenter.shared.reloadTimelines(ofKind: WorkersTelemetry.widgetKind)
+                self.reloadWidgets()
             }
         }
     }

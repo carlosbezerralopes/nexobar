@@ -5,10 +5,10 @@ O projeto prioriza **não acessar credenciais, não iniciar login e não procura
 | Provedor | Fonte atual | Diferença intencional do fork |
 |---|---|---|
 | Claude Mac/Windows0.3.1 | /usage nativo em PTY/ConPTY temporário, pasta configurada já confiável | Sem cache Desktop, Keychain, endpoint próprio ou inferência. Nunca /usage via -p. Pedido de confiança/login aborta. Windows requer claude.exe nativo; consulta física pendente. |
-| Codex | CLI `account/rateLimits/read` | Sem leitura direta de auth.json ou fallback de snapshot em falhas. |
+| Codex | CLI `account/rateLimits/read` | Sem leitura direta de auth.json ou fallback de snapshot em falhas. O plano usa os nomes do Codex: `prolite` = Pro 100, `pro` = Pro 200, `promax` = Pro 500. |
 | Kiro | Mac e Windows: ACP v3 `_kiro/account/getUsage`, fallback para `/usage` v2 não interativo. No Windows, o ACP ainda não teve validação nativa | Sem token SQLite, chamada própria a GetUsageLimits ou recuperação por outra credencial. O ACP nunca abre sessão nem envia prompt. Autenticação, limite de consultas e timeout não acionam o fallback. |
 | Copilot | `gh api` pela sessão da CLI | Sem exportar token nem ler hosts.yml. |
-| Antigravity | CLI `agy --print /usage` não interativa (Mac e Windows, 0.7.2) | Sem bridge do IDE/captura de CSRF ou outra identidade. |
+| Antigravity | CLI `agy --print /usage` não interativa (Mac e Windows, 0.7.2); no Mac, a conta pelo `agy login --status` | Sem bridge do IDE/captura de CSRF ou outra identidade. O `--status` só roda depois de uma leitura boa, com timeout de 10 s, e só o e-mail mascarado é guardado (1 h). O `agy` 1.6.2 não informa o plano. Outro comando em `--print` vira prompt e gasta cota: não use. |
 | Cursor, Grok, OpenCode Go, GLM | Indisponíveis neste modo | Leitores e parsers removidos do código. Os indicadores ficam na lista, desligados, sem fonte. Não se presume que estejam deslogados. |
 
 Contas extras do Claude (Rust): o C# só aceita a pasta candidata com `.credentials.json`; o Rust aceita qualquer pasta cujo `.claude.json` traga a identidade, porque a política acima proíbe tocar em credenciais. Uma pasta deslogada entra na lista e a consulta dela falha como indisponível. Registradas e descobertas somam no máximo 8, como no C#.
@@ -17,7 +17,7 @@ Os parsers puros preservam percentuais utilizados, janelas, renovação e quanti
 
 ## Janelas realmente disponíveis
 
-A barra apresenta somente as janelas de conta informadas pelo cliente. Janelas por modelo não assumem o lugar de sessão/semanal. Uma janela semanal única ocupa uma única linha, mesmo com preferência de duas linhas. Se o plano passar a informar uma sessão e uma semanal, ambas reaparecem no layout escolhido. Não é uma regra fixa sobre assinatura ou duração: a decisão acompanha cada resposta.
+A barra apresenta somente as janelas de conta informadas pelo cliente. Janelas por modelo não assumem o lugar de sessão/semanal. O `mac.json` as publica à parte (`escopo: "modelo"`) e o widget dos workers as mostra numa linha própria abaixo da cota da conta, só com altura; a barra de menus não muda. Uma janela semanal única ocupa uma única linha, mesmo com preferência de duas linhas. Se o plano passar a informar uma sessão e uma semanal, ambas reaparecem no layout escolhido. Não é uma regra fixa sobre assinatura ou duração: a decisão acompanha cada resposta.
 
 Se nenhum dado for obtido, aparece apenas indisponibilidade, sem duas linhas artificiais. Tempo restante usa o reset informado e não confirma renovação sozinho. Cliques continuam abrindo apenas os detalhes do provedor escolhido.
 

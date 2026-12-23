@@ -14,6 +14,7 @@ Personalizar… → Contas de IA → Pastas das CLIs. Claude exige pasta existen
 - A flag composta CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC é retirada do ambiente do filho: o teste com ela falhou; sem ela o /usage retornou as cotas. Updater e abertura de navegador são desabilitados por processo.
 - Até45s, saída limitada512KiB e mantida somente em memória. O emulador de terminal acompanha apagamentos/redesenhos; não concatena primeiro valor em cache com resultado final.
 - Só são interpretados blocos Current session / Current week. Estatísticas de tokens, contribuições, prompts e links de sessão não são persistidos. Janelas por modelo ficam no detalhe.
+- O título aceita o sufixo opcional ` · <texto>` (o Claude Code 2.1.357 escreve "Current week (all models) · Up to 2x"). O sufixo não entra no nome nem no id, e a linha `Resets … · day 7 of 7` continua lida. A seção geral ("all models") presente e sem percentual legível é erro: o app mantém a última leitura boa.
 - Reset usa o horário e fuso apresentados pela CLI, com precisão de minuto. Se não for reconhecido, não se inventa um intervalo5h/7d. Zero precisa ser explícito.
 - Ao terminar, o grupo próprio é encerrado e reaproveitamento de snapshots após erro é proibido. Fechar o aplicativo encerra seus subprocessos registrados.
 
