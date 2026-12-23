@@ -639,20 +639,22 @@ struct WorkerCard: View {
         .opacity(dimmed ? 0.45 : 1))
         guard fit.compact, account.conta == nil || account.plano == nil, let main = lines.main else { return twoLines }
         func one(sessions: Bool, time: String?) -> AnyView {
+            // Cada texto tem o seu `fixedSize`; o HStack não, para o `Spacer` empurrar o tempo (e o número) até a borda direita.
             AnyView(HStack(spacing: 3) {
                 AIMark(client: account.cliente, size: Self.markSize)
-                if let plan = account.plano { Text(plan).font(.system(size: 9, weight: .semibold)) }
-                if let label = account.conta { Text(label).font(.system(size: 9)).foregroundStyle(.secondary) }
-                if account.isDesktop { Text("Desktop").font(.system(size: 9)).foregroundStyle(.secondary) }
-                mainLeft(lines, short: true, colored: !dimmed).font(.system(size: 9).monospacedDigit())
+                if let plan = account.plano { Text(plan).font(.system(size: 9, weight: .semibold)).fixedSize() }
+                if let label = account.conta { Text(label).font(.system(size: 9)).foregroundStyle(.secondary).fixedSize() }
+                if account.isDesktop { Text("Desktop").font(.system(size: 9)).foregroundStyle(.secondary).fixedSize() }
+                mainLeft(lines, short: true, colored: !dimmed).font(.system(size: 9).monospacedDigit()).fixedSize()
                 Spacer(minLength: 4)
-                if let time { Text(time).font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary) }
+                // O número vem antes do tempo: o tempo fica na mesma borda direita das contas em duas linhas.
                 if sessions, let count = lines.sessionsText {
-                    Text(count).font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary)
-                        .accessibilityLabel(Text(verbatim: lines.sessionsSpoken ?? count))
+                    Text(count).font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                        .padding(.trailing, 3).accessibilityLabel(Text(verbatim: lines.sessionsSpoken ?? count))
                 }
+                if let time { Text(time).font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary).fixedSize() }
             }
-            .lineLimit(1).fixedSize().opacity(dimmed ? 0.45 : 1))
+            .lineLimit(1).opacity(dimmed ? 0.45 : 1))
         }
         return AnyView(ViewThatFits(in: .horizontal) {
             one(sessions: true, time: main.time)
