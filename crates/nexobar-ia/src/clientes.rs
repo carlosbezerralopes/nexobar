@@ -3,6 +3,9 @@
 //!
 //! Regras herdadas do `AGENTS.md` e dos clientes Swift e C#:
 //! - só a sessão que a CLI já tem; nada de login, de chave ou de prompt ao modelo;
+//! - o Antigravity tem um segundo comando, `agy login --status`, só para a conta. Ele roda
+//!   depois de uma leitura boa do `/usage`, com cache na memória (1 h com conta, 5 min sem);
+//!   nunca outro comando em `agy --print`, que viraria prompt e gastaria cota;
 //! - recusa de login, limite de consultas, prazo esgotado e saída grande **não** tentam outro
 //!   caminho; só resposta malformada, sem cota ou falha de E/S derruba o Kiro ACP para o v2;
 //! - o v2 roda `chat --agent-engine v2 --no-interactive /usage`, que imprime o `/usage` local.
@@ -11,6 +14,7 @@
 //!   tem conta e nunca abre processo.
 
 use crate::atividade;
+use crate::contagem::{CacheCodex, ClienteContado, EntradaCodex, sessoes_cli, sessoes_codex};
 use crate::erro::Erro;
 use crate::janelas::janelas_do_contrato;
 use crate::localizar::{Executavel, Localizador};
@@ -24,13 +28,19 @@ use nexobar_motor::{Atividade, ContaAlvo, Falha, LeituraIa, Provedor};
 use serde_json::json;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Prazo de uma consulta.
 pub const TEMPO_PADRAO: Duration = Duration::from_secs(20);
 /// Prazo do `agy`, que demora mais para abrir (o cliente do Mac usa 70 s).
 pub const TEMPO_ANTIGRAVITY: Duration = Duration::from_secs(70);
+/// Prazo de `agy login --status`, a consulta da conta (teto, mesmo com prazo maior no provedor).
+pub const TEMPO_CONTA: Duration = Duration::from_secs(10);
+/// Validade, em segundos, de uma conta achada no cache.
+const VALIDADE_CONTA_ACHADA: i64 = 3600;
+/// Validade, em segundos, de uma conta ausente no cache.
+const VALIDADE_CONTA_AUSENTE: i64 = 300;
 
 const VERSAO: &str = env!("CARGO_PKG_VERSION");
 
@@ -41,7 +51,7 @@ pub enum Cliente {
     Codex,
     /// `kiro-cli acp` (v3) e, na queda, `kiro-cli chat` (v2).
     Kiro,
-    /// `agy --print /usage`.
+    /// `agy --print /usage` (cota) e, depois dela, `agy login --status` (conta).
     Antigravity,
     /// `gh api copilot_internal/user`.
     Copilot,
@@ -104,6 +114,8 @@ pub mod argumentos {
     pub const KIRO_V2: [&str; 5] = ["chat", "--agent-engine", "v2", "--no-interactive", "/usage"];
     /// `agy`.
     pub const ANTIGRAVITY: [&str; 2] = ["--print", "/usage"];
+    /// `agy`, só a conta: não abre navegador nem usa o modelo. Saída 0 com login, 1 sem.
+    pub const ANTIGRAVITY_CONTA: [&str; 2] = ["login", "--status"];
     /// `gh`.
     pub const COPILOT: [&str; 10] = [
         "api",
@@ -173,8 +185,15 @@ pub struct ProvedorCli {
     pasta_base: PathBuf,
     /// `codex.pasta_trabalho` do último `servico.json` que o motor mostrou.
     pasta_codex: Mutex<Option<PathBuf>>,
+    /// Conta mascarada do Antigravity e o instante da consulta (`None`: ausente). Só guarda o
+    /// valor já mascarado.
+    conta_cache: Mutex<Option<(Option<String>, i64)>>,
     /// Home e lista de processos para a atividade (R2e). Sem isso, o provedor não informa atividade.
     atividade: Option<(PathBuf, Arc<dyn Processos>)>,
+    /// Raiz do `/proc` para a contagem de sessões do Codex: `/proc` no Linux, nada nos outros.
+    raiz_proc: Option<PathBuf>,
+    /// Classe e último turno das conversas do Codex, para a contagem não reler arquivo a cada 10 s.
+    cache_codex: Mutex<CacheCodex>,
 }
 
 impl ProvedorCli {
@@ -186,8 +205,19 @@ impl ProvedorCli {
             tempo: cliente.tempo(),
             pasta_base: std::env::temp_dir().join("NexoBar").join("quota-clients"),
             pasta_codex: Mutex::new(None),
+            conta_cache: Mutex::new(None),
             atividade: None,
+            raiz_proc: cfg!(target_os = "linux").then(|| PathBuf::from("/proc")),
+            cache_codex: Mutex::new(CacheCodex::default()),
         }
+    }
+
+    /// Troca a raiz do `/proc` da contagem do Codex (`None`: leitura por arquivos de sessão). Os
+    /// testes usam uma pasta sintética.
+    #[must_use]
+    pub fn com_raiz_proc(mut self, raiz: Option<PathBuf>) -> Self {
+        self.raiz_proc = raiz;
+        self
     }
 
     /// Liga a leitura da atividade das sessões locais em `home`.
@@ -246,6 +276,37 @@ impl ProvedorCli {
 
     fn texto(&self, args: &[&str]) -> Result<String, Fracasso> {
         Ok(rodar_texto(&self.chamada(args)?, self.tempo)?)
+    }
+
+    /// Trava do cache da conta. Um lock envenenado não derruba a leitura: o valor guardado segue.
+    fn trava_conta(&self) -> MutexGuard<'_, Option<(Option<String>, i64)>> {
+        self.conta_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Conta mascarada do Antigravity: `agy login --status`, com cache de 1 h (conta achada) ou
+    /// 5 min (ausente). Falha, prazo e saída 1 dão `None`. A trava não fica presa durante o processo.
+    fn conta_antigravity(&self, agora: i64) -> Option<String> {
+        let guardada = self.trava_conta().clone();
+        if let Some((conta, em)) = guardada {
+            let validade = if conta.is_some() {
+                VALIDADE_CONTA_ACHADA
+            } else {
+                VALIDADE_CONTA_AUSENTE
+            };
+            if (0..validade).contains(&(agora - em)) {
+                return conta;
+            }
+        }
+        let prazo = self.tempo.min(TEMPO_CONTA);
+        let conta = self
+            .chamada(&argumentos::ANTIGRAVITY_CONTA)
+            .ok()
+            .and_then(|c| rodar_texto(&c, prazo).ok())
+            .and_then(|saida| antigravity::conta_mascarada(&saida));
+        *self.trava_conta() = Some((conta.clone(), agora));
+        conta
     }
 
     fn rpc(&self, args: &[&str], troca: &Troca) -> Result<String, Fracasso> {
@@ -338,14 +399,29 @@ impl Provedor for ProvedorCli {
     }
 
     fn consultar(&self, _conta: &ContaAlvo, agora: i64) -> Result<LeituraIa, Falha> {
-        let leitura = self.ler(agora).map_err(Fracasso::para_falha)?;
+        let leitura = match self.ler(agora) {
+            Ok(l) => l,
+            Err(f) => {
+                // Sessão recusada: o login pode ter mudado, então a conta guardada não vale mais.
+                if self.cliente == Cliente::Antigravity && f == Fracasso::Parser(Erro::Autenticacao)
+                {
+                    *self.trava_conta() = None;
+                }
+                return Err(f.para_falha());
+            }
+        };
         let janelas = janelas_do_contrato(&leitura, true);
         if janelas.is_empty() {
             return Err(Falha::indisponivel("Cliente sem janelas de cota"));
         }
+        // A conta só é consultada depois de uma leitura boa de cota. Falha dela mantém a cota.
+        let conta = match self.cliente {
+            Cliente::Antigravity => self.conta_antigravity(agora),
+            _ => None,
+        };
         Ok(LeituraIa {
             chave: None,
-            conta: None,
+            conta,
             plano: leitura.plano,
             origem: Some("cli".to_string()),
             janelas,
@@ -367,6 +443,38 @@ impl Provedor for ProvedorCli {
             Cliente::Copilot => None,
         };
         resumo?.para_contrato()
+    }
+
+    fn sessoes(&self, agora: i64) -> Vec<(String, i64)> {
+        let Some((home, processos)) = self.atividade.as_ref() else {
+            return Vec::new();
+        };
+        let procs = processos.listar();
+        let servico = std::process::id();
+        let n = match self.cliente {
+            Cliente::Codex => {
+                let mut cache = self
+                    .cache_codex
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                sessoes_codex(
+                    &EntradaCodex {
+                        home,
+                        procs: &procs,
+                        raiz_proc: self.raiz_proc.as_deref(),
+                        agora,
+                        servico,
+                    },
+                    &mut cache,
+                )
+            }
+            Cliente::Kiro => sessoes_cli(ClienteContado::Kiro, &procs, servico),
+            Cliente::Antigravity => sessoes_cli(ClienteContado::Antigravity, &procs, servico),
+            Cliente::Copilot => None,
+        };
+        n.map(|n| (self.cliente.nome().to_string(), n))
+            .into_iter()
+            .collect()
     }
 }
 

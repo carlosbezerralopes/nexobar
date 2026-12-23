@@ -4,7 +4,7 @@
 //! único extent do volume; o tempo ativo vem de `IOCTL_DISK_PERFORMANCE`; a capacidade soma os
 //! volumes com letra. `discos[].nome` é a letra com dois-pontos (`C:`).
 
-use nexobar_contrato::atual::{Disco, Ssd};
+use nexobar_contrato::atual::{Disco, Ssd, Volume as VolumeAtual};
 use nexobar_contrato::medida::Medida;
 use nexobar_contrato::nulavel::Nulavel;
 
@@ -54,7 +54,7 @@ pub fn atividade(antes: &Contadores, depois: &Contadores) -> Option<Atividade> {
 }
 
 /// Um volume com letra.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Volume {
     /// Número do disco físico (`PhysicalDrive<n>`).
     pub disco: u32,
@@ -64,6 +64,12 @@ pub struct Volume {
     pub total: u64,
     /// Bytes livres para o usuário.
     pub livre: u64,
+    /// Pasta do Windows fica neste volume.
+    pub sistema: bool,
+    /// Contadores lidos pela alça do volume neste tique; `None` se a leitura falhou.
+    pub contadores: Option<Contadores>,
+    /// Atividade do volume desde o tique anterior; `None` sem amostra anterior do mesmo disco.
+    pub atividade: Option<Atividade>,
 }
 
 /// Natureza do disco.
@@ -100,6 +106,28 @@ pub struct DiscoLido {
     pub atividade: Option<Atividade>,
     /// Temperatura em °C (`StorageDeviceTemperatureProperty`); `None` sem leitura.
     pub temp: Option<f64>,
+}
+
+/// Atividade de cada volume desde o tique anterior. `anteriores` guarda a última amostra
+/// por letra, com o disco físico a que pertencia; a amostra só vale para a mesma letra no
+/// mesmo disco. Volume sem leitura neste tique sai do mapa, e o mapa passa a ser o deste tique.
+pub fn aplicar_atividade_volumes(
+    anteriores: &mut std::collections::HashMap<String, (u32, Contadores)>,
+    brutos: &mut [Volume],
+) {
+    let mut novas = std::collections::HashMap::new();
+    for v in brutos.iter_mut() {
+        let Some(agora) = v.contadores else {
+            continue;
+        };
+        if let Some((disco, antes)) = anteriores.get(&v.letra)
+            && *disco == v.disco
+        {
+            v.atividade = atividade(antes, &agora);
+        }
+        novas.insert(v.letra.clone(), (v.disco, agora));
+    }
+    *anteriores = novas;
 }
 
 /// Faixa que o contrato aceita para temperatura (a mesma do `SensorProtocol.Temperature`).
@@ -153,6 +181,74 @@ fn medida(v: f64) -> Nulavel<Medida> {
     Nulavel::Valor(Medida((v * 10.0).round() / 10.0))
 }
 
+/// `ativo`, `leitura_bs` e `escrita_bs` de uma atividade (disco ou volume). Sem atividade,
+/// os três ficam ausentes: não se estima.
+fn campos_atividade(a: Option<Atividade>) -> (Nulavel<Medida>, Nulavel<Medida>, Nulavel<Medida>) {
+    match a {
+        Some(a) => (
+            medida(a.ativo),
+            Nulavel::Valor(Medida(a.leitura_bs.round())),
+            Nulavel::Valor(Medida(a.escrita_bs.round())),
+        ),
+        None => (Nulavel::Ausente, Nulavel::Ausente, Nulavel::Ausente),
+    }
+}
+
+/// Letra com dois-pontos, em maiúscula, do caminho da pasta do Windows (`d:\\Windows` → `D:`).
+/// `None` sem letra de unidade (UNC, vazio, caminho relativo).
+pub fn letra_da_pasta(caminho: &str) -> Option<String> {
+    let mut cs = caminho.chars();
+    let letra = cs.next()?;
+    (cs.next() == Some(':') && letra.is_ascii_alphabetic())
+        .then(|| format!("{}:", letra.to_ascii_uppercase()))
+}
+
+/// Marca `sistema` só no volume da letra informada; os outros ficam sem a marca.
+pub fn marcar_sistema(volumes: &mut [Volume], letra: Option<&str>) {
+    for v in volumes.iter_mut() {
+        v.sistema = letra == Some(v.letra.as_str());
+    }
+}
+
+/// `volumes` do `atual.json`: os volumes de todos os discos, em ordem de letra. Sem nenhum
+/// volume válido, `None` (o campo não aparece).
+pub fn volumes(discos: &[DiscoLido]) -> Option<Vec<VolumeAtual>> {
+    let mut itens: Vec<(u32, &Volume)> = discos
+        .iter()
+        .flat_map(|d| d.volumes.iter().map(move |v| (d.numero, v)))
+        .filter(|(_, v)| v.total > 0 && v.livre <= v.total)
+        .collect();
+    itens.sort_by(|a, b| a.1.letra.cmp(&b.1.letra));
+    if itens.is_empty() {
+        return None;
+    }
+    Some(
+        itens
+            .into_iter()
+            .map(|(numero, v)| {
+                let (ativo, leitura_bs, escrita_bs) = campos_atividade(v.atividade);
+                VolumeAtual {
+                    nome: v.letra.clone(),
+                    total_gb: medida(v.total as f64 / GIB),
+                    livre_gb: medida(v.livre as f64 / GIB),
+                    uso: Nulavel::Valor(Medida(uso_percentual(v.total, v.livre))),
+                    sistema: v.sistema.then_some(true),
+                    disco: Nulavel::Valor(format!("disk:{numero}")),
+                    ativo,
+                    leitura_bs,
+                    escrita_bs,
+                    extra: Default::default(),
+                }
+            })
+            .collect(),
+    )
+}
+
+/// `round((total - livre) / total * 100)`, de 0 a 100. Chamado só com `total > 0`.
+fn uso_percentual(total: u64, livre: u64) -> f64 {
+    (total.saturating_sub(livre) as f64 / total as f64 * 100.0).round()
+}
+
 /// Agrupa os volumes por disco, ignorando volume sem tamanho ou com livre maior que o total.
 pub fn agrupar(volumes: Vec<Volume>) -> Vec<(u32, Vec<Volume>)> {
     let mut m: std::collections::BTreeMap<u32, Vec<Volume>> = Default::default();
@@ -191,11 +287,7 @@ pub fn montar(discos: &[DiscoLido]) -> (Nulavel<Ssd>, Option<Vec<Disco>>) {
         if let Some(t) = d.tipo {
             i.tipo = Nulavel::Valor(t.texto().to_string());
         }
-        if let Some(a) = d.atividade {
-            i.ativo = medida(a.ativo);
-            i.leitura_bs = Nulavel::Valor(Medida(a.leitura_bs.round()));
-            i.escrita_bs = Nulavel::Valor(Medida(a.escrita_bs.round()));
-        }
+        (i.ativo, i.leitura_bs, i.escrita_bs) = campos_atividade(d.atividade);
         match d.temp {
             Some(t) => i.temp = medida(t),
             None => {
@@ -310,7 +402,194 @@ mod testes {
             letra: letra.into(),
             total,
             livre,
+            sistema: false,
+            contadores: None,
+            atividade: None,
         }
+    }
+
+    fn ativ(ativo: f64) -> Option<Atividade> {
+        Some(Atividade {
+            ativo,
+            leitura_bs: 10.4,
+            escrita_bs: 20.6,
+        })
+    }
+
+    fn disco(numero: u32, volumes: Vec<Volume>) -> DiscoLido {
+        DiscoLido {
+            numero,
+            volumes,
+            tipo: None,
+            atividade: None,
+            temp: None,
+        }
+    }
+
+    #[test]
+    fn volumes_em_ordem_de_letra_entre_discos_com_uso_e_gb() {
+        let g = 1u64 << 30;
+        let mut c = vol(0, "C:", 200 * g, 35 * g + g / 5);
+        c.sistema = true;
+        c.atividade = ativ(4.1);
+        let mut d = vol(0, "D:", 1661 * g + g * 8 / 10, 780 * g + g / 5);
+        d.atividade = ativ(0.0);
+        let e = vol(1, "E:", 1863 * g, 1862 * g + g * 8 / 10);
+        let f = vol(2, "F:", 931 * g + g / 2, 931 * g + g * 4 / 10);
+        let discos = [disco(2, vec![f]), disco(0, vec![d, c]), disco(1, vec![e])];
+        let v = volumes(&discos).unwrap();
+        let nomes: Vec<&str> = v.iter().map(|x| x.nome.as_str()).collect();
+        assert_eq!(nomes, ["C:", "D:", "E:", "F:"]);
+        assert_eq!(v[0].total_gb.valor(), Some(&Medida(200.0)));
+        assert_eq!(v[0].livre_gb.valor(), Some(&Medida(35.2)));
+        assert_eq!(v[0].uso, Nulavel::Valor(Medida(82.0)));
+        assert_eq!(v[1].uso, Nulavel::Valor(Medida(53.0)));
+        assert_eq!(v[2].uso, Nulavel::Valor(Medida(0.0)));
+        assert_eq!(v[3].livre_gb.valor(), Some(&Medida(931.4)));
+        assert_eq!(v[0].disco.valor().unwrap(), "disk:0");
+        assert_eq!(v[2].disco.valor().unwrap(), "disk:1");
+        assert_eq!(v[3].disco.valor().unwrap(), "disk:2");
+    }
+
+    #[test]
+    fn letra_da_pasta_do_windows() {
+        assert_eq!(letra_da_pasta("D:\\Windows").as_deref(), Some("D:"));
+        assert_eq!(letra_da_pasta("c:\\windows").as_deref(), Some("C:"));
+        assert_eq!(letra_da_pasta("\\\\servidor\\share"), None);
+        assert_eq!(letra_da_pasta("C"), None);
+        assert_eq!(letra_da_pasta(""), None);
+    }
+
+    #[test]
+    fn marcar_sistema_so_no_volume_da_letra() {
+        let mut t = [
+            vol(0, "C:", 10, 5),
+            vol(0, "D:", 10, 5),
+            vol(1, "E:", 10, 5),
+        ];
+        marcar_sistema(&mut t, Some("D:"));
+        assert_eq!(
+            t.iter().map(|v| v.sistema).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        marcar_sistema(&mut t, None);
+        assert!(t.iter().all(|v| !v.sistema));
+        marcar_sistema(&mut t, Some("Z:"));
+        assert!(
+            t.iter().all(|v| !v.sistema),
+            "letra fora da lista não marca nada"
+        );
+    }
+
+    #[test]
+    fn sistema_so_no_volume_da_pasta_do_windows() {
+        let mut d = vol(0, "D:", 100 << 30, 50 << 30);
+        let mut e = vol(0, "E:", 100 << 30, 60 << 30);
+        d.sistema = false;
+        e.sistema = true;
+        let v = volumes(&[disco(0, vec![d, e])]).unwrap();
+        assert_eq!(v[0].sistema, None);
+        assert_eq!(v[1].sistema, Some(true));
+        assert!(
+            serde_json::to_value(&v[0])
+                .unwrap()
+                .get("sistema")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn atividade_por_volume_e_ausente_sem_amostra() {
+        let mut c = vol(0, "C:", 100 << 30, 50 << 30);
+        c.atividade = ativ(4.1);
+        let d = vol(0, "D:", 100 << 30, 50 << 30);
+        let v = volumes(&[disco(0, vec![c, d])]).unwrap();
+        assert_eq!(v[0].ativo, Nulavel::Valor(Medida(4.1)));
+        assert_eq!(v[0].leitura_bs, Nulavel::Valor(Medida(10.0)));
+        assert_eq!(v[0].escrita_bs, Nulavel::Valor(Medida(21.0)));
+        assert_eq!(v[1].ativo, Nulavel::Ausente);
+        assert_eq!(v[1].leitura_bs, Nulavel::Ausente);
+        assert_eq!(v[1].escrita_bs, Nulavel::Ausente);
+    }
+
+    #[test]
+    fn sem_volume_valido_e_none() {
+        assert_eq!(volumes(&[]), None);
+        assert_eq!(volumes(&[disco(0, vec![vol(0, "E:", 0, 0)])]), None);
+        assert_eq!(volumes(&[disco(0, vec![vol(0, "E:", 10, 20)])]), None);
+    }
+
+    #[test]
+    fn atividade_de_volume_usa_a_amostra_da_mesma_letra_e_disco() {
+        let c = |lido: i64, ocioso: i64, consulta: i64| Contadores {
+            bytes_lidos: lido,
+            bytes_escritos: 0,
+            ocioso,
+            consulta,
+        };
+        let mut anteriores = std::collections::HashMap::new();
+        let mut t1 = [
+            vol(0, "C:", 10, 5),
+            vol(0, "D:", 10, 5),
+            vol(1, "E:", 10, 5),
+        ];
+        t1[0].contadores = Some(c(0, 0, 0));
+        t1[1].contadores = Some(c(0, 0, 0));
+        t1[2].contadores = Some(c(0, 0, 0));
+        aplicar_atividade_volumes(&mut anteriores, &mut t1);
+        assert!(
+            t1.iter().all(|v| v.atividade.is_none()),
+            "sem amostra anterior"
+        );
+
+        // C: 2 s com ocioso 1,5 s (25%); D: 2 s ocioso o tempo todo; E: trocou de disco.
+        let mut t2 = [
+            vol(0, "C:", 10, 5),
+            vol(0, "D:", 10, 5),
+            vol(2, "E:", 10, 5),
+        ];
+        t2[0].contadores = Some(c(2_000_000, 15_000_000, 20_000_000));
+        t2[1].contadores = Some(c(0, 20_000_000, 20_000_000));
+        t2[2].contadores = Some(c(2_000_000, 0, 20_000_000));
+        aplicar_atividade_volumes(&mut anteriores, &mut t2);
+        assert_eq!(t2[0].atividade.unwrap().ativo, 25.0);
+        assert_eq!(t2[1].atividade.unwrap().ativo, 0.0);
+        assert!(
+            t2[2].atividade.is_none(),
+            "letra em outro disco não reaproveita amostra"
+        );
+    }
+
+    #[test]
+    fn volume_sem_leitura_sai_da_memoria_e_nao_estima() {
+        let c = Contadores {
+            bytes_lidos: 0,
+            bytes_escritos: 0,
+            ocioso: 0,
+            consulta: 0,
+        };
+        let mut anteriores = std::collections::HashMap::new();
+        let mut t = [vol(0, "C:", 10, 5), vol(0, "D:", 10, 5)];
+        t[0].contadores = Some(c);
+        aplicar_atividade_volumes(&mut anteriores, &mut t);
+        assert!(anteriores.contains_key("C:") && !anteriores.contains_key("D:"));
+        // Falha de leitura de C: no tique seguinte remove a amostra; nada de atividade.
+        let mut t2 = [vol(0, "C:", 10, 5)];
+        aplicar_atividade_volumes(&mut anteriores, &mut t2);
+        assert!(t2[0].atividade.is_none());
+        assert!(anteriores.is_empty());
+        // Volume que voltou depois de sumir não reaproveita a amostra velha.
+        let mut t3 = [vol(0, "C:", 10, 5)];
+        t3[0].contadores = Some(c);
+        aplicar_atividade_volumes(&mut anteriores, &mut t3);
+        assert!(t3[0].atividade.is_none());
+    }
+
+    #[test]
+    fn uso_arredonda_e_nao_passa_de_100() {
+        assert_eq!(uso_percentual(3, 1), 67.0);
+        assert_eq!(uso_percentual(100, 0), 100.0);
+        assert_eq!(uso_percentual(100, 100), 0.0);
     }
 
     #[test]

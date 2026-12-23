@@ -144,8 +144,9 @@ public static class ClaudeNativeUsage
         foreach (string raw in screen.Split('\n'))
         {
             string line = raw.Trim().Trim('│', '┃', '║').Trim();
-            var heading = Regex.Match(line, @"^Current week \(([^\r\n()]{1,64})\)$");
-            if (line == "Current session") sections.Add(("session", "Sessão", false, []));
+            // Título com sufixo de promoção (` · Up to 2x`, Claude Code 2.1.357): o sufixo é descartado.
+            var heading = Regex.Match(line, @"^Current week \(([^\r\n()]{1,64})\)(?: · \S.*)?$");
+            if (Regex.IsMatch(line, @"^Current session(?: · \S.*)?$")) sections.Add(("session", "Sessão", false, []));
             else if (heading.Success)
             {
                 string scope = heading.Groups[1].Value;

@@ -112,6 +112,7 @@ impl Sensores for SensoresSinteticos {
             }]),
             uptime_s: Nulavel::Valor(86_400 + n),
             claude_sessoes: Nulavel::Valor(1),
+            volumes: None,
         }
     }
 }

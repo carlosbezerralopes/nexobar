@@ -133,6 +133,11 @@ static class ServiceTests
         check(v.Hardware("cpu", Now) is { HardwareName: "CPU Exemplo", Temperature: null } c && c.Source.Contains("exige o serviço NexoBar Sensores"), "reading: CPU name from cpu.nome; an out-of-range temperature is dropped and its reason kept");
         check(v.Hardware("gpu:1", Now) is { Unavailable: { } why } && why.Contains("sem sensores"), "reading: a GPU with no use, temperature or VRAM is unavailable with the service's reason");
         check(v.Hardware("disk:0", Now) is { Name: "SSD 0", Percent: null, Unavailable: null } && v.Hardware("disk:2", Now) is { Name: "HD 2", Temperature: 38 } && !v.Has("disk:x") && v.DeviceIds.Count(x => x.StartsWith("disk:")) == 2, "reading: two disks are 'SSD 0' (nvme) and 'HD 2'; an invalid or repeated id is ignored; a first sample is no zero");
+        // Rev 2 with volumes (Windows): the reader ignores the key, and the disks keep their values.
+        string withVolumes = folder("h-volumes");
+        Write(withVolumes, "atual.json", Fixture("atual-rev2-windows-volumes.json"));
+        var wv = Active(withVolumes);
+        check(wv.Hardware("disk:0", Now) is { Percent: 3d, FreeBytes: { } free0 } && free0 == (ulong)(815.4d * 1073741824d) && wv.DeviceIds.Count(x => x.StartsWith("disk:")) == 3, "reading: volumes is ignored; disks keep their values (disk:0 free 815.4 GB, three disks)");
         string none = folder("h-none"); Write(none, "atual.json", Atual(n => { n.AsObject().Remove("gpus"); n.AsObject().Remove("discos"); n["gpu"] = null; }));
         check(Active(none).Gpus.Count == 0 && !Active(none).Has("gpu:0"), "reading: a machine without GPU has none");
         check(DeviceId.PciKey("10de:2684@01:00.0") is not null && DeviceId.PciKey("10DE:2684@01:00.0") is null && DeviceId.PciKey("10de:2684@01:00.8") is null && DeviceId.PciKey("x") is null, "reading: the PCI key follows the contract's format");

@@ -81,7 +81,7 @@ RE_CAMINHO_HOME = re.compile(r"(?<![^\s\"'=:])/(?:home|Users)/[^/\s\"':]+")
 RE_CAMINHO_WIN = re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+", re.IGNORECASE)
 RE_CONTROLE = re.compile(r"[\x00-\x1f\x7f]")
 CHAVES_TOPO = ("v", "rev", "host", "ts", "hora", "produtor", "cadencia_s", "cpu", "ram", "ssd",
-               "gpu", "gpus", "discos", "ventoinhas_rpm", "perfil", "top_cpu", "claude_sessoes",
+               "gpu", "gpus", "discos", "volumes", "ventoinhas_rpm", "perfil", "top_cpu", "claude_sessoes",
                "uptime_s", "ia", "fila", "zscaler", "ltx", "legado")
 DESCARTAR_TOPO = frozenset({"recebido", "rotulo", "gpu_intel"})
 COMPLEMENTOS = ("fila", "zscaler", "ltx")

@@ -3,7 +3,7 @@
 //! Os sensores reais (Linux, Windows, macOS) implementam [`Sensores`] nas unidades R3a, R4a e
 //! R5a. O motor só conhece este trait e a [`Leitura`], que usa os tipos do contrato.
 
-use nexobar_contrato::atual::{Cpu, Disco, Gpu, GpuItem, Ram, Ssd, TopCpu};
+use nexobar_contrato::atual::{Cpu, Disco, Gpu, GpuItem, Ram, Ssd, TopCpu, Volume};
 use nexobar_contrato::medida::Medida;
 use nexobar_contrato::nulavel::Nulavel;
 
@@ -25,6 +25,8 @@ pub struct Leitura {
     pub gpus: Option<Vec<GpuItem>>,
     /// Todos os discos: `id` `disk:<n>`.
     pub discos: Option<Vec<Disco>>,
+    /// Volumes com letra, de todos os discos (só o Windows grava).
+    pub volumes: Option<Vec<Volume>>,
     /// Rotação das ventoinhas.
     pub ventoinhas_rpm: Nulavel<Vec<Medida>>,
     /// Processos que mais usam CPU.

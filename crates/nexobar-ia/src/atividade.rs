@@ -7,14 +7,18 @@
 //! processos entra pronta) e não pega a trava de consulta. `Ocioso` e "não sei" viram campo
 //! ausente no contrato (`atividade`: só `ativo` ou `aguardando`).
 //!
+//! A validação de identidade do arquivo de sessão do Claude (`identidade_claude`) é a mesma da
+//! contagem de sessões por conta ([`crate::contagem`]); a atividade só acrescenta o estado.
+//!
 //! Fora do porte: o SQLite do Codex (`state_5.sqlite`; a leitura cai nas pastas por data) e o
 //! passo pendente de permissão do Antigravity (`conversations/*.db`). O Claude e o Kiro não
 //! precisam de nenhum dos dois.
 
-use crate::sessoes::Proc;
+use crate::sessoes::{Proc, e_coleta, mapa_de};
 use crate::tempo::iso_instante;
 use nexobar_motor::{Atividade, EstadoAtividade};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -26,6 +30,9 @@ const TETO_SESSAO_CLAUDE: u64 = 64 * 1024;
 const TETO_SESSAO_KIRO: u64 = 128 * 1024;
 const CAUDA_PADRAO: u64 = 1024 * 1024;
 const CAUDA_EVENTOS: u64 = 64 * 1024;
+/// Início de turno do Codex até esta idade (10 minutos) é trabalho; vale também para a
+/// janela de conversa viva da contagem de sessões.
+pub(crate) const JANELA_CONVERSA_CODEX_S: i64 = 600;
 /// Pastas de trabalho da coleta de `/usage`: do serviço (`.ia-contas`) e do app do Mac, que roda
 /// junto na sombra (`NexoBar/usage`). Sessão aberta nelas não é do usuário.
 const PASTAS_DA_COLETA: [&str; 2] = [".ia-contas", "NexoBar/usage"];
@@ -85,7 +92,7 @@ pub fn agregar(valores: impl IntoIterator<Item = Resumo>) -> Option<Resumo> {
 
 // ---- arquivos ----
 
-fn mtime(p: &Path) -> i64 {
+pub(crate) fn mtime(p: &Path) -> i64 {
     fs::metadata(p)
         .and_then(|m| m.modified())
         .ok()
@@ -129,7 +136,7 @@ fn linhas_de_tras(dados: &[u8]) -> impl Iterator<Item = &[u8]> {
     dados.split(|c| *c == b'\n').rev().filter(|l| !l.is_empty())
 }
 
-fn entradas(pasta: &Path) -> Vec<PathBuf> {
+pub(crate) fn entradas(pasta: &Path) -> Vec<PathBuf> {
     fs::read_dir(pasta)
         .map(|r| r.flatten().map(|e| e.path()).collect())
         .unwrap_or_default()
@@ -169,20 +176,131 @@ pub(crate) fn data_de(v: &Value) -> Option<i64> {
 
 // ---- Claude ----
 
+/// Janela da hora de início: o `startedAt` do arquivo fica de 0,4 a 3,4 s depois do início do
+/// processo. Um pid reciclado começa sempre depois do `startedAt` antigo, então o lado positivo
+/// largo não abre brecha.
+const TOLERANCIA_ANTES_S: f64 = -2.0;
+const TOLERANCIA_DEPOIS_S: f64 = 60.0;
+
+/// O que a lista de processos e o sistema dizem, para validar arquivos de sessão do Claude.
+pub(crate) struct ContextoClaude<'a> {
+    procs: &'a [Proc],
+    mapa: HashMap<u32, &'a Proc>,
+    dominio: &'static str,
+    servico: u32,
+}
+
+impl<'a> ContextoClaude<'a> {
+    pub(crate) fn novo(procs: &'a [Proc]) -> Self {
+        Self {
+            procs,
+            mapa: mapa_de(procs),
+            dominio: match std::env::consts::OS {
+                "macos" => "darwin",
+                "windows" => "win32",
+                outro => outro,
+            },
+            servico: std::process::id(),
+        }
+    }
+
+    pub(crate) fn mapa(&self) -> &HashMap<u32, &'a Proc> {
+        &self.mapa
+    }
+
+    pub(crate) fn servico(&self) -> u32 {
+        self.servico
+    }
+}
+
+/// Resultado da checagem de identidade de um arquivo de sessão.
+pub(crate) enum Identidade<'a> {
+    /// O arquivo é do processo vivo.
+    Valida(&'a Proc),
+    /// Não é sessão viva do usuário (pid morto, reciclado, coleta, contêiner, outro SO).
+    Recusada,
+    /// Falta o início do processo para provar que é o mesmo (só com `exigir_inicio`).
+    SemProva,
+}
+
+/// Identidade: pid válido e vivo, `cwd` fora das pastas da coleta, não coleta, não contêiner,
+/// `pidDomain` e `startedAt` contra o início do processo. Sem início, e sem `exigir_inicio`, o
+/// executável precisa ser `claude` ou `node` (regra da atividade).
+pub(crate) fn identidade_claude<'a>(
+    o: &Map<String, Value>,
+    ctx: &ContextoClaude<'a>,
+    exigir_inicio: bool,
+) -> Identidade<'a> {
+    let Some(pid) = o.get("pid").and_then(Value::as_f64) else {
+        return Identidade::Recusada;
+    };
+    if !(1.0..=f64::from(i32::MAX)).contains(&pid) || pid.fract() != 0.0 {
+        return Identidade::Recusada;
+    }
+    let Some(proc_) = ctx.procs.iter().find(|p| f64::from(p.pid) == pid) else {
+        return Identidade::Recusada;
+    };
+    let Some(cwd) = o.get("cwd").and_then(Value::as_str) else {
+        return Identidade::Recusada;
+    };
+    let cwd_normal = cwd.replace('\\', "/");
+    if PASTAS_DA_COLETA.iter().any(|m| cwd_normal.contains(m))
+        || proc_.meu == Some(false)
+        || e_coleta(proc_, &ctx.mapa, ctx.servico)
+    {
+        return Identidade::Recusada;
+    }
+    if o.get("pidDomain")
+        .and_then(Value::as_str)
+        .is_some_and(|d| d.split(':').next() != Some(ctx.dominio))
+    {
+        return Identidade::Recusada;
+    }
+    let Some(iniciou) = o.get("startedAt").and_then(Value::as_f64) else {
+        return Identidade::Recusada;
+    };
+    match proc_.inicio {
+        Some(inicio) => {
+            let dif = iniciou / 1000.0 - inicio as f64;
+            if !(TOLERANCIA_ANTES_S..=TOLERANCIA_DEPOIS_S).contains(&dif) {
+                return Identidade::Recusada;
+            }
+        }
+        None if exigir_inicio => return Identidade::SemProva,
+        None => {
+            if !matches!(proc_.nome_exato().as_str(), "claude" | "node") {
+                return Identidade::Recusada;
+            }
+        }
+    }
+    Identidade::Valida(proc_)
+}
+
+/// Estado do arquivo de sessão; `None` quando o texto não é um estado conhecido.
+fn situacao_claude(o: &Map<String, Value>) -> Option<Situacao> {
+    let bruto = o
+        .get("tempo")
+        .and_then(Value::as_str)
+        .or_else(|| o.get("status").and_then(Value::as_str))
+        .unwrap_or("");
+    match bruto {
+        "blocked" | "waiting" => Some(Situacao::Aguardando),
+        "active" | "busy" => Some(Situacao::Ativo),
+        "idle" => Some(Situacao::Ocioso),
+        _ => None,
+    }
+}
+
 /// Sessões do Claude de uma pasta de conta (`<pasta>/sessions/*.json`). Uma sessão conta quando
-/// o pid está vivo na lista e é o mesmo processo que a gravou (hora de início a menos de 3 s
-/// quando o sistema a informa; sem ela, o executável precisa ser `claude` ou `node`). O
-/// `cwd` da coleta de contas fica de fora.
+/// o pid está vivo na lista e é o mesmo processo que a gravou (hora de início de -2 a +60 s do
+/// `startedAt` quando o sistema a informa; sem ela, o executável precisa ser `claude` ou `node`).
+/// O `cwd` da coleta de contas e o processo de contêiner ficam de fora.
 pub fn ler_claude(pasta_conta: &Path, procs: &[Proc], agora: i64) -> Option<Resumo> {
     let arquivos: Vec<PathBuf> = entradas(&pasta_conta.join("sessions"))
         .into_iter()
         .filter(|p| p.extension().is_some_and(|e| e == "json"))
         .collect();
-    let dominio = match std::env::consts::OS {
-        "macos" => "darwin",
-        "windows" => "win32",
-        outro => outro,
-    };
+    let ctx = ContextoClaude::novo(procs);
     let mut lidos = Vec::new();
     for arquivo in mais_novos(arquivos, 100) {
         let Some(bytes) = ler_limitado(&arquivo, TETO_SESSAO_CLAUDE) else {
@@ -191,54 +309,12 @@ pub fn ler_claude(pasta_conta: &Path, procs: &[Proc], agora: i64) -> Option<Resu
         let Ok(Value::Object(o)) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
-        let Some(pid) = o.get("pid").and_then(Value::as_f64) else {
-            continue;
-        };
-        if !(1.0..=f64::from(i32::MAX)).contains(&pid) || pid.fract() != 0.0 {
+        if !matches!(identidade_claude(&o, &ctx, false), Identidade::Valida(_)) {
             continue;
         }
-        let Some(proc_) = procs.iter().find(|p| f64::from(p.pid) == pid) else {
+        let Some(situacao) = situacao_claude(&o) else {
             continue;
         };
-        let Some(cwd) = o.get("cwd").and_then(Value::as_str) else {
-            continue;
-        };
-        let cwd_normal = cwd.replace('\\', "/");
-        if PASTAS_DA_COLETA.iter().any(|m| cwd_normal.contains(m)) || proc_.coleta {
-            continue;
-        }
-        let bruto = o
-            .get("tempo")
-            .and_then(Value::as_str)
-            .or_else(|| o.get("status").and_then(Value::as_str))
-            .unwrap_or("");
-        let situacao = match bruto {
-            "blocked" | "waiting" => Situacao::Aguardando,
-            "active" | "busy" => Situacao::Ativo,
-            "idle" => Situacao::Ocioso,
-            _ => continue,
-        };
-        if o.get("pidDomain")
-            .and_then(Value::as_str)
-            .is_some_and(|d| d.split(':').next() != Some(dominio))
-        {
-            continue;
-        }
-        let Some(iniciou) = o.get("startedAt").and_then(Value::as_f64) else {
-            continue;
-        };
-        match proc_.inicio {
-            Some(inicio) => {
-                if (iniciou / 1000.0 - inicio as f64).abs() >= 3.0 {
-                    continue;
-                }
-            }
-            None => {
-                if !matches!(proc_.nome_exato().as_str(), "claude" | "node") {
-                    continue;
-                }
-            }
-        }
         let ts = o
             .get("statusUpdatedAt")
             .or_else(|| o.get("updatedAt"))
@@ -302,7 +378,7 @@ pub fn ler_kiro(home: &Path, agora: i64) -> Option<Resumo> {
 
 /// Pastas `sessions/AAAA/MM/DD` dos dias em torno de `agora` (UTC, de -3 a +1 dia, porque o
 /// Codex nomeia a pasta pela data local).
-fn pastas_do_codex(home: &Path, agora: i64) -> Vec<PathBuf> {
+pub(crate) fn pastas_do_codex(home: &Path, agora: i64) -> Vec<PathBuf> {
     use jiff::Timestamp;
     use jiff::tz::TimeZone;
     let raiz = home.join(".codex").join("sessions");
@@ -330,33 +406,10 @@ pub fn ler_codex(home: &Path, agora: i64) -> Option<Resumo> {
         .collect();
     let mut ultimo: Option<(i64, &'static str)> = None;
     for arquivo in mais_novos(arquivos, 8) {
-        let Some(dados) = cauda(&arquivo, CAUDA_PADRAO) else {
-            continue;
-        };
-        for linha in linhas_de_tras(&dados) {
-            let Ok(Value::Object(o)) = serde_json::from_slice::<Value>(linha) else {
-                continue;
-            };
-            if o.get("type").and_then(Value::as_str) != Some("event_msg") {
-                continue;
-            }
-            let tipo = match o
-                .get("payload")
-                .and_then(|p| p.get("type"))
-                .and_then(Value::as_str)
-            {
-                Some("task_started") => "task_started",
-                Some("task_complete") => "task_complete",
-                Some("turn_aborted") => "turn_aborted",
-                _ => continue,
-            };
-            let Some(ts) = o.get("timestamp").and_then(data_de) else {
-                continue;
-            };
-            if ultimo.is_none_or(|(t, _)| ts > t) {
-                ultimo = Some((ts, tipo));
-            }
-            break;
+        if let Some((ts, tipo)) = ultimo_evento_de_turno(&arquivo)
+            && ultimo.is_none_or(|(t, _)| ts > t)
+        {
+            ultimo = Some((ts, tipo));
         }
     }
     let (ts, tipo) = ultimo?;
@@ -365,12 +418,41 @@ pub fn ler_codex(home: &Path, agora: i64) -> Option<Resumo> {
             situacao: Situacao::Ocioso,
             ts,
         }),
-        "task_started" if agora - ts < 600 => Some(Resumo {
+        "task_started" if agora - ts < JANELA_CONVERSA_CODEX_S => Some(Resumo {
             situacao: Situacao::Ativo,
             ts,
         }),
         _ => None,
     }
+}
+
+/// Último evento de turno (`task_started`, `task_complete`, `turn_aborted`) na cauda de um
+/// `rollout-*.jsonl`, com a hora dele.
+pub(crate) fn ultimo_evento_de_turno(arquivo: &Path) -> Option<(i64, &'static str)> {
+    let dados = cauda(arquivo, CAUDA_PADRAO)?;
+    for linha in linhas_de_tras(&dados) {
+        let Ok(Value::Object(o)) = serde_json::from_slice::<Value>(linha) else {
+            continue;
+        };
+        if o.get("type").and_then(Value::as_str) != Some("event_msg") {
+            continue;
+        }
+        let tipo = match o
+            .get("payload")
+            .and_then(|p| p.get("type"))
+            .and_then(Value::as_str)
+        {
+            Some("task_started") => "task_started",
+            Some("task_complete") => "task_complete",
+            Some("turn_aborted") => "turn_aborted",
+            _ => continue,
+        };
+        let Some(ts) = o.get("timestamp").and_then(data_de) else {
+            continue;
+        };
+        return Some((ts, tipo));
+    }
+    None
 }
 
 // ---- Antigravity ----

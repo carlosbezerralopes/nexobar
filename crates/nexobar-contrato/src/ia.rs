@@ -77,6 +77,10 @@ pub struct Conta {
     /// De onde veio a atividade (`sessao-local`).
     #[serde(default, skip_serializing_if = "Nulavel::e_ausente")]
     pub fonte: Nulavel<String>,
+    /// Sessões abertas na conta (inteiro de 0 em diante). Ausente = a fonte não sabe contar;
+    /// ausente nunca é zero.
+    #[serde(default, skip_serializing_if = "Nulavel::e_ausente")]
+    pub sessoes: Nulavel<i64>,
     /// Campos que o tipo não conhece.
     #[serde(flatten)]
     pub extra: Extra,

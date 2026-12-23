@@ -160,8 +160,21 @@ struct Secao {
     linhas: Vec<String>,
 }
 
-fn cabecalho(linha: &str) -> Result<Option<Secao>, Erro> {
-    if linha == "Current session" {
+/// Resto do título depois do nome: vazio, ou ` · <texto>` com texto não vazio. Desde o Claude
+/// Code 2.1.357 a promoção põe ` · Up to 2x` no título; esse texto não entra no id nem no nome.
+fn sufixo_aceito(resto: &str) -> bool {
+    resto.is_empty()
+        || resto
+            .strip_prefix(" · ")
+            .is_some_and(|t| !t.trim().is_empty())
+}
+
+/// Título de seção reconhecido, ou `None` quando a linha não é um título aceito.
+fn titulo(linha: &str) -> Result<Option<Secao>, Erro> {
+    if linha
+        .strip_prefix("Current session")
+        .is_some_and(sufixo_aceito)
+    {
         return Ok(Some(Secao {
             id: "session".into(),
             nome: "Sessão".into(),
@@ -169,12 +182,16 @@ fn cabecalho(linha: &str) -> Result<Option<Secao>, Erro> {
             linhas: Vec::new(),
         }));
     }
-    let Some(escopo) = linha
-        .strip_prefix("Current week (")
-        .and_then(|r| r.strip_suffix(')'))
-    else {
+    let Some(depois) = linha.strip_prefix("Current week (") else {
         return Ok(None);
     };
+    let Some(fim) = depois.find(')') else {
+        return Ok(None);
+    };
+    if !sufixo_aceito(&depois[fim + 1..]) {
+        return Ok(None);
+    }
+    let escopo = &depois[..fim];
     let n = escopo.chars().count();
     if n == 0 || n > 64 || escopo.contains(['(', ')', '\r', '\n']) {
         return Ok(None);
@@ -211,6 +228,20 @@ fn cabecalho(linha: &str) -> Result<Option<Secao>, Erro> {
         semanal: true,
         linhas: Vec::new(),
     }))
+}
+
+/// Cabeçalho de seção. Título que começa como a sessão ou a geral e não casa com nenhum aceito é
+/// erro: a seção sumia calada do cartão.
+fn cabecalho(linha: &str) -> Result<Option<Secao>, Erro> {
+    match titulo(linha)? {
+        Some(s) => Ok(Some(s)),
+        None if linha.starts_with("Current session")
+            || linha.starts_with("Current week (all models)") =>
+        {
+            Err(Erro::Malformado("Título de cota desconhecido"))
+        }
+        None => Ok(None),
+    }
 }
 
 const BARRAS: &str = " ▏▎▍▌▋▊▉█░▒▓━─▕[]|\t";
@@ -456,7 +487,8 @@ fn ordem(id: &str) -> u8 {
 }
 
 /// Interpreta o quadro do `/usage`. Seção sem linha de percentual é descartada (nunca vira
-/// zero); sem nenhuma janela real, a leitura falha.
+/// zero), exceto a geral semanal, que dá erro: título desconhecido ou geral sem percentual
+/// faria a cota geral sumir do cartão sem aviso. Sem nenhuma janela real, a leitura falha.
 pub fn interpretar(tela: &str, agora: i64) -> Result<Leitura, Erro> {
     if tela.len() > QUADRO_MAXIMO {
         return Err(Erro::Excesso);
@@ -503,6 +535,10 @@ pub fn interpretar(tela: &str, agora: i64) -> Result<Leitura, Erro> {
             return Err(Erro::Malformado("Percentuais duplicados"));
         }
         let Some(linha) = candidatas.first() else {
+            // A geral sem percentual é erro: o motor mantém a última leitura boa e marca o erro.
+            if s.id == "weekly_all" {
+                return Err(Erro::Malformado("Cota semanal geral sem percentual"));
+            }
             continue;
         };
         let uso = percentual(linha).ok_or(Erro::Malformado("Percentual inválido"))?;

@@ -78,6 +78,10 @@ fn atual_validos_fazem_ida_e_volta() {
             fx!("atual-rev2-complementos.json"),
         ),
         ("atual-rev2-gpu-pci", fx!("atual-rev2-gpu-pci.json")),
+        (
+            "atual-rev2-windows-volumes",
+            fx!("atual-rev2-windows-volumes.json"),
+        ),
     ] {
         let t: Atual = ida_e_volta(nome, bytes, true);
         assert_eq!(t.v, 1, "{nome}");
@@ -109,6 +113,37 @@ fn atual_preserva_nulo_ausente_e_complementos() {
         m.cpu.valor().unwrap().temp_media.valor(),
         Some(&Medida(58.5))
     );
+}
+
+#[test]
+fn volumes_leem_e_gravam_os_campos_do_windows() {
+    let t: Atual = ler(
+        fx!("atual-rev2-windows-volumes.json"),
+        true,
+        Some(TAM_ATUAL),
+    )
+    .unwrap();
+    let v = t.volumes.as_ref().unwrap();
+    let nomes: Vec<&str> = v.iter().map(|x| x.nome.as_str()).collect();
+    assert_eq!(nomes, ["C:", "D:", "E:", "F:"]);
+    assert_eq!(v[0].sistema, Some(true));
+    assert!(v[1..].iter().all(|x| x.sistema.is_none()));
+    assert_eq!(v[0].disco.valor().map(String::as_str), Some("disk:0"));
+    assert_eq!(v[0].ativo.valor(), Some(&Medida(4.1)));
+    assert_eq!(v[1].ativo.valor(), Some(&Medida(1.2)));
+    assert!(!v[3].ativo.presente(), "F: sem amostra fica ausente");
+    assert_eq!(
+        t.discos.as_ref().unwrap()[0].livre_gb.valor(),
+        Some(&Medida(815.4))
+    );
+}
+
+#[test]
+fn volumes_ausentes_nao_aparecem_na_gravacao() {
+    let t: Atual = ler(fx!("atual-rev2-windows.json"), true, None).unwrap();
+    assert!(t.volumes.is_none());
+    let v = serde_json::to_value(&t).unwrap();
+    assert!(v.get("volumes").is_none());
 }
 
 #[test]
@@ -237,6 +272,7 @@ fn ia_validos_fazem_ida_e_volta_sem_violacao() {
         ("ia-rev2-copilot", fx!("ia-rev2-copilot.json")),
         ("ia-rev2-janela-modelo", fx!("ia-rev2-janela-modelo.json")),
         ("ia-rev2-atividade", fx!("ia-rev2-atividade.json")),
+        ("ia-rev2-sessoes", fx!("ia-rev2-sessoes.json")),
     ] {
         let t: Ia = ida_e_volta(nome, bytes, true);
         assert!(bytes.len() <= TAM_IA);
@@ -505,6 +541,10 @@ fn complementos_nome_reserva_e_tamanho() {
     );
     assert_eq!(
         admitir_complemento("perfil", bytes).unwrap_err(),
+        ErroComplemento::NomeReservado
+    );
+    assert_eq!(
+        admitir_complemento("volumes", bytes).unwrap_err(),
         ErroComplemento::NomeReservado
     );
     assert_eq!(

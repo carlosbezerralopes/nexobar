@@ -309,8 +309,7 @@ fn antigravity_le_a_trajetoria_so_com_processo_vivo_e_mexida_depois_do_inicio() 
             pid: 7,
             inicio,
             linha: linha.into(),
-            coleta: false,
-            imagem: None,
+            ..Proc::simples(7, "")
         }]
     };
     let agy_ = Some(Path::new("/opt/agy"));
@@ -388,9 +387,7 @@ fn claude_vivo(pid: u32, inicio_s: i64) -> Proc {
     Proc {
         pid,
         inicio: Some(inicio_s),
-        linha: "/usr/bin/claude --resume".into(),
-        coleta: false,
-        imagem: None,
+        ..Proc::simples(pid, "/usr/bin/claude --resume")
     }
 }
 
@@ -462,11 +459,7 @@ fn claude_pid_reaproveitado_pela_hora_de_inicio_nao_conta() {
     assert!(ler_claude(&conta, &[claude_vivo(100, AGORA - 502)], AGORA).is_some());
     // sem hora de início (Windows), o executável precisa ser claude ou node
     let sem_hora = |linha: &str| Proc {
-        pid: 100,
-        inicio: None,
-        linha: linha.into(),
-        coleta: false,
-        imagem: None,
+        ..Proc::simples(100, linha)
     };
     assert!(ler_claude(&conta, &[sem_hora("claude.exe")], AGORA).is_some());
     assert!(ler_claude(&conta, &[sem_hora("node.exe")], AGORA).is_some());
@@ -678,8 +671,9 @@ fn claude_sessoes_conta_como_o_telemetria_sh() {
         p(10, "/bin/bash -c claude"),
         p(11, "claude remote-control-extra"),
     ];
-    // contam: 1, 2, 3 e 11; ficam de fora: remote-control (4, 5), claudex, node, coleta (8, 9), bash
-    assert_eq!(contar_claude(&arvore), 4);
+    // contam: 1, 2, 3, 5 e 11 (`remote-control` só vale como primeiro argumento); ficam de fora:
+    // remote-control (4), claudex, node, coleta (8, 9), bash
+    assert_eq!(contar_claude(&arvore), 5);
     assert!(e_sessao_claude(&arvore[0]));
     assert!(!e_sessao_claude(&arvore[3]));
     assert_eq!(contar_claude(&[]), 0);
@@ -774,13 +768,25 @@ fn cache_mantem_a_ultima_lista_boa_quando_a_coleta_falha() {
 
 #[test]
 fn ps_e_tasklist_viram_processos() {
-    let saida = "  101   05:30 /usr/local/bin/claude --resume a b\n\
-                 202 1-02:03:04 /bin/zsh -l\n\
+    let saida = "  101     1   501   05:30 /usr/local/bin/claude --resume a b\n\
+                 202  101   501 1-02:03:04 /bin/zsh -l\n\
                  ruim linha\n\
-                 303 00:09 claude\n";
-    let procs = interpretar_ps(saida, 1_000_000);
-    assert_eq!(procs.len(), 3);
+                 303  202     0   00:09 claude\n\
+                 404 1 501 00:01\n";
+    let procs = interpretar_ps(saida, 1_000_000, 202);
+    assert_eq!(procs.len(), 4);
     assert_eq!(procs[0].pid, 101);
+    assert_eq!(procs[0].pai, Some(1));
+    // o uid do serviço (a linha do pid 202) diz quem é "meu"
+    assert_eq!(procs[0].meu, Some(true));
+    assert_eq!(procs[2].meu, Some(false));
+    assert_eq!(procs[3].linha, "");
+    assert!(
+        interpretar_ps(saida, 1_000_000, 999)
+            .iter()
+            .all(|p| p.meu.is_none()),
+        "sem a linha do serviço, ninguém é 'meu'"
+    );
     assert_eq!(procs[0].inicio, Some(1_000_000 - 330));
     assert_eq!(procs[0].linha, "/usr/local/bin/claude --resume a b");
     assert_eq!(procs[1].inicio, Some(1_000_000 - 93_784));

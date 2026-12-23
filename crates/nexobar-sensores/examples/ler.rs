@@ -43,6 +43,7 @@ fn main() {
         gpu: l.gpu,
         gpus: l.gpus,
         discos: l.discos,
+        volumes: l.volumes,
         ventoinhas_rpm: l.ventoinhas_rpm,
         top_cpu: l.top_cpu,
         uptime_s: l.uptime_s,

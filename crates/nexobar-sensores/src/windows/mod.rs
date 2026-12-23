@@ -40,6 +40,10 @@ pub struct SensoresWindows {
     processos: processos::Processos,
     contadores: HashMap<u32, Contadores>,
     tipos: HashMap<u32, Tipo>,
+    /// Letra do volume da pasta do Windows (`C:`), lida na criação; `None` se a chamada falhou.
+    letra_sistema: Option<String>,
+    /// Última amostra de cada volume, pela letra, com o disco físico a que pertencia.
+    contadores_volumes: HashMap<String, (u32, Contadores)>,
 }
 
 /// Estado do `cpu.load1`: o Windows não tem load average, e a média de 1 minuto é estimada
@@ -125,6 +129,8 @@ impl SensoresWindows {
             processos: processos::Processos::default(),
             contadores: HashMap::new(),
             tipos: HashMap::new(),
+            letra_sistema: disco::letra_do_sistema(),
+            contadores_volumes: HashMap::new(),
         }
     }
 
@@ -201,7 +207,9 @@ impl SensoresWindows {
     }
 
     fn discos(&mut self) -> Vec<DiscoLido> {
-        let grupos = crate::disco::agrupar(disco::volumes());
+        let mut brutos = disco::volumes(self.letra_sistema.as_deref());
+        crate::disco::aplicar_atividade_volumes(&mut self.contadores_volumes, &mut brutos);
+        let grupos = crate::disco::agrupar(brutos);
         self.contadores
             .retain(|n, _| grupos.iter().any(|(g, _)| g == n));
         self.tipos.retain(|n, _| grupos.iter().any(|(g, _)| g == n));
@@ -295,8 +303,9 @@ impl SensoresWindows {
 
 impl Sensores for SensoresWindows {
     fn ler(&mut self) -> Leitura {
-        let discos = self.discos();
-        let (ssd, discos) = crate::disco::montar(&discos);
+        let lidos = self.discos();
+        let volumes = crate::disco::volumes(&lidos);
+        let (ssd, discos) = crate::disco::montar(&lidos);
         let procs = self.processos.ler();
         let dados = self.gpus(procs.nomes);
         let (gpu, gpus) = crate::gpu::montar(&dados);
@@ -307,6 +316,7 @@ impl Sensores for SensoresWindows {
             gpu,
             gpus,
             discos,
+            volumes,
             top_cpu: procs.top.map_or(Nulavel::Ausente, Nulavel::Valor),
             uptime_s: Nulavel::Valor(sistema::uptime_s()),
             ..Leitura::default()

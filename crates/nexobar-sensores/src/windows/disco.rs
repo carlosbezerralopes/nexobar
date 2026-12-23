@@ -8,6 +8,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 
 const FILE_SHARE_READ_WRITE: u32 = 3;
 const DRIVE_FIXED: u32 = 3;
@@ -84,8 +85,21 @@ fn i64_em(b: &[u8], o: usize) -> i64 {
     i64::from_le_bytes(b[o..o + 8].try_into().unwrap_or([0; 8]))
 }
 
+/// Letra (`C:`) do volume da pasta do Windows, lida uma vez na criação do sensor. `None` se a
+/// chamada falhar: nenhum volume leva `sistema`.
+pub(crate) fn letra_do_sistema() -> Option<String> {
+    let mut b = [0u16; 260];
+    // SAFETY: o buffer tem 260 posições e vive durante a chamada.
+    let n = unsafe { GetSystemWindowsDirectoryW(b.as_mut_ptr(), b.len() as u32) } as usize;
+    if n == 0 || n >= b.len() {
+        return None;
+    }
+    crate::disco::letra_da_pasta(&String::from_utf16_lossy(&b[..n]))
+}
+
 /// Volumes fixos e prontos, com extent único. Volume em vários discos é ambíguo e fica de fora.
-pub(crate) fn volumes() -> Vec<Volume> {
+/// `letra_sistema` marca o volume da pasta do Windows. Os contadores saem da mesma alça.
+pub(crate) fn volumes(letra_sistema: Option<&str>) -> Vec<Volume> {
     // SAFETY: sem argumentos.
     let mascara = unsafe { GetLogicalDrives() };
     let mut r = Vec::new();
@@ -116,13 +130,18 @@ pub(crate) fn volumes() -> Vec<Volume> {
         if n < 12 || u32_em(&extents, 0) != 1 {
             continue;
         }
+        let letra = format!("{letra}:");
         r.push(Volume {
             disco: u32_em(&extents, 8),
-            letra: format!("{letra}:"),
+            sistema: false,
+            letra,
             total,
             livre,
+            contadores: contadores_da_alca(&h),
+            atividade: None,
         });
     }
+    crate::disco::marcar_sistema(&mut r, letra_sistema);
     r
 }
 
@@ -131,6 +150,18 @@ fn consulta_propriedade(h: &Alca, id: u32, saida: &mut [u8]) -> Option<usize> {
     let mut q = [0u8; 12];
     q[..4].copy_from_slice(&id.to_le_bytes());
     h.ioctl(IOCTL_STORAGE_QUERY_PROPERTY, &q, saida)
+}
+
+/// `IOCTL_DISK_PERFORMANCE` numa alça de disco ou de volume (acesso 0).
+fn contadores_da_alca(h: &Alca) -> Option<Contadores> {
+    let mut o = [0u8; 88];
+    let n = h.ioctl(IOCTL_DISK_PERFORMANCE, &[], &mut o)?;
+    (n >= 64).then(|| Contadores {
+        bytes_lidos: i64_em(&o, 0),
+        bytes_escritos: i64_em(&o, 8),
+        ocioso: i64_em(&o, 32),
+        consulta: i64_em(&o, 56),
+    })
 }
 
 /// Sonda de um disco físico (`PhysicalDrive<n>`).
@@ -143,14 +174,7 @@ impl Sonda {
 
     /// `IOCTL_DISK_PERFORMANCE`: os contadores do Monitor de Recursos.
     pub(crate) fn contadores(&self) -> Option<Contadores> {
-        let mut o = [0u8; 88];
-        let n = self.0.ioctl(IOCTL_DISK_PERFORMANCE, &[], &mut o)?;
-        (n >= 64).then(|| Contadores {
-            bytes_lidos: i64_em(&o, 0),
-            bytes_escritos: i64_em(&o, 8),
-            ocioso: i64_em(&o, 32),
-            consulta: i64_em(&o, 56),
-        })
+        contadores_da_alca(&self.0)
     }
 
     /// NVMe pelo barramento; senão SSD ou HDD pela penalidade de busca.

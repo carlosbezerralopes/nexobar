@@ -20,6 +20,7 @@ rev desconhecida, complemento velho, estado ausente, conta nova na sombra.
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -40,8 +41,8 @@ RE_NOME_REMOTO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 TAM_ERRO = 120
 RESERVADAS = frozenset({
     "v", "rev", "host", "ts", "hora", "produtor", "cadencia_s", "cpu", "ram", "ssd",
-    "gpu", "gpus", "discos", "ventoinhas_rpm", "top_cpu", "claude_sessoes", "uptime_s", "ia",
-    "perfil",
+    "gpu", "gpus", "discos", "volumes", "ventoinhas_rpm", "top_cpu", "claude_sessoes", "uptime_s",
+    "ia", "perfil",
 })
 RE_NOME_COMPLEMENTO = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 RE_ID_CONTA = re.compile(r"^(claude(:[0-9a-f]{8})?|codex|kiro|antigravity|copilot)$")
@@ -55,6 +56,7 @@ RE_CAMINHO = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:(?:\\|/(?!/))|/home/|/Users/"
 RE_URL = re.compile(r"(?<![A-Za-z0-9+.-])(?!file:)[A-Za-z][A-Za-z0-9+.-]*://\S*")
 RE_TOKEN = re.compile(r"sk-[A-Za-z0-9_-]{8,}|gh[po]_[A-Za-z0-9]{8,}|Bearer\s|eyJ[A-Za-z0-9_-]{8,}")
 RE_CONTROLE = re.compile(r"[\x00-\x1f\x7f]")
+RE_DISCO = re.compile(r"^disk:\d+$")
 PROIBIDAS = frozenset({
     "token", "access_token", "refresh_token", "password", "senha", "secret",
     "cookie", "apikey", "api_key", "authorization",
@@ -196,6 +198,52 @@ def checar_bloco_hw(b, onde, arq, rel):
         rel.erro(arq, "temp-media-acima-do-maximo", f"{onde}: temp_media {m} maior que temp {t} (temp é o máximo)")
 
 
+def _numero_finito_nao_negativo(v):
+    return _numero(v) and math.isfinite(v) and v >= 0
+
+
+def checar_volumes(lista, arq, rel, ids_discos):
+    """`volumes` (só o Windows grava): ausente é válido; presente, é lista de objetos."""
+    if not isinstance(lista, list):
+        rel.erro(arq, "bloco-invalido", "volumes precisa ser lista")
+        return
+    if not lista:
+        rel.erro(arq, "bloco-invalido", "volumes vazio: sem volume válido o campo fica ausente")
+    sistemas = 0
+    for i, item in enumerate(lista):
+        onde = f"volumes[{i}]"
+        if not isinstance(item, dict):
+            rel.erro(arq, "bloco-invalido", f"{onde} precisa ser objeto")
+            continue
+        if not _texto_curto(item.get("nome"), TAM_NOME):
+            rel.erro(arq, "nome-invalido", f"{onde}.nome: texto de 1 a {TAM_NOME} caracteres, sem controle")
+        total, livre = item.get("total_gb"), item.get("livre_gb")
+        for campo, valor in (("total_gb", total), ("livre_gb", livre)):
+            if campo not in item or (valor is not None and not _numero_finito_nao_negativo(valor)):
+                rel.erro(arq, "volume-invalido", f"{onde}.{campo} precisa ser número finito não negativo ou null")
+        if _numero_finito_nao_negativo(total) and _numero_finito_nao_negativo(livre) and livre > total:
+            rel.erro(arq, "volume-livre-acima-do-total", f"{onde}: livre_gb {livre} maior que total_gb {total}")
+        if "uso" not in item or (item["uso"] is not None and not _numero_finito_nao_negativo(item["uso"])):
+            rel.erro(arq, "volume-invalido", f"{onde}.uso precisa ser número finito não negativo ou null")
+        elif _numero(item["uso"]) and item["uso"] > 100:
+            rel.erro(arq, "volume-uso-fora-da-faixa", f"{onde}.uso {item['uso']}; faixa 0 a 100")
+        # Campos opcionais: ausentes ou null são válidos; outros produtores não os gravam.
+        if "sistema" in item:
+            if item["sistema"] is not True:
+                rel.erro(arq, "volume-invalido", f"{onde}.sistema, quando presente, é true (nunca false)")
+            else:
+                sistemas += 1
+        if "disco" in item and not (isinstance(item["disco"], str) and RE_DISCO.match(item["disco"]) and item["disco"] in ids_discos):
+            rel.erro(arq, "volume-disco-invalido", f"{onde}.disco precisa ser disk:<n> presente em discos[]")
+        if item.get("ativo") is not None and not (_numero_finito_nao_negativo(item.get("ativo")) and item["ativo"] <= 100):
+            rel.erro(arq, "volume-invalido", f"{onde}.ativo precisa ser número de 0 a 100 ou null")
+        for campo in ("leitura_bs", "escrita_bs"):
+            if item.get(campo) is not None and not _numero_finito_nao_negativo(item.get(campo)):
+                rel.erro(arq, "volume-invalido", f"{onde}.{campo} precisa ser número não negativo ou null")
+    if sistemas > 1:
+        rel.erro(arq, "volume-sistema-repetido", "mais de um volume com sistema: true; a pasta do Windows está em um só volume")
+
+
 def checar_atual(doc, arq, rel, agora=None):
     checar_versao(doc, arq, rel)
     varrer({k: v for k, v in doc.items() if k != "ia"}, "", arq, rel)  # "ia" é varrido por checar_ia
@@ -231,6 +279,10 @@ def checar_atual(doc, arq, rel, agora=None):
                 checar_bloco_hw(item, f"{bloco}[{item.get('id')}]", arq, rel)
                 if bloco == "gpus" and "pci" in item and not (isinstance(item["pci"], str) and RE_PCI.match(item["pci"])):
                     rel.erro(arq, "pci-invalido", f"gpus[{item.get('id')}].pci: formato <vendor>:<device>@<bus>:<dev>.<fn>, hexadecimal minúsculo")
+    if "volumes" in doc:
+        discos = doc.get("discos")
+        ids = {d.get("id") for d in discos if isinstance(d, dict)} if isinstance(discos, list) else set()
+        checar_volumes(doc["volumes"], arq, rel, ids)
     for bloco in ("cpu", "ram", "ssd", "gpu"):
         if isinstance(doc.get(bloco), dict):
             checar_bloco_hw(doc[bloco], bloco, arq, rel)
@@ -330,6 +382,8 @@ def checar_ia(doc, arq, rel, agora=None):
             rel.erro(arq, "atividade-ts-invalido", f"{rot}: atividade_ts precisa ser epoch inteiro")
         if "fonte" in c and not _texto_curto(c["fonte"], TAM_FONTE):
             rel.erro(arq, "fonte-invalida", f"{rot}: fonte é texto de 1 a {TAM_FONTE} caracteres, sem controle")
+        if "sessoes" in c and not (type(c["sessoes"]) is int and c["sessoes"] >= 0):
+            rel.erro(arq, "sessoes-invalido", f"{rot}: sessoes precisa ser inteiro de 0 em diante (ausente = não informada)")
         janelas = c.get("janelas")
         if not isinstance(janelas, list):
             rel.erro(arq, "janelas-invalidas", f"{rot}: janelas precisa ser lista")
@@ -899,6 +953,50 @@ def autoteste():
              erros=("cadencia-fora-da-faixa",))
         caso("disco com id inválido recusado", linha(dict(atual_w, discos=[{"id": "x"}])), "atual",
              erros=("id-invalido",))
+        atual_v = fixture("atual-rev2-windows-volumes.json")
+        vols = atual_v["volumes"]
+        caso("atual com volumes (Windows) aceito", (FIXTURES / "atual-rev2-windows-volumes.json").read_bytes(),
+             "atual", sem_erro=True)
+        caso("volumes com uso nulo aceito", linha(dict(atual_v, volumes=[dict(vols[0], uso=None)])), "atual",
+             sem_erro=True)
+        caso("volumes null recusado (ausente é o caso válido)", linha(dict(atual_v, volumes=None)), "atual",
+             erros=("bloco-invalido",))
+        caso("volumes que não é lista recusado", linha(dict(atual_v, volumes={"C:": vols[0]})), "atual",
+             erros=("bloco-invalido",))
+        caso("volume sem nome recusado", linha(dict(atual_v, volumes=[{k: v for k, v in vols[0].items() if k != "nome"}])),
+             "atual", erros=("nome-invalido",))
+        caso("volume com livre maior que total recusado",
+             linha(dict(atual_v, volumes=[dict(vols[0], livre_gb=vols[0]["total_gb"] + 0.1)])), "atual",
+             erros=("volume-livre-acima-do-total",))
+        caso("volume com uso 101 recusado", linha(dict(atual_v, volumes=[dict(vols[0], uso=101)])), "atual",
+             erros=("volume-uso-fora-da-faixa",))
+        caso("volume com total NaN recusado (JSON estrito, sem NaN)",
+             linha(dict(atual_v, volumes=[dict(vols[0], total_gb=float("nan"))])), "atual", erros=("json-invalido",))
+        caso("volumes lista vazia recusada (o campo fica ausente)", linha(dict(atual_v, volumes=[])), "atual",
+             erros=("bloco-invalido",))
+        caso("volume com total_gb e livre_gb nulos aceito",
+             linha(dict(atual_v, volumes=[dict(vols[0], total_gb=None, livre_gb=None)])), "atual", sem_erro=True)
+        caso("volume sem total_gb recusado",
+             linha(dict(atual_v, volumes=[{k: v for k, v in vols[0].items() if k != "total_gb"}])), "atual",
+             erros=("volume-invalido",))
+        caso("volume só com nome, total, livre e uso aceito", linha(dict(atual_v, volumes=[{"nome": "G:", "total_gb": 10, "livre_gb": 4, "uso": 60}])),
+             "atual", sem_erro=True)
+        caso("volume com ativo, taxas nulas e disco válidos aceito",
+             linha(dict(atual_v, volumes=[dict(vols[0], ativo=None, leitura_bs=None, escrita_bs=None)])), "atual", sem_erro=True)
+        caso("volume com sistema false recusado (o campo some, não vira false)",
+             linha(dict(atual_v, volumes=[dict(vols[0], sistema=False)])), "atual", erros=("volume-invalido",))
+        caso("dois volumes com sistema true recusados",
+             linha(dict(atual_v, volumes=[vols[0], dict(vols[1], sistema=True)])), "atual", erros=("volume-sistema-repetido",))
+        caso("volume com disco fora de discos[] recusado",
+             linha(dict(atual_v, volumes=[dict(vols[0], disco="disk:9")])), "atual", erros=("volume-disco-invalido",))
+        caso("volume com disco fora do formato disk:<n> recusado",
+             linha(dict(atual_v, volumes=[dict(vols[0], disco="C:")])), "atual", erros=("volume-disco-invalido",))
+        caso("volume com ativo acima de 100 recusado",
+             linha(dict(atual_v, volumes=[dict(vols[0], ativo=101)])), "atual", erros=("volume-invalido",))
+        caso("volume com leitura_bs negativa recusada",
+             linha(dict(atual_v, volumes=[dict(vols[0], leitura_bs=-1)])), "atual", erros=("volume-invalido",))
+        caso("complementos/volumes.json recusado como reservado", (FIXTURES / "complemento-reservado.json").read_bytes(),
+             "complemento", rotulo="complementos/volumes.json", erros=("nome-reservado",))
         caso("ia-invalido: principal fora de ordem e e-mail inteiro (as duas regras)",
              (FIXTURES / "ia-invalido.json").read_bytes(), "ia", erros=("principal-fora-de-ordem", "email-inteiro"))
         caso("chave com 15 hex recusada", linha(dict(ia_m, contas=[dict(ia_m["contas"][0], chave="b3be10ca3d13aee")] + ia_m["contas"][1:])),
@@ -928,7 +1026,8 @@ def autoteste():
 
         # Adendo G01a: fixtures novas aceitas.
         for nome_f, tipo_f in (("ia-rev2-copilot.json", "ia"), ("ia-rev2-janela-modelo.json", "ia"),
-                               ("ia-rev2-atividade.json", "ia"), ("atual-rev2-mac.json", "atual"),
+                               ("ia-rev2-atividade.json", "ia"), ("ia-rev2-sessoes.json", "ia"),
+                               ("atual-rev2-mac.json", "atual"),
                                ("estado-consultando.json", "estado"), ("servico-remoto-acordar.json", "servico"),
                                ("atual-rev2-gpu-pci.json", "atual")):
             caso(f"G01a: {nome_f} aceito sem aviso", (FIXTURES / nome_f).read_bytes(), tipo_f,
@@ -948,6 +1047,15 @@ def autoteste():
              "ia", erros=("caminho-pessoal",))
         caso("G01a: fonte acima do limite recusada", linha(com_conta(fonte="x" * (TAM_FONTE + 1))), "ia",
              erros=("fonte-invalida",))
+        # Sessões abertas por conta: inteiro de 0 em diante, no ia.json e no bloco ia do atual.json.
+        for valor_s in (0, 3):
+            caso(f"sessoes {valor_s} aceito", linha(com_conta(sessoes=valor_s)), "ia", sem_erro=True)
+            caso(f"sessoes {valor_s} aceito no bloco ia do atual.json",
+                 linha(dict(atual_w, ia=com_conta(sessoes=valor_s))), "atual", sem_erro=True)
+        for rotulo_s, valor_s in (("-1", -1), ('"3"', "3"), ("true", True), ("null", None), ("3.0", 3.0)):
+            caso(f"sessoes {rotulo_s} recusado", linha(com_conta(sessoes=valor_s)), "ia", erros=("sessoes-invalido",))
+            caso(f"sessoes {rotulo_s} recusado no bloco ia do atual.json",
+                 linha(dict(atual_w, ia=com_conta(sessoes=valor_s))), "atual", erros=("sessoes-invalido",))
         jm = fixture("ia-rev2-janela-modelo.json")
         jm["contas"][0]["janelas"][2]["escopo"] = "global"
         caso("G01a: escopo desconhecido recusado", linha(jm), "ia", erros=("escopo-invalido",))
