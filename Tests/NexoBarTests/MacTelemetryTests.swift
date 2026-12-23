@@ -15,17 +15,69 @@ final class MacTelemetryTests: XCTestCase {
         XCTAssertEqual(top.first?["ram_mb"] as? Double, 200)
     }
 
-    func testClaudeSessionsSkipTheRemoteControlProcess() {
-        let output = """
-            /opt/fixture/bin/claude
-            claude --resume
-            /opt/fixture/bin/claude remote-control --prefix mac
-            /opt/fixture/share/claude/versions/2.1.319 --print --sdk-url https://x
-            /Applications/Claude.app/Contents/MacOS/Claude
-            /opt/fixture/Application Support/Claude/claude-code/2.1.317/abc/claude.app/Contents/MacOS/claude --output-format stream-json
-            node /tmp/claudette.js
-            """
-        XCTAssertEqual(MacTelemetry.countClaude(output), 4)
+    private let home = "/srv/exemplo"
+    private var desktopPath: String { "\(home)/Library/Application Support/Claude/claude-code/2.1.317/abc/claude.app/Contents/MacOS/claude" }
+    private func cli(_ args: String = "") -> ClaudeProcess { ClaudeProcess(path: "\(home)/.local/bin/claude", args: "\(home)/.local/bin/claude \(args)") }
+    private func desktop(_ args: String = "--output-format stream-json") -> ClaudeProcess { ClaudeProcess(path: desktopPath, args: "\(desktopPath) \(args)") }
+    private var wrapper: ClaudeProcess {
+        ClaudeProcess(path: "/Applications/Claude.app/Contents/Helpers/disclaimer",
+                      args: "/Applications/Claude.app/Contents/Helpers/disclaimer --pgroup -- \(desktopPath) --output-format stream-json")
+    }
+
+    func testDesktopSessionCountsOnceDespiteTheWrapper() {
+        XCTAssertEqual(MacTelemetry.countClaude([desktop(), wrapper]), ClaudeSessions(cli: 0, desktop: 1))
+        XCTAssertEqual(MacTelemetry.countClaude([desktop(), wrapper, desktop(), wrapper, desktop(), wrapper]).desktop, 3)
+    }
+
+    func testCLISessionsAndVersionsAreSeparatedFromDesktop() {
+        let versions = ClaudeProcess(path: "\(home)/.local/share/claude/versions/2.1.319", args: "\(home)/.local/share/claude/versions/2.1.319 --print --sdk-url https://x")
+        let result = MacTelemetry.countClaude([cli("--resume"), cli("-p x"), versions, desktop(), wrapper])
+        XCTAssertEqual(result, ClaudeSessions(cli: 3, desktop: 1))
+        XCTAssertEqual(result.total, 4)
+    }
+
+    func testPromptThatQuotesThePathsDoesNotCount() {
+        let quoting = ClaudeProcess(path: "/opt/homebrew/bin/node", args: "node run.js \(desktopPath) /Applications/Claude.app/Contents/Helpers/disclaimer \(home)/.local/bin/claude")
+        let prompt = cli("-p confira \(desktopPath) e /claude/versions/ no texto")
+        XCTAssertEqual(MacTelemetry.countClaude([quoting, prompt]), ClaudeSessions(cli: 1, desktop: 0), "o prompt é uma sessão do CLI; o texto não cria outra")
+    }
+
+    func testRemoteControlProcessSkippedButItsSessionsCount() {
+        let remote = cli("remote-control --prefix mac")
+        let child = ClaudeProcess(path: "\(home)/.local/share/claude/versions/2.1.319", args: "\(home)/.local/share/claude/versions/2.1.319 --sdk-url x remote-control")
+        let promptWithWord = cli("-p explique o remote-control")
+        XCTAssertEqual(MacTelemetry.countClaude([remote, child, promptWithWord]), ClaudeSessions(cli: 2, desktop: 0))
+    }
+
+    func testOtherProcessesAndTheMainAppDoNotCount() {
+        let main = ClaudeProcess(path: "/Applications/Claude.app/Contents/MacOS/Claude", args: "/Applications/Claude.app/Contents/MacOS/Claude")
+        let helper = ClaudeProcess(path: "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper", args: "Claude Helper --type=gpu")
+        let other = ClaudeProcess(path: "/usr/bin/claudette", args: "claudette")
+        XCTAssertEqual(MacTelemetry.countClaude([main, helper, other]), ClaudeSessions(cli: 0, desktop: 0))
+    }
+
+    func testJoinProcessesPairsPathAndArgsByPid() {
+        let paths = "  925 /Applications/Claude.app/Contents/MacOS/Claude\n11688 \(desktopPath)\n"
+        let args = " 925 /Applications/Claude.app/Contents/MacOS/Claude\n11688 \(desktopPath) --x\n99 solto\n"
+        let joined = MacTelemetry.joinProcesses(paths: paths, args: args)
+        XCTAssertEqual(joined.count, 2)
+        XCTAssertEqual(MacTelemetry.countClaude(joined), ClaudeSessions(cli: 0, desktop: 1))
+    }
+
+    func testSessionsGoToTheirAccountAndSingleAccountGetsTheSum() {
+        let sessions = ClaudeSessions(cli: 5, desktop: 15)
+        XCTAssertEqual(MacTelemetry.sessionsByAccount(claudeIDs: ["claude", "claude:desktop"], sessions: sessions), ["claude": 5, "claude:desktop": 15])
+        XCTAssertEqual(MacTelemetry.sessionsByAccount(claudeIDs: ["claude"], sessions: sessions), ["claude": 20], "conta única: a soma")
+        XCTAssertEqual(MacTelemetry.sessionsByAccount(claudeIDs: ["claude:desktop"], sessions: sessions), ["claude:desktop": 20])
+        XCTAssertEqual(MacTelemetry.sessionsByAccount(claudeIDs: ["claude", "claude:abc12345", "claude:desktop"], sessions: sessions), ["claude": 5, "claude:desktop": 15])
+        XCTAssertTrue(MacTelemetry.sessionsByAccount(claudeIDs: [], sessions: sessions).isEmpty)
+    }
+
+    func testUptimeFromBootTime() {
+        let boot = Date(timeIntervalSince1970: 1_000_000)
+        XCTAssertEqual(MacTelemetry.uptimeSeconds(boot: boot, now: boot.addingTimeInterval(273_600.9)), 273_600)
+        XCTAssertNil(MacTelemetry.uptimeSeconds(boot: boot, now: boot.addingTimeInterval(-1)), "relógio antes do boot não vira 0")
+        XCTAssertNotNil(MacTelemetry.bootTime())
     }
 
     func testDiskActivityIsBusyTimeOverTheIntervalAndRejectsResets() {

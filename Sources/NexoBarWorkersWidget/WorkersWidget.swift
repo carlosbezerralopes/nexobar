@@ -556,6 +556,47 @@ struct WorkerCard: View {
         .opacity(dimmed ? 0.45 : 1)
     }
 
+    /// Limites da conta (ou o motivo da falha), numa linha.
+    private func quotaLine(_ account: WorkerReading.Account, dimmed: Bool) -> some View {
+        Group {
+            if account.accountWindows.isEmpty {
+                Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
+            } else {
+                Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed, scheme: scheme)
+                    .accessibilityLabel(Text(verbatim: WorkerFormat.aiQuotasSpoken(account, now: now)))
+            }
+        }
+        .font(.system(size: 9).monospacedDigit()).lineLimit(1)
+    }
+
+    /// Segunda linha da conta: a cota e, à direita, as sessões abertas. Primeiro "15 sessões", depois o ícone de terminal com o
+    /// número; sem largura para a cota inteira mais ele, a linha de antes, com a cota truncando como sempre.
+    private func quotaWithSessions(_ account: WorkerReading.Account, dimmed: Bool) -> AnyView {
+        // AnyView: o compilador estoura a memória com a árvore aninhada de tipos opacos.
+        let plain = AnyView(quotaLine(account, dimmed: dimmed).truncationMode(.tail).minimumScaleFactor(0.85))
+        if let text = WorkerFormat.sessionsText(account.sessoes), let n = account.sessoes {
+            let spoken = WorkerFormat.sessionsSpoken(n) ?? text
+            let full = AnyView(HStack(spacing: 4) {
+                quotaLine(account, dimmed: dimmed).fixedSize()
+                Text(text).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .accessibilityLabel(Text(verbatim: spoken))
+            })
+            let short = AnyView(HStack(spacing: 4) {
+                quotaLine(account, dimmed: dimmed).fixedSize()
+                HStack(spacing: 2) {
+                    Image(systemName: "terminal").font(.system(size: 8))
+                    Text("\(n)").font(.system(size: 9).monospacedDigit())
+                }
+                .foregroundStyle(.secondary).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: spoken))
+            })
+            return AnyView(ViewThatFits(in: .horizontal) { full; short; plain })
+        }
+        return plain
+    }
+
     private func accountRow(_ account: WorkerReading.Account, models: Bool) -> some View {
         let dimmed = stale || WorkerFormat.aiStale(account, now: now)
         return VStack(alignment: .leading, spacing: 0) {
@@ -577,17 +618,10 @@ struct WorkerCard: View {
                     Text(WorkerFormat.missing).font(.system(size: 9)).foregroundStyle(.secondary)
                 }
             }
-            // Sem janelas, o motivo da última falha (se houver) ocupa a linha.
-            Group {
-                if account.accountWindows.isEmpty {
-                    Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
-                } else {
-                    Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed, scheme: scheme)
-                        .accessibilityLabel(Text(verbatim: WorkerFormat.aiQuotasSpoken(account, now: now)))
-                }
-            }
-            .font(.system(size: 9).monospacedDigit()).lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.85)
-            .padding(.leading, Self.markSize + 3)
+            // Sem janelas, o motivo da última falha (se houver) ocupa a linha. As sessões abertas (Mac) ficam à direita, na mesma
+            // linha: sem largura, só o número com o ícone; sem largura nem para ele, somem. Nunca tiram a cota nem criam linha.
+            quotaWithSessions(account, dimmed: dimmed)
+                .padding(.leading, Self.markSize + 3)
             // Cota do modelo de maior uso, em cor secundária (alerta a partir de 80% e 95%); só com altura.
             if models, let model = WorkerFormat.aiModelQuota(account, now: now) {
                 Self.quotas([model], colored: !dimmed, normal: .secondary, scheme: scheme)
@@ -705,10 +739,8 @@ struct WorkerCard: View {
         let timeLine = HStack(spacing: 4) {
             Text(WorkerFormat.time(worker.sampledAt)).monospacedDigit()
             Spacer(minLength: 2)
-            // As sessões do Claude Desktop nos workers rodam presas ao Mac: só o Mac mostra a contagem; os workers, o tempo ligado.
             if let reading {
-                Text(worker.id == WorkersTelemetry.macID ? "Claude \(WorkerFormat.count(reading.claude_sessoes))"
-                                                         : "ligado \(WorkerFormat.uptime(reading.uptime_s))").monospacedDigit()
+                Text("ligado \(WorkerFormat.uptime(reading.uptime_s))").monospacedDigit()
             }
         }
         .font(.system(size: 9)).foregroundStyle(.secondary)

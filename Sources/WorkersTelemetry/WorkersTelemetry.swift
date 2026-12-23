@@ -62,10 +62,12 @@ public struct WorkerReading: Codable, Equatable, Sendable {
         /// Identidade da conta (esquema de várias contas): `id` do produtor, `principal`, `chave` (início do SHA-256 da identidade)
         /// e `rotulo`. O rótulo de outros produtores não diz qual é a conta do Desktop: só o `id` conta.
         public var id: String?; public var principal: Bool?; public var chave: String?; public var rotulo: String?
+        /// Sessões abertas da conta, quando o produtor as publica (só o Mac, para as contas do Claude); ausente = não mostra.
+        public var sessoes: Int?
         public init(cliente: String? = nil, conta: String? = nil, plano: String? = nil, lido: Double? = nil, erro: String? = nil, janelas: [QuotaWindow] = [],
-                    id: String? = nil, principal: Bool? = nil, chave: String? = nil, rotulo: String? = nil) {
+                    id: String? = nil, principal: Bool? = nil, chave: String? = nil, rotulo: String? = nil, sessoes: Int? = nil) {
             self.cliente = cliente; self.conta = conta; self.plano = plano; self.lido = lido; self.erro = erro; self.janelas = janelas
-            self.id = id; self.principal = principal; self.chave = chave; self.rotulo = rotulo
+            self.id = id; self.principal = principal; self.chave = chave; self.rotulo = rotulo; self.sessoes = sessoes
         }
         /// Conta do Claude Desktop publicada pelo NexoBar do Mac.
         public static let desktopID = "claude:desktop"
@@ -190,7 +192,7 @@ extension WorkerReading.Account {
     static func displayPlan(_ plan: String) -> String {
         plan == plan.lowercased() ? plan.prefix(1).uppercased() + plan.dropFirst() : plan
     }
-    private enum CodingKeys: String, CodingKey { case cliente, conta, plano, lido, erro, janelas, id, principal, chave, rotulo }
+    private enum CodingKeys: String, CodingKey { case cliente, conta, plano, lido, erro, janelas, id, principal, chave, rotulo, sessoes }
     public init(from decoder: Decoder) throws {
         self.init()
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
@@ -207,6 +209,7 @@ extension WorkerReading.Account {
         plano = cliente == "kiro" ? rawPlan.flatMap(Self.kiroPlanName)
             : rawPlan.map { (cliente == "codex" ? Self.codexPlanName($0) : nil) ?? Self.displayPlan($0) }
         lido = (try? c.decodeIfPresent(Double.self, forKey: .lido)) ?? nil
+        sessoes = ((try? c.decodeIfPresent(Int.self, forKey: .sessoes)) ?? nil).flatMap { $0 >= 0 ? $0 : nil }
         erro = ((try? c.decodeIfPresent(String.self, forKey: .erro)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         let windows = ((try? c.decodeIfPresent([Lenient<WorkerReading.QuotaWindow>].self, forKey: .janelas)) ?? nil)?.compactMap(\.value) ?? []
         // Janela sem id nem nome não é janela real; `escopo` diferente de "modelo" é inválido pelo contrato.
@@ -414,13 +417,13 @@ public enum WorkersTelemetry {
               WorkerFormat.shutdown(id: w.id, fila: r.fila, now: now, next24h: true) ?? "-",
               WorkerFormat.shutdown(id: w.id, fila: r.fila, now: now, short: true, next24h: true) ?? "-"]
         f.append(WorkerFormat.time(w.sampledAt))
-        f.append(w.id == macID ? WorkerFormat.count(r.claude_sessoes) : WorkerFormat.uptime(r.uptime_s))
+        f.append(WorkerFormat.uptime(r.uptime_s))
         for account in w.visibleAccounts {
             let dimmed = stale || WorkerFormat.aiStale(account, now: now)
             let quotas = account.accountWindows.isEmpty ? (account.erro ?? WorkerFormat.missing)
                 : WorkerFormat.aiQuotas(account, now: now).map { "\($0.text)/\($0.level)" }.joined(separator: ",")
             let model = WorkerFormat.aiModelQuota(account, now: now).map { "\($0.text)/\($0.level)" } ?? "-"
-            f.append("ia:\(account.cliente ?? "-")|\(account.id ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(dimmed)|\(quotas)|\(model)")
+            f.append("ia:\(account.cliente ?? "-")|\(account.id ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(dimmed)|\(quotas)|\(model)|\(account.sessoes ?? -1)")
         }
         return f.joined(separator: "\u{1}")
     }
@@ -642,6 +645,16 @@ public enum WorkerFormat {
         if d > 0 { return "\(d)d \(h)h" }
         if h > 0 { return "\(h)h \(m)min" }
         return "\(m) min"
+    }
+    /// Sessões abertas da conta, à direita da segunda linha: "15 sessões", "1 sessão"; zero ou ausente não mostra nada.
+    public static func sessionsText(_ n: Int?) -> String? {
+        guard let n, n > 0 else { return nil }
+        return n == 1 ? "1 sessão" : "\(n) sessões"
+    }
+    /// Para o VoiceOver: "15 sessões abertas", "1 sessão aberta".
+    public static func sessionsSpoken(_ n: Int?) -> String? {
+        guard let n, n > 0 else { return nil }
+        return n == 1 ? "1 sessão aberta" : "\(n) sessões abertas"
     }
     public static func count(_ v: Int?) -> String { v.flatMap { $0 >= 0 ? "\($0)" : nil } ?? missing }
     /// VRAM em GB com uma casa, para caber junto dos watts: "1,2/6 GB".

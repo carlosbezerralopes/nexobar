@@ -56,6 +56,20 @@ final class MacAIAccountsTests: XCTestCase {
         XCTAssertNil(ia.contas[3].janelas[0].reset)
     }
 
+    func testClaudeAccountGetsItsSessionsAndKiroPlanIsNormalized() throws {
+        try claudeConfig(#"{"oauthAccount":{"emailAddress":"fulano@exemplo.com","displayName":"Fulano","organizationType":"claude_max","organizationUuid":"00000000-0000-0000-0000-000000000000"}}"#)
+        var kiro = reading(.kiro, [QuotaWindow(name: "Créditos", usedPercent: 6, id: "credits")])
+        kiro.plan = "KIRO PRO MAX"
+        let claude = reading(.claude, [QuotaWindow(name: "Sessão", usedPercent: 10, id: "session")])
+        let one = try decode(MacTelemetry(home: home).ia([claude, kiro], sessions: ClaudeSessions(cli: 5, desktop: 15)))
+        XCTAssertEqual(one.contas.map(\.cliente), ["claude", "kiro"])
+        XCTAssertEqual(one.contas[0].sessoes, 20, "uma conta só do Claude recebe a soma")
+        XCTAssertNil(one.contas[1].sessoes, "só as contas do Claude levam sessões")
+        XCTAssertEqual(one.contas[1].plano, "Pro Max")
+        let none = try decode(MacTelemetry(home: home).ia([claude], sessions: nil))
+        XCTAssertNil(none.contas[0].sessoes, "sem contagem, o campo fica ausente (não zero)")
+    }
+
     func testFailureKeepsTheLastWindowsWithTheOldReadTimeAndTheReason() throws {
         let mac = MacTelemetry(home: home)
         let good = reading(.codex, [QuotaWindow(name: "Principal", usedPercent: 20, id: "primary", durationMinutes: 300)], at: now.addingTimeInterval(-600))
