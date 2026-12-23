@@ -38,11 +38,6 @@ final class AIProvidersTests: XCTestCase {
         XCTAssertEqual(result.windows[0].name, "Semanal")
         XCTAssertThrowsError(try AIUsageParser.codex(#"{"id":2,"result":{"rateLimits":{"limitId":"spark","primary":{"usedPercent":99}}}}"#, now: now))
     }
-    func testClaudeDoesNotPromoteModelOrWeeklyToSession() throws {
-        let result = try AIUsageParser.claude(Data(#"{"seven_day_sonnet":{"utilization":42}}"#.utf8), capturedAt: now, now: now)
-        XCTAssertEqual(result.value, "—")
-        XCTAssertEqual(result.windows[0].usedPercent, 42)
-    }
     func testKiroExplicitZeroEmptyBar() throws {
         XCTAssertEqual(try AIUsageParser.kiro("Monthly credits ░░░░ 0%", now: now).value, "0%")
     }
@@ -50,17 +45,6 @@ final class AIProvidersTests: XCTestCase {
         XCTAssertThrowsError(try AIUsageParser.codex(#"{"id":2,"error":{"code":429,"message":"rate limit private data"}}"#, now: now)) {
             XCTAssertEqual(($0 as? AIReadError)?.message, "Provedor limitou consultas; aguardando")
         }
-    }
-    func testClaudeStaleTimestampAndNullWindow() throws {
-        let input = Data(#"{"five_hour":{"utilization":14,"resets_at":"2026-10-21T20:00:00.000Z"},"seven_day":null,"seven_day_sonnet":{"utilization":120}}"#.utf8)
-        let old = now.addingTimeInterval(-3600)
-        let result = try AIUsageParser.claude(input, capturedAt: old, now: now)
-        XCTAssertEqual(result.value, "14%")
-        XCTAssertEqual(result.sampledAt, old)
-        XCTAssertTrue(result.isStale)
-        XCTAssertEqual(result.windows.count, 2)
-        XCTAssertEqual(result.windows[1].usedPercent, 120)
-        XCTAssertNotNil(result.windows[0].resetsAt)
     }
     func testKiroPercentWinsAndBonusKeepsIndependentUnits() throws {
         let result = try AIUsageParser.kiro("\u{001b}[32mEstimated Usage | KIRO PRO\nMonthly credits ███ 61% (60.5 of 100 covered in plan) resets on 2026-11-01\nBonus credits: 2/20 expires in 3 days", now: now)

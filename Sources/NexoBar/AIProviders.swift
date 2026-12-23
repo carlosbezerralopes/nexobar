@@ -190,7 +190,9 @@ enum AIUsageParser {
               !trimmed.contains(where: \.isNewline) else { return nil }
         return trimmed
     }
-    static func claude(_ data: Data, capturedAt: Date, now: Date) throws -> IndicatorReading {
+    /// Lê o `limits[]` do cache `cachedUsageUtilization` (as chaves antigas `five_hour`/`seven_day_*` não entram: algumas não são modelo);
+    /// `ClaudeModelCompletion` só aproveita as janelas de modelo.
+    static func claude(_ data: Data, capturedAt: Date) throws -> IndicatorReading {
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw AIReadError.malformed }
         func canonical(_ kind: String) -> String {
             switch kind { case "five_hour", "session": return "session"; case "seven_day", "weekly_all", "weekly": return "weekly_all"; case "seven_day_opus", "weekly_opus": return "weekly_opus"; default: return kind }
@@ -217,18 +219,7 @@ enum AIUsageParser {
             guard seen.insert(canonical(kind)).inserted else { continue }
             windows.append(QuotaWindow(name: label(kind), usedPercent: used, resetsAt: date(entry["resets_at"]), id: kind, durationMinutes: duration(kind)))
         }
-        let legacy = ["five_hour", "seven_day", "seven_day_sonnet", "seven_day_opus"] + obj.keys.filter { $0.hasPrefix("seven_day_") && !["seven_day_sonnet", "seven_day_opus"].contains($0) }.sorted()
-        for key in legacy {
-            guard let window = obj[key] as? [String: Any], let used = number(window["utilization"]), seen.insert(canonical(key)).inserted else { continue }
-            windows.append(QuotaWindow(name: label(key), usedPercent: used, resetsAt: date(window["resets_at"]), id: key, durationMinutes: duration(key)))
-        }
-        windows.sort { ($0.id.map(canonical) == "session" ? 0 : 1) < ($1.id.map(canonical) == "session" ? 0 : 1) }
-        let headline = windows.first { $0.id.map(canonical) == "session" }?.usedPercent
-        var reading = try reading(.claude, windows: windows, headline: headline, now: capturedAt, source: "Cache passivo Claude Desktop · atualização depende do cliente Claude")
-        let age = now.timeIntervalSince(capturedAt)
-        reading.isStale = age < 0 || age >= ClaudeUsageCache.maximumAge
-        if reading.isStale { reading.detail += " · leitura antiga" }
-        return reading
+        return try reading(.claude, windows: windows, headline: nil, now: capturedAt, source: "Cache passivo do Claude (~/.claude.json)")
     }
     static func kiro(_ raw: String, now: Date) throws -> IndicatorReading {
         let text = raw.replacingOccurrences(of: "\u{001B}\\[[0-9;:?]*[ -/]*[@-~]|\u{001B}\\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\\\)", with: "", options: .regularExpression)
@@ -471,6 +462,3 @@ enum UsageCommand {
     }
 }
 
-enum ClaudeUsageCache {
-    static let maximumAge: TimeInterval = 1800
-}
