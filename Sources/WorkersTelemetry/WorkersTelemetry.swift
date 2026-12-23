@@ -599,6 +599,11 @@ public enum WorkerFormat {
         let scaled = v / (mega ? 1_048_576 : 1024)
         return number(scaled, digits: mega && scaled < 10 ? 1 : 0)
     }
+    /// Quantidades de processos de CPU que o rodapé tenta, do máximo a zero (tenta a maior que cabe). Nunca é vazia; máximo negativo vale 0.
+    public static func footerProcessCounts(maximum: Int) -> [Int] {
+        Array((0...max(0, maximum)).reversed())
+    }
+
     /// Tempo ligado, do maior para o menor par de unidades: "42 min", "5h 12min", "3d 4h".
     public static func uptime(_ v: Double?) -> String {
         guard let s = valid(v).map({ Int($0) }) else { return missing }

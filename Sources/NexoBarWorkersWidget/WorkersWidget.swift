@@ -598,17 +598,38 @@ struct WorkerCard: View {
 
     /// Processos, fila, hora da leitura e, à direita da hora, as sessões do Claude (Mac) ou o tempo ligado (workers). No médio, só o
     /// maior processo, que cede o lugar à linha do desligamento. A fila (item e desligamento) só vem de worker; com ela, o grande
-    /// perde processos (processos + fila ≤ 3 linhas, o que o rodapé já tinha; o extragrande, de altura inteira, mantém 3), para não cortar a linha da hora.
+    /// perde processos (processos + fila ≤ 3 linhas). O rodapé nunca sai do cartão: sem altura, perde processos de CPU
+    /// (`WorkerFormat.footerProcessCounts`); a GPU, a fila, o desligamento e a hora ficam sempre. Onde tudo cabe, nada muda.
     @ViewBuilder private var footer: some View {
+        if compact {
+            footerLines(processCount: 0)
+        } else {
+            let item = WorkerFormat.queueItem(id: worker.id, fila: reading?.fila, now: now)
+            let off = shutdownInHeader ? nil : WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now)
+            let queueLines = (item == nil ? 0 : 1) + (off == nil ? 0 : 1)
+            // Com algo rodando (item da fila, GPU ou CPU ativa), o grande mostra só o maior processo.
+            let running = item != nil || gpuActive || cpuActive
+            let budget = tall ? 3 : (running ? min(1, 3 - queueLines) : 3 - queueLines)
+            let available = min((reading?.topProcesses ?? []).count, max(0, min(3, budget)))
+            FooterSlackLayout(slack: Self.footerSlack) {
+                ViewThatFits(in: .vertical) {
+                    ForEach(WorkerFormat.footerProcessCounts(maximum: available), id: \.self) { footerLines(processCount: $0) }
+                }
+            }
+            // Sem prioridade, o VStack propõe ao rodapé só parte da sobra e ele perderia processos que cabem.
+            .layoutPriority(1)
+        }
+    }
+
+    /// O rodapé de 3 processos já entrava até 4 pt na margem inferior do cartão: a escolha da variante tolera essa folga.
+    private static let footerSlack: CGFloat = 4
+
+    private func footerLines(processCount: Int) -> some View {
         let gpu = reading?.topGPU
         let item = compact ? nil : WorkerFormat.queueItem(id: worker.id, fila: reading?.fila, now: now)
         // No vertical o desligamento fica no cabeçalho, e a linha do rodapé fica livre.
         let off = shutdownInHeader ? nil : WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now)
-        let queueLines = (item == nil ? 0 : 1) + (off == nil ? 0 : 1)
-        // Com algo rodando (item da fila, GPU ou CPU ativa), o grande mostra só o maior processo.
-        let running = WorkerFormat.queueItem(id: worker.id, fila: reading?.fila, now: now) != nil || gpuActive || cpuActive
-        let budget = tall ? 3 : (running ? min(1, 3 - queueLines) : 3 - queueLines)
-        let processes = Array((reading?.topProcesses ?? []).prefix(max(0, min(3, budget))))
+        let processes = Array((reading?.topProcesses ?? []).prefix(processCount))
         let timeLine = HStack(spacing: 4) {
             Text(WorkerFormat.time(worker.sampledAt)).monospacedDigit()
             Spacer(minLength: 2)
@@ -619,7 +640,7 @@ struct WorkerCard: View {
             }
         }
         .font(.system(size: 9)).foregroundStyle(.secondary)
-        VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 0) {
             if compact {
                 if let off { process("power", off, nil) }
                 else if let top = (reading?.topProcesses ?? []).first { process("cpu", top.nome ?? WorkerFormat.missing, WorkerFormat.percent(top.cpu)) }
@@ -787,4 +808,23 @@ struct AIMark: View {
 
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+/// Propõe `slack` pt a mais de altura ao filho, para a escolha da variante, e devolve a altura real dele. O tamanho e a posição do
+/// rodapé ficam como eram, com o excesso de até `slack` pt entrando na margem do cartão.
+private struct FooterSlackLayout: Layout {
+    var slack: CGFloat
+
+    private func widened(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: proposal.width, height: proposal.height.map { $0.isFinite ? $0 + slack : $0 })
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(widened(proposal)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let view = subviews.first else { return }
+        view.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: bounds.height + slack))
+    }
 }
