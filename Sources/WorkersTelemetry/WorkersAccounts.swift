@@ -36,6 +36,31 @@ extension WorkerReading.Account {
         }
     }
 
+    /// Janela por modelo: `escopo` "modelo", ou id `weekly_<modelo>` (o `weekly_all` é da conta). Só Claude e Codex têm; Kiro e
+    /// Antigravity ficam como estão.
+    public func isModelWindow(_ w: WorkerReading.QuotaWindow) -> Bool {
+        guard let cliente, ["claude", "codex"].contains(cliente) else { return false }
+        if w.escopo == "modelo" { return true }
+        guard let id = w.id?.lowercased() else { return false }
+        return id.hasPrefix("weekly_") && id != "weekly_all"
+    }
+    /// Janelas da conta, sem as de modelo.
+    public var accountWindows: [WorkerReading.QuotaWindow] { janelas.filter { !isModelWindow($0) } }
+    public var modelWindows: [WorkerReading.QuotaWindow] { janelas.filter(isModelWindow) }
+
+    /// Nome curto do modelo, em minúsculas: o id sem `weekly_`; sem id, o nome.
+    static func modelLabel(_ w: WorkerReading.QuotaWindow) -> String {
+        if let id = w.id?.lowercased(), id.hasPrefix("weekly_"), id.count > 7 { return String(id.dropFirst(7)) }
+        return (w.nome ?? w.id ?? WorkerFormat.missing).lowercased()
+    }
+
+    /// Leitura que a conta do Desktop herda de outra máquina com a mesma `chave`: entre as que têm a cota geral, a mais recente;
+    /// sem nenhuma com ela, a mais recente de todas.
+    public static func preferredPeer(_ peers: [WorkerReading.Account]) -> WorkerReading.Account? {
+        func newest(_ list: [WorkerReading.Account]) -> WorkerReading.Account? { list.max { ($0.lido ?? 0) < ($1.lido ?? 0) } }
+        return newest(peers.filter { $0.accountWindows.contains { $0.uso != nil } }) ?? newest(peers)
+    }
+
     /// Posições das contas a mais do mesmo cliente (a segunda e as seguintes).
     public static func extraIndices(_ list: [WorkerReading.Account]) -> [Int] {
         list.indices.filter { index in list[..<index].contains { $0.cliente == list[index].cliente } }
@@ -59,19 +84,40 @@ public struct AccountFit: Equatable, Sendable {
     public var compact: Bool
     /// Quantas contas saíram da lista cheia (`dropVariants`).
     public var dropped: Int
+    /// Mostra a linha da cota do modelo, abaixo da cota da conta. Só na forma de duas linhas, e a primeira a ceder.
+    public var models = false
+    public init(accounts: [WorkerReading.Account], compact: Bool, dropped: Int, models: Bool = false) {
+        self.accounts = accounts; self.compact = compact; self.dropped = dropped; self.models = models
+    }
 }
 
 extension WorkerReading.Account {
-    /// Formas que o cartão tenta, da que mostra mais para a que mostra menos: tudo em duas linhas por conta; depois a forma
-    /// compacta (conta sem e-mail em uma linha) com todas as contas, sem as contas a mais, e assim por diante.
-    /// `extras` nil: todas as formas. `false`: só as sem conta a mais. `true`: só as com alguma conta a mais.
+    /// Formas que o cartão tenta, da que mostra mais para a que mostra menos: tudo em duas linhas por conta, com a linha do modelo;
+    /// sem ela; depois a forma compacta (conta sem e-mail em uma linha) com todas as contas, sem as contas a mais, e assim por
+    /// diante. A linha do modelo cede antes de tudo e nunca vai na forma compacta.
+    /// `extras` nil: todas as formas. `false`: a base, sem conta a mais e sem linha de modelo. `true`: as que acrescentam algo à
+    /// base, isto é, com contas a mais e/ou com a linha do modelo (vazio se não há nem uma nem outra).
     public static func fitVariants(_ list: [WorkerReading.Account], extras: Bool? = nil) -> [AccountFit] {
         let drops = dropVariants(list), extraCount = extraIndices(list).count
-        func fit(_ dropped: Int, compact: Bool) -> AccountFit { AccountFit(accounts: drops[dropped], compact: compact, dropped: dropped) }
+        let hasModels = list.contains { account in account.modelWindows.contains { $0.uso != nil } }
+        func fit(_ dropped: Int, compact: Bool, models: Bool = false) -> AccountFit {
+            AccountFit(accounts: drops[dropped], compact: compact, dropped: dropped, models: models)
+        }
+        if extras == true {
+            var result: [AccountFit] = []
+            if hasModels { result.append(fit(0, compact: false, models: true)) }
+            if extraCount > 0 {
+                result.append(fit(0, compact: false))
+                for dropped in drops.indices where dropped < extraCount { result.append(fit(dropped, compact: true)) }
+            }
+            return result
+        }
         let first = extras == false ? extraCount : 0
-        var result = [fit(first, compact: false)]
+        var result: [AccountFit] = []
+        if extras == nil && hasModels { result.append(fit(first, compact: false, models: true)) }
+        result.append(fit(first, compact: false))
         for dropped in drops.indices {
-            if let extras, extras != (dropped < extraCount) { continue }
+            if extras == false && dropped < extraCount { continue }
             result.append(fit(dropped, compact: true))
         }
         return result

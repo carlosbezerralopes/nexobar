@@ -69,8 +69,10 @@ public struct WorkerReading: Codable, Equatable, Sendable {
     }
     public struct QuotaWindow: Codable, Equatable, Sendable {
         public var id: String?; public var nome: String?; public var uso: Double?; public var reset: Double?
-        public init(id: String? = nil, nome: String? = nil, uso: Double? = nil, reset: Double? = nil) {
-            self.id = id; self.nome = nome; self.uso = uso; self.reset = reset
+        /// `modelo` nas janelas por modelo (contrato G01a); ausente nas janelas da conta.
+        public var escopo: String?
+        public init(id: String? = nil, nome: String? = nil, uso: Double? = nil, reset: Double? = nil, escopo: String? = nil) {
+            self.id = id; self.nome = nome; self.uso = uso; self.reset = reset; self.escopo = escopo
         }
     }
 
@@ -186,16 +188,17 @@ extension WorkerReading.Account {
         lido = (try? c.decodeIfPresent(Double.self, forKey: .lido)) ?? nil
         erro = ((try? c.decodeIfPresent(String.self, forKey: .erro)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         let windows = ((try? c.decodeIfPresent([Lenient<WorkerReading.QuotaWindow>].self, forKey: .janelas)) ?? nil)?.compactMap(\.value) ?? []
-        // Janela sem id nem nome não é janela real.
-        janelas = windows.filter { $0.id != nil || $0.nome != nil }
+        // Janela sem id nem nome não é janela real; `escopo` diferente de "modelo" é inválido pelo contrato.
+        janelas = windows.filter { ($0.id != nil || $0.nome != nil) && ($0.escopo == nil || $0.escopo == "modelo") }
     }
 }
 
 extension WorkerReading.QuotaWindow {
-    private enum CodingKeys: String, CodingKey { case id, nome, uso, reset }
+    private enum CodingKeys: String, CodingKey { case id, nome, uso, reset, escopo }
     public init(from decoder: Decoder) throws {
         self.init()
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        escopo = ((try? c.decodeIfPresent(String.self, forKey: .escopo)) ?? nil)?.nonEmpty
         id = ((try? c.decodeIfPresent(String.self, forKey: .id)) ?? nil)?.nonEmpty
         nome = ((try? c.decodeIfPresent(String.self, forKey: .nome)) ?? nil)?.nonEmpty
         uso = ((try? c.decodeIfPresent(Double.self, forKey: .uso)) ?? nil).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
@@ -385,9 +388,10 @@ public enum WorkersTelemetry {
         f.append(w.id == macID ? WorkerFormat.count(r.claude_sessoes) : WorkerFormat.uptime(r.uptime_s))
         for account in w.visibleAccounts {
             let dimmed = stale || WorkerFormat.aiStale(account, now: now)
-            let quotas = account.janelas.isEmpty ? (account.erro ?? WorkerFormat.missing)
+            let quotas = account.accountWindows.isEmpty ? (account.erro ?? WorkerFormat.missing)
                 : WorkerFormat.aiQuotas(account, now: now).map { "\($0.text)/\($0.level)" }.joined(separator: ",")
-            f.append("ia:\(account.cliente ?? "-")|\(account.id ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(dimmed)|\(quotas)")
+            let model = WorkerFormat.aiModelQuota(account, now: now).map { "\($0.text)/\($0.level)" } ?? "-"
+            f.append("ia:\(account.cliente ?? "-")|\(account.id ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(dimmed)|\(quotas)|\(model)")
         }
         return f.joined(separator: "\u{1}")
     }
@@ -730,10 +734,21 @@ public enum WorkerFormat {
             let time = remaining(reset: w.reset, now: now, detailed: true).map { "·\($0)" } ?? ""
             return AIQuota(text: (label.map { "\($0) " } ?? "") + quotaPercent(w.uso) + time, level: QuotaLevel(percent: w.uso))
         }
+        // A cota de um modelo nunca ocupa o lugar da geral: ela tem a sua linha (`aiModelQuota`).
+        let own = account.accountWindows
         var slots: [Int: WorkerReading.QuotaWindow] = [:]
-        for w in account.janelas { if let slot = accountSlot(w), slots[slot] == nil { slots[slot] = w } }
+        for w in own { if let slot = accountSlot(w), slots[slot] == nil { slots[slot] = w } }
         if !slots.isEmpty { return slots.keys.sorted().compactMap { slots[$0] }.map { quota($0, label: nil) } }
-        return account.janelas.prefix(2).map { quota($0, label: windowLabel($0)) }
+        return own.prefix(2).map { quota($0, label: windowLabel($0)) }
+    }
+
+    /// Cota do modelo de maior uso da conta, como "fable 17%·17h28m"; nil sem janela de modelo com uso. Empate pelo id.
+    public static func aiModelQuota(_ account: WorkerReading.Account, now: Date) -> AIQuota? {
+        let ranked = account.modelWindows.filter { $0.uso != nil }
+            .sorted { ($0.uso ?? 0, $1.id ?? "") > ($1.uso ?? 0, $0.id ?? "") }
+        guard let w = ranked.first else { return nil }
+        let time = remaining(reset: w.reset, now: now, detailed: true).map { "·\($0)" } ?? ""
+        return AIQuota(text: "\(WorkerReading.Account.modelLabel(w)) \(quotaPercent(w.uso))\(time)", level: QuotaLevel(percent: w.uso))
     }
 
     /// Linha dos limites em texto: "28%·1h14m  100%·1d4h". Sem janelas, "—".
