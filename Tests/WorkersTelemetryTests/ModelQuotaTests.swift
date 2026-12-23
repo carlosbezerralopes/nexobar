@@ -43,7 +43,7 @@ final class ModelQuotaTests: XCTestCase {
 
     func testOtherClientsKeepTheirWindowsAndCodexFollowsTheSameRule() {
         let kiro = WorkerReading.Account(cliente: "kiro", janelas: [.init(id: "credits", uso: 40), .init(id: "bonus", uso: 5)])
-        XCTAssertEqual(WorkerFormat.aiWindows(kiro, now: now), "créd 40%  bônus 5%", "Kiro como antes")
+        XCTAssertEqual(WorkerFormat.aiWindows(kiro, now: now), "40%  bônus 5%", "Kiro: créditos sem rótulo, bônus com")
         XCTAssertNil(WorkerFormat.aiModelQuota(kiro, now: now))
         let agy = WorkerReading.Account(cliente: "antigravity", janelas: [.init(id: "session", uso: 47), .init(id: "weekly_gemini", uso: 3)])
         XCTAssertNil(WorkerFormat.aiModelQuota(agy, now: now))

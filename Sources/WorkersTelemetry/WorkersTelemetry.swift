@@ -170,6 +170,22 @@ extension WorkerReading.IA {
 }
 
 extension WorkerReading.Account {
+    /// Nome do plano do Kiro, igual em todas as máquinas ("Pro Max", "Pro+", "Pro"): sem o prefixo "Kiro", com a inicial de cada
+    /// palavra em maiúscula e o resto em minúscula. Vazio e "Unknown" não são plano. Mesma regra do coletor (`nome_plano`).
+    public static func kiroPlanName(_ raw: String) -> String? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count > 4, text.prefix(4).lowercased() == "kiro", text.dropFirst(4).first?.isWhitespace == true {
+            text = text.dropFirst(4).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !text.isEmpty, text.count <= 40, text.lowercased() != "unknown", !text.contains(where: { $0.isNewline }) else { return nil }
+        var result = "", start = true
+        for ch in text {
+            result += start ? ch.uppercased() : ch.lowercased()
+            start = !(ch.isLetter || ch.isNumber)
+        }
+        return result
+    }
+
     /// Plano todo em minúsculas ("prolite") ganha a primeira maiúscula; os demais ficam como vieram.
     static func displayPlan(_ plan: String) -> String {
         plan == plan.lowercased() ? plan.prefix(1).uppercased() + plan.dropFirst() : plan
@@ -188,7 +204,8 @@ extension WorkerReading.Account {
         rotulo = ((try? c.decodeIfPresent(String.self, forKey: .rotulo)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         let rawPlan = ((try? c.decodeIfPresent(String.self, forKey: .plano)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         // Outros produtores publicam "Prolite" para o Codex; só o Codex tem esses nomes (o "Pro" do Kiro não muda).
-        plano = rawPlan.map { (cliente == "codex" ? Self.codexPlanName($0) : nil) ?? Self.displayPlan($0) }
+        plano = cliente == "kiro" ? rawPlan.flatMap(Self.kiroPlanName)
+            : rawPlan.map { (cliente == "codex" ? Self.codexPlanName($0) : nil) ?? Self.displayPlan($0) }
         lido = (try? c.decodeIfPresent(Double.self, forKey: .lido)) ?? nil
         erro = ((try? c.decodeIfPresent(String.self, forKey: .erro)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         let windows = ((try? c.decodeIfPresent([Lenient<WorkerReading.QuotaWindow>].self, forKey: .janelas)) ?? nil)?.compactMap(\.value) ?? []
@@ -733,16 +750,23 @@ public enum WorkerFormat {
     public struct AIQuota: Equatable, Sendable {
         public var text: String
         public var level: QuotaLevel
-        public init(text: String, level: QuotaLevel) { self.text = text; self.level = level }
+        /// Texto para o VoiceOver (por extenso: "créditos 6%·8d10h"); igual a `text` quando não há abreviação.
+        public var spoken: String
+        public init(text: String, level: QuotaLevel, spoken: String? = nil) { self.text = text; self.level = level; self.spoken = spoken ?? text }
     }
 
     /// Limites de uma conta no formato da barra do Mac: % usado e tempo detalhado até o reset, sem rótulo ("28%·1h14m").
     /// Com janelas de conta (sessão e semanal), só elas aparecem, sessão primeiro; sem a de sessão, só a semanal.
-    /// Sem janela de conta (créditos e bônus do Kiro, janela desconhecida), as duas primeiras levam o rótulo curto ("créd 40%").
+    /// Sem janela de conta (créditos e bônus do Kiro, janela desconhecida), as duas primeiras levam o rótulo curto ("bônus 30%"); a de
+    /// créditos não leva rótulo ("6%·8d10h"), mas o VoiceOver diz "créditos".
     public static func aiQuotas(_ account: WorkerReading.Account, now: Date) -> [AIQuota] {
         func quota(_ w: WorkerReading.QuotaWindow, label: String?) -> AIQuota {
             let time = remaining(reset: w.reset, now: now, detailed: true).map { "·\($0)" } ?? ""
-            return AIQuota(text: (label.map { "\($0) " } ?? "") + quotaPercent(w.uso) + time, level: QuotaLevel(percent: w.uso))
+            let value = quotaPercent(w.uso) + time
+            let isCredits = w.id?.lowercased() == "credits"
+            let shown = isCredits ? nil : label
+            return AIQuota(text: (shown.map { "\($0) " } ?? "") + value, level: QuotaLevel(percent: w.uso),
+                           spoken: ((isCredits ? "créditos" : label).map { "\($0) " } ?? "") + value)
         }
         // A cota de um modelo nunca ocupa o lugar da geral: ela tem a sua linha (`aiModelQuota`).
         let own = account.accountWindows
@@ -759,6 +783,11 @@ public enum WorkerFormat {
         guard let w = ranked.first else { return nil }
         let time = remaining(reset: w.reset, now: now, detailed: true).map { "·\($0)" } ?? ""
         return AIQuota(text: "\(WorkerReading.Account.modelLabel(w)) \(quotaPercent(w.uso))\(time)", level: QuotaLevel(percent: w.uso))
+    }
+
+    /// Os limites da conta para o VoiceOver, separados por vírgula ("créditos 6%·8d10h, bônus 30%·4d").
+    public static func aiQuotasSpoken(_ account: WorkerReading.Account, now: Date) -> String {
+        aiQuotas(account, now: now).map(\.spoken).joined(separator: ", ")
     }
 
     /// Linha dos limites em texto: "28%·1h14m  100%·1d4h". Sem janelas, "—".

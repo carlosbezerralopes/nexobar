@@ -547,6 +547,7 @@ struct WorkerCard: View {
                     Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
                 } else {
                     Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed, scheme: scheme)
+                        .accessibilityLabel(Text(verbatim: WorkerFormat.aiQuotasSpoken(account, now: now)))
                 }
             }
             .font(.system(size: size).monospacedDigit())
@@ -582,6 +583,7 @@ struct WorkerCard: View {
                     Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
                 } else {
                     Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed, scheme: scheme)
+                        .accessibilityLabel(Text(verbatim: WorkerFormat.aiQuotasSpoken(account, now: now)))
                 }
             }
             .font(.system(size: 9).monospacedDigit()).lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.85)

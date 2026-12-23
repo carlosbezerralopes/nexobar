@@ -98,6 +98,7 @@ final class MacTelemetry: @unchecked Sendable {
             if id == .antigravity { label = shown?.account ?? current.account }
             if id == .claude { conta["id"] = "claude"; conta["principal"] = true; conta["chave"] = codeKey ?? NSNull() }
             conta["conta"] = label ?? NSNull()
+            if id == .kiro { plan = plan.flatMap(WorkerReading.Account.kiroPlanName) }
             conta["plano"] = plan ?? NSNull()
             conta["lido"] = shown?.sampledAt.map { Int($0.timeIntervalSince1970) } ?? NSNull()
             let error = failed && current.detail != IndicatorReading.awaitingFirstReading ? current.detail : nil

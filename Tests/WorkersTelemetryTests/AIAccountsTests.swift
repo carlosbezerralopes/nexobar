@@ -36,7 +36,7 @@ final class AIAccountsTests: XCTestCase {
 
     func testLowercasePlanIsCapitalizedAndMixedCaseIsKept() throws {
         let ia = try XCTUnwrap(try reading(ia: #"{"v":1,"contas":[{"cliente":"codex","plano":"prolite"},{"cliente":"claude","plano":"Team"},{"cliente":"kiro","plano":"ProLite"}]}"#).ia)
-        XCTAssertEqual(ia.contas.map(\.plano), ["Team", "Pro 100", "ProLite"], "só o Codex tem os nomes Pro 100/200/500; o plano do Kiro não muda")
+        XCTAssertEqual(ia.contas.map(\.plano), ["Team", "Pro 100", "Prolite"], "só o Codex tem os nomes Pro 100/200/500; o Kiro tem a regra própria (inicial de cada palavra)")
     }
 
     func testPartialBlockKeepsMissingFieldsAbsent() throws {
@@ -89,7 +89,7 @@ final class AIAccountsTests: XCTestCase {
         let claude = try XCTUnwrap(try reading(ia: full).ia?.contas.first)
         // Sem rótulos, com o tempo detalhado da barra: 3300 s → 55m; 333300 s → 3d20h.
         XCTAssertEqual(WorkerFormat.aiWindows(claude, now: now), "37%·55m  12%·3d20h")
-        XCTAssertEqual(WorkerFormat.aiWindows(.init(cliente: "kiro", janelas: [.init(id: "credits", nome: "Créditos", uso: nil)]), now: now), "créd —")
+        XCTAssertEqual(WorkerFormat.aiWindows(.init(cliente: "kiro", janelas: [.init(id: "credits", nome: "Créditos", uso: nil)]), now: now), "—")
         XCTAssertEqual(WorkerFormat.aiWindows(.init(cliente: "codex"), now: now), "—")
         XCTAssertEqual(WorkerFormat.remaining(reset: now.timeIntervalSince1970 + 7300, now: now), "2h")
         XCTAssertEqual(WorkerFormat.remaining(reset: now.timeIntervalSince1970 + 30, now: now), "<1m")
@@ -114,8 +114,8 @@ final class AIAccountsTests: XCTestCase {
         XCTAssertEqual(WorkerFormat.aiQuotas(weekly, now: now), [.init(text: "84%·1d1h", level: .warning)])
         // Sem reset, só o %; nome sem id ainda identifica a janela.
         XCTAssertEqual(WorkerFormat.aiWindows(.init(janelas: [.init(nome: "Semanal", uso: 4), .init(nome: "Sessão", uso: 0.4)]), now: now), "<1%  4%")
-        // Janelas que não são da conta (créditos e bônus do Kiro) mantêm o rótulo curto.
-        XCTAssertEqual(WorkerFormat.aiWindows(.init(cliente: "kiro", janelas: [.init(id: "credits", uso: 40), .init(id: "bonus", uso: 99.7)]), now: now), "créd 40%  bônus 99%")
+        // Janelas que não são da conta (créditos e bônus do Kiro) mantêm o rótulo curto, menos a de créditos, que fica sem rótulo.
+        XCTAssertEqual(WorkerFormat.aiWindows(.init(cliente: "kiro", janelas: [.init(id: "credits", uso: 40), .init(id: "bonus", uso: 99.7)]), now: now), "40%  bônus 99%")
     }
 
     func testQuotaPercentAndLevelFollowTheBar() {
