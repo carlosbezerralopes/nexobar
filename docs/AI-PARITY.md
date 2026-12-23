@@ -15,6 +15,8 @@ Contas extras do Claude (Rust): o C# só aceita a pasta candidata com `.credenti
 
 Conta do Antigravity (Rust): a fonte é `agy login --status`, rodado só depois de uma leitura boa do `/usage`, com prazo de 10 s. Só o e-mail mascarado vai ao campo `conta` do `ia.json`. A conta fica em memória por 1 h (5 min sem conta). Falha, prazo, saída 1 ou formato novo mantêm só a cota. `chave` e plano ficam nulos. Outro comando em `agy --print` vira prompt e gasta cota: não use.
 
+Título com sufixo de promoção (Claude, Rust e Windows): desde o Claude Code 2.1.357, medido numa tela do Windows, o título da semana geral vem como `Current week (all models) · Up to 2x`. O sufixo é descartado, e o título sem sufixo segue igual; a sessão aceita o mesmo sufixo. O Swift ainda não aceita o sufixo. No Rust, seção geral semanal sem percentual, ou título de geral que não casa com o aceito, dá erro `malformado` em vez de sumir calado do cartão. Com erro, o motor mantém as janelas da última leitura boa, sem as que já venceram.
+
 Os parsers puros preservam percentuais utilizados, janelas, renovação e quantidades explicitamente informadas. Não se transforma percentual arredondado em créditos/tokens. Falha não restaura a cota anterior; o arquivo de estado guarda apenas contagem de falhas e pausa de consultas.
 
 ## Janelas realmente disponíveis

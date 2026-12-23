@@ -281,6 +281,11 @@ Check(native.Windows![0].ResetsAt == DateTimeOffset.Parse("2026-10-24T12:00:00Z"
 var nativeDual = ClaudeNativeUsage.Parse("Current session\n13% used\nResets 11am (America/Fortaleza)\n" + nativeWeekly + "\nCurrent week (Sonnet)\n22% used", now);
 Check(nativeDual.Windows is { Count: 3 } && nativeDual.Percent == 13 && !nativeDual.Windows[2].AccountWindow, "native model limits preserve account slots");
 Check(nativeDual.Windows![0].ResetsAt == now.AddHours(2), "native session clock local timezone");
+// Claude Code 2.1.357 (tela medida no Windows): o título da geral leva ` · Up to 2x`.
+var promo = ClaudeNativeUsage.Parse("you: /usage\nCurrent week (all models) · Up to 2x\n42% used\nResets Dec 24, 2am (America/Fortaleza) · day 7 of 7\nUp to 2x usage until Jan 3, 4pm PT · Terms apply: clau.de/2x-terms\nCurrent week (Fable)\n7% used\nResets Dec 24, 2am (America/Fortaleza)", DateTimeOffset.Parse("2026-12-23T12:00:00Z"));
+Check(promo.Windows is { Count: 2 } && promo.Windows[0].Id == "weekly_all" && promo.Windows[0].UsedPercent == 42 && promo.Windows[1].UsedPercent == 7 && promo.Percent == 42 && promo.Windows[0].ResetsAt == DateTimeOffset.Parse("2026-12-24T05:00:00Z"), "native promo suffix on the weekly title");
+Check(ClaudeNativeUsage.Parse("Current session · Up to 2x\n40% used", now).Percent == 40, "native promo suffix on the session title");
+Reject(() => ClaudeNativeUsage.Parse("Current session (5h)\n40% used", now), "native session title with scope refused");
 Reject(() => ClaudeNativeUsage.Parse("Current session\n" + nativeWeekly, now), "native partial section refused");
 foreach (string token in new[] { "-1", "+2", "1e2", "101", "NaN", ".5", "1.2.3", "−1", "1/2" })
     Reject(() => ClaudeNativeUsage.Parse("Current session\n" + token + "% used", now), "native malformed percent " + token);
