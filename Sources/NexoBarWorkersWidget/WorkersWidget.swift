@@ -290,7 +290,7 @@ struct WorkerCard: View {
 
     // MARK: Quem está usando e volumes
 
-    private var hasUsageBlocks: Bool { reading?.usuarios != nil || reading?.volumes != nil }
+    private var hasUsageBlocks: Bool { reading?.usuarios != nil || reading?.isFileServer == true }
 
     /// Tabela compacta, uma linha por pessoa (CPU, memória e disco), com contêineres e sistema no fim (`UsersCardTable`). A
     /// quantidade de pessoas se adapta à altura (as demais viram "mais N"); sem espaço para a tabela, três linhas compactas; sem
@@ -629,7 +629,7 @@ struct WorkerCard: View {
     @ViewBuilder private func metrics(_ r: WorkerReading) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             row("CPU", [WorkerFormat.percent(r.cpu?.uso), WorkerFormat.temperature(r.cpu?.temp)] + (compact && !wide ? [] : ["load \(WorkerFormat.load(r.cpu?.load1))"]))
-            if r.volumes != nil {
+            if r.isFileServer {
                 // Servidor de arquivos (volumes): sem GPU, e a linha de disco é só de E/S; o espaço fica na seção Volumes.
             } else if let gpu = r.gpu {
                 // Igual para NVIDIA e Mac: uso, temperatura e watts; a memória na linha de baixo (no Mac, sobre o limite que o
@@ -643,12 +643,19 @@ struct WorkerCard: View {
                 row("GPU", ["sem GPU"], secondary: true)
             }
             let rates = WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs)
-            if r.volumes != nil {
+            if r.isFileServer {
                 let io = [WorkerFormat.percent(r.ssd?.ativo)] + (r.ssd?.temp == nil ? [] : [WorkerFormat.temperature(r.ssd?.temp)])
                 row("E/S", io + [rates].compactMap { $0 }, fallback: io)
             } else {
-                let ssd = [WorkerFormat.percent(r.ssd?.ativo), WorkerFormat.temperature(r.ssd?.temp), "\(WorkerFormat.gigabytes(r.ssd?.livre_gb)) GB livre"]
-                row("SSD", ssd + [rates].compactMap { $0 }, fallback: ssd)
+                // PC com vários volumes: duas linhas, SO e DATA (no compacto, só a SO). Com um volume só, a linha SSD mostra o espaço dele.
+                if let disks = PCDisks.rows(r) {
+                    diskRow(compact ? disks.compact : disks.system)
+                    if !compact { diskRow(disks.data) }
+                } else {
+                    let free = "\(WorkerFormat.gigabytes(r.pcVolumes?.first?.livre_gb ?? r.ssd?.livre_gb)) GB livre"
+                    let ssd = [WorkerFormat.percent(r.ssd?.ativo), WorkerFormat.temperature(r.ssd?.temp), free]
+                    row("SSD", ssd + [rates].compactMap { $0 }, fallback: ssd)
+                }
             }
             row("RAM", ["\(WorkerFormat.gigabytes(r.ram?.usada_gb))/\(WorkerFormat.gigabytes(r.ram?.displayTotal)) GB"] + (compact && !wide ? [] : ["swap \(WorkerFormat.gigabytes(r.ram?.swap_gb)) GB"]))
             HStack(spacing: 5) {
@@ -659,6 +666,31 @@ struct WorkerCard: View {
         }
         // Sem o ajuste vertical, o minimumScaleFactor dos rótulos encolhe o texto.
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Linha de disco de um PC com vários volumes (SO ou DATA): atividade, temperatura e espaço livre, e as taxas se sobrar largura.
+    /// Só o espaço livre leva cor (laranja a partir de 80% de ocupação, vermelho a partir de 90%); leitura velha, sem cor.
+    private func diskRow(_ disk: PCDisks.Row) -> some View {
+        let color: Color? = stale ? nil : (disk.level == .critical ? .red : disk.level == .warning ? .orange : nil)
+        func text(_ values: [String], _ separator: String, rates: String?, fixed: Bool = true) -> some View {
+            let lead = values.isEmpty ? "" : values.joined(separator: separator) + separator
+            let free = Text(disk.free).foregroundStyle(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.primary))
+            // O espaço livre vem antes das taxas; elas só entram com largura sobrando.
+            return (Text(lead) + free + Text(rates.map { separator + $0 } ?? ""))
+                .font(.system(size: 10).monospacedDigit()).lineLimit(1).minimumScaleFactor(fixed ? 1 : 0.8)
+                .fixedSize(horizontal: fixed, vertical: false)
+        }
+        return HStack(spacing: 5) {
+            Text(disk.label).font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.7).frame(width: 20, alignment: .leading).accessibilityLabel(Text(verbatim: disk.accessibilityLabel))
+            ViewThatFits(in: .horizontal) {
+                text(disk.values, "  ", rates: disk.rates)
+                text(disk.values, " ", rates: disk.rates)
+                text(disk.values, "  ", rates: nil)
+                text(disk.values, " ", rates: nil)
+                text(disk.values, " ", rates: nil, fixed: false)
+            }
+        }
     }
 
     /// Sem largura, primeiro aproxima os valores; só então `fallback` tira o que é menos importante.

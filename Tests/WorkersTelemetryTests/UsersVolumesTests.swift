@@ -106,7 +106,7 @@ final class UsersVolumesTests: XCTestCase {
         XCTAssertEqual(try snapshot(fullUsers).columnSections, [.users], "sem contas e com bloco novo, nada de \"Contas de IA —\"")
         XCTAssertEqual(try snapshot(fullVolumes).columnSections, [.volumes])
         XCTAssertEqual(try snapshot(#","ia":{"v":1,"contas":[]}"# + fullVolumes).columnSections, [.volumes])
-        XCTAssertEqual(try snapshot(ia + fullUsers + fullVolumes).columnSections, [.accounts, .users, .volumes])
+        XCTAssertEqual(try snapshot(ia + fullUsers + fullVolumes).columnSections, [.accounts, .users], "com contas de IA a máquina não é servidor de arquivos: sem a seção Volumes")
         XCTAssertEqual(try snapshot(fullUsers + fullVolumes).columnSections, [.users, .volumes])
     }
 

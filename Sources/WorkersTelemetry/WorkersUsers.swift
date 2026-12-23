@@ -27,8 +27,13 @@ extension WorkerReading {
     public struct Volume: Codable, Equatable, Sendable {
         public var nome: String
         public var total_gb: Double?; public var livre_gb: Double?; public var uso: Double?
-        public init(nome: String, total_gb: Double? = nil, livre_gb: Double? = nil, uso: Double? = nil) {
+        /// Opcionais de um PC com vários volumes: marca do volume do sistema, id do disco em `discos[]` e a atividade e as taxas do volume.
+        public var sistema: Bool?; public var disco: String?
+        public var ativo: Double?; public var leitura_bs: Double?; public var escrita_bs: Double?
+        public init(nome: String, total_gb: Double? = nil, livre_gb: Double? = nil, uso: Double? = nil, sistema: Bool? = nil, disco: String? = nil,
+                    ativo: Double? = nil, leitura_bs: Double? = nil, escrita_bs: Double? = nil) {
             self.nome = nome; self.total_gb = total_gb; self.livre_gb = livre_gb; self.uso = uso
+            self.sistema = sistema; self.disco = disco; self.ativo = ativo; self.leitura_bs = leitura_bs; self.escrita_bs = escrita_bs
         }
         /// % ocupado: o `uso` publicado ou, sem ele, o calculado do total e do livre.
         public var usedPercent: Double? {
@@ -38,8 +43,14 @@ extension WorkerReading {
         }
     }
 
+    /// Disco físico (`discos[]` da leitura): só o que o cartão usa, o id (`disk:0`) e a temperatura.
+    public struct Disco: Equatable, Sendable, Encodable {
+        public var id: String?; public var temp: Double?
+        public init(id: String? = nil, temp: Double? = nil) { self.id = id; self.temp = temp }
+    }
+
     enum CodingKeys: String, CodingKey {
-        case v, host, ts, hora, recebido, cpu, ram, ssd, gpu, ventoinhas_rpm, perfil, top_cpu, claude_sessoes, uptime_s, fila, ia, usuarios, volumes
+        case v, host, ts, hora, recebido, cpu, ram, ssd, gpu, ventoinhas_rpm, perfil, top_cpu, claude_sessoes, uptime_s, fila, ia, usuarios, volumes, discos
     }
 
     /// Os campos antigos decodificam como antes (tipo trocado rejeita a leitura); os dois blocos novos nunca rejeitam.
@@ -65,6 +76,7 @@ extension WorkerReading {
         usuarios = (try? c.decodeIfPresent(Usuarios.self, forKey: .usuarios)) ?? nil
         let list = ((try? c.decodeIfPresent([Lenient<Volume>].self, forKey: .volumes)) ?? nil)?.compactMap(\.value) ?? []
         volumes = list.isEmpty ? nil : list
+        discos = ((try? c.decodeIfPresent([Lenient<Disco>].self, forKey: .discos)) ?? nil)?.compactMap(\.value)
     }
 }
 
@@ -93,13 +105,15 @@ extension WorkerReading.UserUsage {
 }
 
 extension WorkerReading.Volume {
-    private enum CodingKeys: String, CodingKey { case nome, total_gb, livre_gb, uso }
+    private enum CodingKeys: String, CodingKey { case nome, total_gb, livre_gb, uso, sistema, disco, ativo, leitura_bs, escrita_bs }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let name = try c.decode(String.self, forKey: .nome).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw DecodingError.dataCorruptedError(forKey: .nome, in: c, debugDescription: "nome vazio") }
         func number(_ key: CodingKeys) -> Double? { WorkerFormat.valid((try? c.decodeIfPresent(Double.self, forKey: key)) ?? nil) }
-        self.init(nome: name, total_gb: number(.total_gb), livre_gb: number(.livre_gb), uso: number(.uso))
+        self.init(nome: name, total_gb: number(.total_gb), livre_gb: number(.livre_gb), uso: number(.uso),
+                  sistema: (try? c.decodeIfPresent(Bool.self, forKey: .sistema)) ?? nil, disco: ((try? c.decodeIfPresent(String.self, forKey: .disco)) ?? nil)?.nonEmpty,
+                  ativo: number(.ativo), leitura_bs: number(.leitura_bs), escrita_bs: number(.escrita_bs))
     }
 }
 
@@ -169,7 +183,7 @@ public enum CardSection: String, Equatable, Sendable {
     /// Contas de IA quando a máquina tem contas, ou quando não publica nenhum dos blocos novos (como antes: "—"). Usuários e
     /// volumes quando presentes. Todas as contas ocultas no PC escondem só a seção de contas.
     public static func sections(for w: WorkerSnapshot) -> [CardSection] {
-        let users = w.reading?.usuarios != nil, volumes = w.reading?.volumes != nil
+        let users = w.reading?.usuarios != nil, volumes = w.reading?.isFileServer == true
         let hasAccounts = !(w.reading?.ia?.contas ?? []).isEmpty
         var list: [CardSection] = []
         if w.showsAccounts && (hasAccounts || (!users && !volumes)) { list.append(.accounts) }
@@ -216,5 +230,15 @@ extension WorkerFormat {
     /// "690 GB · 62%": o livre e o % ocupado.
     public static func volumeShort(_ v: WorkerReading.Volume) -> String {
         "\(volumeSize(v.livre_gb)) · \(percent(v.usedPercent))"
+    }
+}
+
+extension WorkerReading.Disco: Decodable {
+    private enum CodingKeys: String, CodingKey { case id, temp }
+    /// Tolerante: campo de tipo trocado vira ausente. Item que não é objeto lança, e o `Lenient` o descarta.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: ((try? c.decodeIfPresent(String.self, forKey: .id)) ?? nil)?.nonEmpty,
+                  temp: WorkerFormat.valid((try? c.decodeIfPresent(Double.self, forKey: .temp)) ?? nil))
     }
 }

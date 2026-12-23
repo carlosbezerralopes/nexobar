@@ -44,6 +44,8 @@ public struct WorkerReading: Codable, Equatable, Sendable {
     public var usuarios: Usuarios?
     /// Espaço por volume (NAS); ausente, `null`, de tipo trocado ou sem item válido = a máquina não publica.
     public var volumes: [Volume]?
+    /// Discos físicos (id e temperatura), para a temperatura de cada volume de um PC; ausente em coletor antigo.
+    public var discos: [Disco]?
 
     /// Bloco `ia` (esquema v1). Decodificação tolerante: tipo trocado vira ausente; só clientes conhecidos, um por cliente, na ordem fixa.
     public struct IA: Codable, Equatable, Sendable {
@@ -383,6 +385,7 @@ public enum WorkersTelemetry {
               WorkerFormat.rates(read: r.ssd?.leitura_bs, write: r.ssd?.escrita_bs) ?? "-"]
         f += [WorkerFormat.gigabytes(r.ram?.usada_gb), WorkerFormat.gigabytes(r.ram?.displayTotal), WorkerFormat.gigabytes(r.ram?.swap_gb), WorkerFormat.fans(r.ventoinhas_rpm)]
         f += columnSignature(w, r, stale: stale)
+        f.append(PCDisks.signature(r, stale: stale))
         f += r.topProcesses.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.percent($0.cpu))" }
         f.append(r.topGPU.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.megabytesAsGB($0.vram_mb))" } ?? "-")
         f += [WorkerFormat.queueItem(id: w.id, fila: r.fila, now: now) ?? "-",
