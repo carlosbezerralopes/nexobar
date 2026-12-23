@@ -4,15 +4,15 @@
 
 use nexobar_contrato::Servico;
 use nexobar_ia::clientes::{Cliente, ProvedorCli, argumentos};
-use nexobar_ia::localizar::{Executavel, LocalizadorFixo};
+use nexobar_ia::localizar::{Executavel, Localizador, LocalizadorFixo};
 use nexobar_motor::{ContaAlvo, Falha, LeituraIa, Provedor, TipoFalha};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_nexobar-cli-sintetica");
@@ -87,8 +87,12 @@ fn tudo_ligado() -> Servico {
 }
 
 fn consultar(pv: &ProvedorCli) -> Result<LeituraIa, Falha> {
+    consultar_em(pv, AGORA)
+}
+
+fn consultar_em(pv: &ProvedorCli, agora: i64) -> Result<LeituraIa, Falha> {
     let conta = pv.contas(&tudo_ligado()).pop().expect("uma conta");
-    pv.consultar(&conta, AGORA)
+    pv.consultar(&conta, agora)
 }
 
 fn ids(l: &LeituraIa) -> Vec<&str> {
@@ -108,6 +112,43 @@ fn entradas(p: &Pasta) -> Vec<Value> {
         .filter_map(|l| l.strip_prefix("IN ").map(str::to_string))
         .map(|l| serde_json::from_str(&l).unwrap())
         .collect()
+}
+
+/// Quantas vezes o `agy login --status` rodou na pasta.
+fn logins(p: &Pasta) -> usize {
+    argv(p)
+        .iter()
+        .filter(|a| a.as_str() == "login --status")
+        .count()
+}
+
+/// Grava a resposta de `agy login --status` num arquivo e devolve o caminho. A resposta fica
+/// fora do argv: o `Debug` do localizador mostra os argumentos.
+fn resposta_conta(p: &Pasta, texto: &str) -> String {
+    let arq = p.0.join("conta.txt");
+    fs::write(&arq, texto).unwrap();
+    arq.to_string_lossy().into_owned()
+}
+
+/// Localizador cujo `agy` pode ser trocado entre duas consultas do mesmo provedor.
+#[derive(Debug)]
+struct AgyTrocavel(Mutex<Executavel>);
+
+impl Localizador for AgyTrocavel {
+    fn localizar(&self, binario: &str) -> Option<Executavel> {
+        (binario == "agy").then(|| self.0.lock().unwrap().clone())
+    }
+}
+
+fn provedor_trocavel(p: &Pasta, inicial: Executavel) -> (ProvedorCli, Arc<AgyTrocavel>) {
+    let troca = Arc::new(AgyTrocavel(Mutex::new(inicial)));
+    let pv = ProvedorCli::novo(
+        Cliente::Antigravity,
+        Arc::clone(&troca) as Arc<dyn Localizador>,
+    )
+    .com_tempo(PRAZO)
+    .com_pasta_base(p.0.join("trabalho"));
+    (pv, troca)
 }
 
 // ---- Codex ----
@@ -335,10 +376,305 @@ fn saida_maior_que_o_teto_e_falha_sem_o_texto() {
 #[test]
 fn antigravity_roda_agy_print_usage() {
     let p = Pasta::nova();
-    let exe = executavel(&p, "agy", &["--caso", "antigravity.duas-janelas"]);
+    let arq = resposta_conta(&p, "Signed in as fulano@example.com (Google OAuth).\n");
+    let exe = executavel(
+        &p,
+        "agy",
+        &[
+            "--caso",
+            "antigravity.duas-janelas",
+            "--resposta-conta-arquivo",
+            arq.as_str(),
+        ],
+    );
     let l = consultar(&provedor(&p, Cliente::Antigravity, exe, PRAZO)).unwrap();
     assert_eq!(ids(&l), ["session", "weekly"]);
-    assert_eq!(argv(&p), ["--print /usage"]);
+    assert_eq!(l.conta.as_deref(), Some("f***@example.com"));
+    assert_eq!(l.chave, None);
+    assert_eq!(argv(&p), ["--print /usage", "login --status"]);
+}
+
+#[test]
+fn conta_mascarada_so_devolve_o_email_mascarado() {
+    use nexobar_ia::antigravity::conta_mascarada;
+    let casos: [(&str, Option<&str>); 9] = [
+        (
+            "Signed in as fulano@example.com (Google OAuth).",
+            Some("f***@example.com"),
+        ),
+        (
+            "\nSigned in as ana.lima@example.org.\n",
+            Some("a***@example.org"),
+        ),
+        (
+            "\u{1b}[0mSigned in as fulano@example.com",
+            Some("f***@example.com"),
+        ),
+        ("", None),
+        ("Not signed in", None),
+        ("Signed in as someone (Google OAuth)", None),
+        ("Signed in as @example.com", None),
+        ("novo formato: fulano@example.com", None),
+        ("Signed in as a@b@example.com", None),
+    ];
+    for (bruto, esperado) in casos {
+        assert_eq!(conta_mascarada(bruto).as_deref(), esperado, "{bruto:?}");
+    }
+}
+
+#[test]
+fn email_inteiro_nao_aparece_em_debug() {
+    let p = Pasta::nova();
+    let arq = resposta_conta(&p, "Signed in as fulano@example.com (Google OAuth).\n");
+    let exe = executavel(
+        &p,
+        "agy",
+        &[
+            "--caso",
+            "antigravity.duas-janelas",
+            "--resposta-conta-arquivo",
+            arq.as_str(),
+        ],
+    );
+    let pv = provedor(&p, Cliente::Antigravity, exe, PRAZO);
+    let l = consultar(&pv).unwrap();
+    assert!(format!("{l:?}").contains("f***@example.com"));
+    assert!(!format!("{l:?}").contains("fulano"));
+    assert!(!format!("{pv:?}").contains("fulano"));
+}
+
+#[test]
+fn conta_achada_vale_uma_hora_no_cache() {
+    let p = Pasta::nova();
+    let arq = resposta_conta(&p, "Signed in as fulano@example.com (Google OAuth).\n");
+    let exe = executavel(
+        &p,
+        "agy",
+        &[
+            "--caso",
+            "antigravity.duas-janelas",
+            "--resposta-conta-arquivo",
+            arq.as_str(),
+        ],
+    );
+    let pv = provedor(&p, Cliente::Antigravity, exe, PRAZO);
+    let l = consultar_em(&pv, AGORA).unwrap();
+    assert_eq!(l.conta.as_deref(), Some("f***@example.com"));
+    assert_eq!(logins(&p), 1);
+    let l = consultar_em(&pv, AGORA + 3599).unwrap();
+    assert_eq!(l.conta.as_deref(), Some("f***@example.com"));
+    assert_eq!(logins(&p), 1, "3599 s: a conta vem do cache");
+    let l = consultar_em(&pv, AGORA + 3600).unwrap();
+    assert_eq!(l.conta.as_deref(), Some("f***@example.com"));
+    assert_eq!(logins(&p), 2, "3600 s: a conta é consultada de novo");
+}
+
+#[test]
+fn conta_ausente_repete_em_cinco_minutos() {
+    let p = Pasta::nova();
+    // Sem resposta de conta, o `agy login --status` sai com 1.
+    let exe = executavel(&p, "agy", &["--caso", "antigravity.duas-janelas"]);
+    let pv = provedor(&p, Cliente::Antigravity, exe, PRAZO);
+    let l = consultar_em(&pv, AGORA).unwrap();
+    assert_eq!(ids(&l), ["session", "weekly"]);
+    assert_eq!(l.conta, None);
+    assert_eq!(logins(&p), 1);
+    consultar_em(&pv, AGORA + 299).unwrap();
+    assert_eq!(logins(&p), 1, "299 s: ainda no cache");
+    consultar_em(&pv, AGORA + 300).unwrap();
+    assert_eq!(logins(&p), 2, "300 s: consulta a conta de novo");
+}
+
+#[test]
+fn relogio_que_volta_nao_vale_o_cache() {
+    let p = Pasta::nova();
+    let arq = resposta_conta(&p, "Signed in as fulano@example.com (Google OAuth).\n");
+    let exe = executavel(
+        &p,
+        "agy",
+        &[
+            "--caso",
+            "antigravity.duas-janelas",
+            "--resposta-conta-arquivo",
+            arq.as_str(),
+        ],
+    );
+    let pv = provedor(&p, Cliente::Antigravity, exe, PRAZO);
+    consultar_em(&pv, AGORA).unwrap();
+    consultar_em(&pv, AGORA - 10).unwrap();
+    assert_eq!(logins(&p), 2, "idade negativa não vale");
+}
+
+#[test]
+fn conta_com_formato_novo_ou_prazo_mantem_a_cota() {
+    let p = Pasta::nova();
+    let arq = resposta_conta(&p, "Signed in as someone (Google OAuth)\n");
+    let exe = executavel(
+        &p,
+        "agy",
+        &[
+            "--caso",
+            "antigravity.duas-janelas",
+            "--resposta-conta-arquivo",
+            arq.as_str(),
+        ],
+    );
+    let l = consultar(&provedor(&p, Cliente::Antigravity, exe, PRAZO)).unwrap();
+    assert_eq!(ids(&l), ["session", "weekly"]);
+    assert_eq!(l.conta, None);
+
+    // Resposta válida, mas o processo trava: o prazo do `login --status` o mata.
+    let p = Pasta::nova();
+    let arq = resposta_conta(&p, "Signed in as fulano@example.com (Google OAuth).\n");
+    let exe = executavel(
+        &p,
+        "agy",
+        &[
+            "--caso",
+            "antigravity.duas-janelas",
+            "--resposta-conta-arquivo",
+            arq.as_str(),
+            "--acao-conta",
+            "travar",
+        ],
+    );
+    let t = Instant::now();
+    let l = consultar(&provedor(
+        &p,
+        Cliente::Antigravity,
+        exe,
+        Duration::from_millis(4000),
+    ))
+    .unwrap();
+    let gasto = t.elapsed();
+    assert!(
+        gasto >= Duration::from_millis(3500),
+        "{gasto:?}: o prazo não foi esperado"
+    );
+    assert!(gasto < Duration::from_secs(9), "{gasto:?}");
+    assert_eq!(ids(&l), ["session", "weekly"]);
+    assert_eq!(l.conta, None);
+}
+
+#[test]
+fn conta_que_sai_com_erro_mantem_a_cota() {
+    // O texto parece bom, mas a saída é 1: a conta não entra e a cota segue.
+    let p = Pasta::nova();
+    let arq = resposta_conta(&p, "Signed in as fulano@example.com (Google OAuth).\n");
+    let exe = executavel(
+        &p,
+        "agy",
+        &[
+            "--caso",
+            "antigravity.duas-janelas",
+            "--resposta-conta-arquivo",
+            arq.as_str(),
+            "--acao-conta",
+            "falhar",
+        ],
+    );
+    let l = consultar(&provedor(&p, Cliente::Antigravity, exe, PRAZO)).unwrap();
+    assert_eq!(ids(&l), ["session", "weekly"]);
+    assert_eq!(l.conta, None);
+    assert_eq!(logins(&p), 1);
+}
+
+#[test]
+fn usage_sem_cota_nao_consulta_a_conta() {
+    for extras in [
+        vec!["--acao", "falhar"],
+        vec!["--resposta", "nothing useful"],
+    ] {
+        let p = Pasta::nova();
+        let mut args = vec!["--caso", "antigravity.duas-janelas"];
+        args.extend(extras);
+        let exe = executavel(&p, "agy", &args);
+        assert!(consultar(&provedor(&p, Cliente::Antigravity, exe, PRAZO)).is_err());
+        assert_eq!(argv(&p), ["--print /usage"]);
+    }
+}
+
+#[test]
+fn autenticacao_do_usage_apaga_a_conta_guardada() {
+    let p = Pasta::nova();
+    let arq = resposta_conta(&p, "Signed in as fulano@example.com (Google OAuth).\n");
+    let bom = executavel(
+        &p,
+        "agy",
+        &[
+            "--caso",
+            "antigravity.duas-janelas",
+            "--resposta-conta-arquivo",
+            arq.as_str(),
+        ],
+    );
+    let sem_login = executavel(&p, "agy", &["--resposta", "Please log in"]);
+    let (pv, troca) = provedor_trocavel(&p, bom.clone());
+    let l = consultar_em(&pv, AGORA).unwrap();
+    assert_eq!(l.conta.as_deref(), Some("f***@example.com"));
+    assert_eq!(logins(&p), 1);
+
+    *troca.0.lock().unwrap() = sem_login;
+    let f = consultar_em(&pv, AGORA + 10).unwrap_err();
+    assert_eq!(f.tipo, TipoFalha::Indisponivel);
+    assert_eq!(
+        logins(&p),
+        1,
+        "sem sessão no /usage, o login --status não roda"
+    );
+
+    *troca.0.lock().unwrap() = bom;
+    let l = consultar_em(&pv, AGORA + 20).unwrap();
+    assert_eq!(logins(&p), 2, "a autenticação apagou o cache");
+    assert_eq!(l.conta.as_deref(), Some("f***@example.com"));
+}
+
+#[test]
+fn falha_do_usage_nao_apaga_a_conta_guardada() {
+    let p = Pasta::nova();
+    let arq = resposta_conta(&p, "Signed in as fulano@example.com (Google OAuth).\n");
+    let bom = executavel(
+        &p,
+        "agy",
+        &[
+            "--caso",
+            "antigravity.duas-janelas",
+            "--resposta-conta-arquivo",
+            arq.as_str(),
+        ],
+    );
+    let falha = executavel(
+        &p,
+        "agy",
+        &["--caso", "antigravity.duas-janelas", "--acao", "falhar"],
+    );
+    let (pv, troca) = provedor_trocavel(&p, bom.clone());
+    consultar_em(&pv, AGORA).unwrap();
+    *troca.0.lock().unwrap() = falha;
+    assert!(consultar_em(&pv, AGORA + 10).is_err());
+    *troca.0.lock().unwrap() = bom;
+    let l = consultar_em(&pv, AGORA + 20).unwrap();
+    assert_eq!(logins(&p), 1, "falha sem autenticação mantém o cache");
+    assert_eq!(l.conta.as_deref(), Some("f***@example.com"));
+}
+
+#[test]
+fn so_o_antigravity_consulta_a_conta() {
+    for (cliente, papel, caso) in [
+        (Cliente::Codex, "codex", "codex.plano"),
+        (Cliente::Kiro, "kiro", "kiro-acp.creditos-recalculados"),
+        (Cliente::Copilot, "gh", "copilot.plano"),
+    ] {
+        let p = Pasta::nova();
+        let exe = executavel(&p, papel, &["--caso", caso]);
+        let l = consultar(&provedor(&p, cliente, exe, PRAZO)).unwrap();
+        assert_eq!(l.conta, None, "{cliente:?}");
+        assert!(
+            argv(&p).iter().all(|a| a != "login --status"),
+            "{cliente:?}: {:?}",
+            argv(&p)
+        );
+    }
 }
 
 #[test]
@@ -584,5 +920,6 @@ fn shim_cmd_roda_e_devolve_a_leitura() {
     exe.programa = shim;
     let l = consultar(&provedor(&p, Cliente::Antigravity, exe, PRAZO)).unwrap();
     assert_eq!(ids(&l), ["session", "weekly"]);
-    assert_eq!(argv(&p), ["--print /usage"]);
+    // Sem resposta de conta, o `login --status` roda pelo shim e sai com 1.
+    assert_eq!(argv(&p), ["--print /usage", "login --status"]);
 }

@@ -1,6 +1,6 @@
 //! Saída de `agy --print /usage`: uma linha por limite,
 //! `[<grupo>\t]<nome> Limit Remaining\t<n>%\t<reset ISO>`. A CLI informa o que resta; a
-//! leitura guarda o que foi usado.
+//! leitura guarda o que foi usado. A conta sai de `agy login --status` ([`conta_mascarada`]).
 
 use crate::SAIDA_MAXIMA;
 use crate::ansi::limpar;
@@ -8,6 +8,8 @@ use crate::erro::Erro;
 use crate::modelo::{JanelaLida, Leitura};
 use crate::tempo::{data_iso, iso_instante};
 use crate::texto::{numero_em, pular_espacos};
+use nexobar_contrato::conta::mascarar_email;
+use nexobar_contrato::texto::e_mascarado;
 
 const FONTE: &str = "Antigravity CLI · agy --print /usage · utilizado";
 
@@ -104,4 +106,28 @@ pub fn interpretar(bruto: &str, agora: i64) -> Result<Leitura, Erro> {
         fonte: FONTE.to_string(),
         amostrada: agora,
     })
+}
+
+/// Conta mascarada da saída de `agy login --status` (`Signed in as <e-mail>`). Devolve só o
+/// e-mail já mascarado: o inteiro não sai daqui. Sem o texto exato, sem e-mail válido ou com
+/// mais de um `@`, devolve `None`.
+pub fn conta_mascarada(bruto: &str) -> Option<String> {
+    const MARCA: &str = "Signed in as";
+    let texto = limpar(bruto, true);
+    let mut resto = texto.as_str();
+    while let Some(i) = resto.find(MARCA) {
+        let apos = &resto[i + MARCA.len()..];
+        let sem_espaco = apos.trim_start_matches(char::is_whitespace);
+        if sem_espaco.len() < apos.len() {
+            let fim = sem_espaco
+                .find(|c: char| c.is_whitespace() || c == '(' || c == ')')
+                .unwrap_or(sem_espaco.len());
+            let candidato = sem_espaco[..fim].trim_matches(|c| matches!(c, '.' | ',' | ';' | ':'));
+            if let Some(mascarado) = mascarar_email(candidato).filter(|m| e_mascarado(m)) {
+                return Some(mascarado);
+            }
+        }
+        resto = apos;
+    }
+    None
 }

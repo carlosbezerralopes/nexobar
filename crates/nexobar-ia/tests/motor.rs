@@ -58,6 +58,11 @@ fn exe(p: &Pasta, papel: &str, extras: &[&str]) -> Executavel {
 }
 
 fn localizador(p: &Pasta) -> Arc<dyn Localizador> {
+    // A resposta de `agy login --status` fica num arquivo, fora do argv (o Debug do localizador o
+    // mostra). O e-mail é de exemplo.
+    let conta = p.0.join("conta-agy.txt");
+    fs::write(&conta, "Signed in as fulano@example.com (Google OAuth).\n").unwrap();
+    let conta = conta.to_string_lossy().into_owned();
     Arc::new(
         LocalizadorFixo::vazio()
             .com("codex", exe(p, "codex", &["--caso", "codex.plano"]))
@@ -76,7 +81,16 @@ fn localizador(p: &Pasta) -> Arc<dyn Localizador> {
             )
             .com(
                 "agy",
-                exe(p, "agy", &["--caso", "antigravity.duas-janelas"]),
+                exe(
+                    p,
+                    "agy",
+                    &[
+                        "--caso",
+                        "antigravity.duas-janelas",
+                        "--resposta-conta-arquivo",
+                        conta.as_str(),
+                    ],
+                ),
             )
             .com("gh", exe(p, "gh", &["--caso", "copilot.plano"])),
     )
@@ -143,6 +157,20 @@ fn conferir(tel: &Path, cfg: &Path) {
     assert!(t.contains("0 erro(s)"), "{t}");
 }
 
+/// Algum arquivo sob `pasta` (em qualquer nível) traz `texto`.
+fn contem_texto(pasta: &Path, texto: &str) -> bool {
+    fs::read_dir(pasta).is_ok_and(|entradas| {
+        entradas.flatten().any(|e| {
+            let caminho = e.path();
+            if caminho.is_dir() {
+                contem_texto(&caminho, texto)
+            } else {
+                fs::read(&caminho).is_ok_and(|b| String::from_utf8_lossy(&b).contains(texto))
+            }
+        })
+    })
+}
+
 fn ids(ia: &Value) -> Vec<String> {
     ia["contas"]
         .as_array()
@@ -177,6 +205,18 @@ fn ia_json_com_duas_contas_do_claude_e_os_quatro_clientes_e_o_conferidor_passa()
         assert!(conta["janelas"].as_array().is_some_and(|j| !j.is_empty()));
     }
     assert_eq!(conta(&ia, "codex")["plano"], "Plus");
+    let agy = conta(&ia, "antigravity");
+    assert_eq!(agy["conta"], "f***@example.com", "{agy}");
+    assert!(agy["chave"].is_null(), "{agy}");
+    // Controle: a busca enxerga o ia.json; sem isso, a negativa passaria em pasta vazia.
+    assert!(
+        contem_texto(&tel, "f***@example.com"),
+        "a busca não viu o ia.json"
+    );
+    assert!(
+        !contem_texto(&tel, "fulano@example.com"),
+        "e-mail inteiro na telemetria"
+    );
     let kiro: Vec<_> = conta(&ia, "kiro")["janelas"]
         .as_array()
         .unwrap()

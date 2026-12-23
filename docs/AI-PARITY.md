@@ -13,6 +13,8 @@ O projeto prioriza **não acessar credenciais, não iniciar login e não procura
 
 Contas extras do Claude (Rust): o C# só aceita a pasta candidata com `.credentials.json`; o Rust aceita qualquer pasta cujo `.claude.json` traga a identidade, porque a política acima proíbe tocar em credenciais. Uma pasta deslogada entra na lista e a consulta dela falha como indisponível. Registradas e descobertas somam no máximo 8, como no C#.
 
+Conta do Antigravity (Rust): a fonte é `agy login --status`, rodado só depois de uma leitura boa do `/usage`, com prazo de 10 s. Só o e-mail mascarado vai ao campo `conta` do `ia.json`. A conta fica em memória por 1 h (5 min sem conta). Falha, prazo, saída 1 ou formato novo mantêm só a cota. `chave` e plano ficam nulos. Outro comando em `agy --print` vira prompt e gasta cota: não use.
+
 Os parsers puros preservam percentuais utilizados, janelas, renovação e quantidades explicitamente informadas. Não se transforma percentual arredondado em créditos/tokens. Falha não restaura a cota anterior; o arquivo de estado guarda apenas contagem de falhas e pausa de consultas.
 
 ## Janelas realmente disponíveis

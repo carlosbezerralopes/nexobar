@@ -10,6 +10,10 @@
 //! - `--registro <arquivo>`: acrescenta `ARGV ...` e `IN <linha do stdin>`.
 //! - `--acao <normal|travar|morrer|excesso|falhar|neto|dormir|stderr>` e `--acao-v2` (a mesma
 //!   coisa para o `chat` do Kiro); `--pid-arquivo <arquivo>` (usado por `neto`, `neto-preso`, `neto-solto` e `dormir`).
+//! - `agy login --status` (a consulta da conta) responde pelo `--resposta-conta <texto>` ou pelo
+//!   `--resposta-conta-arquivo <arquivo>` (o texto fica no arquivo, fora do argv). Sem nenhum dos
+//!   dois, sai com 1 e escreve "Not logged in" no stderr. `--acao-conta` aplica as mesmas ações
+//!   de `--acao`, só nessa consulta.
 //!
 //! As respostas saem de `fixtures/ia/casos.json`: nenhum dado real, nenhum acesso à rede.
 //! Depois de responder ao `id` 2, o RPC fica vivo por 60 s, como o `app-server`: o provedor
@@ -32,6 +36,9 @@ struct Opcoes {
     acao: String,
     acao_v2: String,
     pid_arquivo: String,
+    resposta_conta: String,
+    resposta_conta_arquivo: String,
+    acao_conta: String,
 }
 
 fn registrar(o: &Opcoes, linha: &str) {
@@ -148,6 +155,28 @@ fn texto(o: &Opcoes, acao: &str, caso: &str) {
     }
 }
 
+/// `agy login --status`: a resposta de conta, ou saída 1 sem login. Usa só `acao_conta`, nunca
+/// `--acao`, para uma ação de cota não disparar de novo aqui.
+fn conta(o: &Opcoes) {
+    let resposta = if o.resposta_conta_arquivo.is_empty() {
+        o.resposta_conta.clone()
+    } else {
+        std::fs::read_to_string(&o.resposta_conta_arquivo).unwrap_or_default()
+    };
+    if resposta.is_empty() {
+        eprintln!("Not logged in");
+        std::process::exit(1);
+    }
+    let sub = Opcoes {
+        resposta,
+        acao: o.acao_conta.clone(),
+        pid_arquivo: o.pid_arquivo.clone(),
+        ..Opcoes::default()
+    };
+    let acao = sub.acao.clone();
+    texto(&sub, &acao, "");
+}
+
 fn rpc(o: &Opcoes, acao: &str) {
     let kiro = o.papel == "kiro";
     let jsonrpc = if kiro { r#""jsonrpc":"2.0","# } else { "" };
@@ -200,6 +229,9 @@ fn main() {
             "--acao" => &mut o.acao,
             "--acao-v2" => &mut o.acao_v2,
             "--pid-arquivo" => &mut o.pid_arquivo,
+            "--resposta-conta" => &mut o.resposta_conta,
+            "--resposta-conta-arquivo" => &mut o.resposta_conta_arquivo,
+            "--acao-conta" => &mut o.acao_conta,
             outra => panic!("opção desconhecida: {outra}"),
         };
         *destino = args.next().expect("valor da opção");
@@ -226,6 +258,7 @@ fn main() {
             let (acao, caso) = (o.acao_v2.clone(), o.caso_v2.clone());
             texto(&o, &acao, &caso);
         }
+        ("agy", "login") => conta(&o),
         ("agy" | "gh", _) => {
             let (acao, caso) = (o.acao.clone(), o.caso.clone());
             texto(&o, &acao, &caso);
