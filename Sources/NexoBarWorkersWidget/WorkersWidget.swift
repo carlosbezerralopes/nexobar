@@ -215,7 +215,7 @@ struct WorkerCard: View {
                 content
                 compactSections
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                footer
+                footerBelowSections
             } else if splitsDisks {
                 metricsAndFooter
             } else {
@@ -457,30 +457,43 @@ struct WorkerCard: View {
     /// Só aparece se couber na sobra de altura; nunca tira processos, fila nem hora.
     private var compactSections: some View {
         let volumes = reading?.volumes ?? []
-        func body(_ count: Int) -> some View {
-            VStack(alignment: .leading, spacing: 0) {
-                if reading?.usuarios != nil { compactUsers }
-                ForEach(Array(volumes.prefix(count).enumerated()), id: \.offset) { _, volume in
-                    HStack(spacing: 4) {
-                        Text(volume.nome).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 2)
-                        volumeValue(WorkerFormat.volumeShort(volume), volume).monospacedDigit().lineLimit(1).fixedSize()
-                    }
-                    .font(.system(size: 9)).foregroundStyle(.secondary)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(verbatim: volumeAccessibility(volume)))
-                }
-            }
-            .padding(.top, 3)
-            .fixedSize(horizontal: false, vertical: true)
-        }
         return ViewThatFits(in: .vertical) {
             ForEach(Array((0...volumes.count).reversed()), id: \.self) { count in
-                if count > 0 || reading?.usuarios != nil { body(count) }
+                if count > 0 || reading?.usuarios != nil { compactBody(count) }
             }
             Color.clear.frame(height: 0)
         }
         .opacity(stale ? 0.45 : 1)
+    }
+
+    private func compactBody(_ count: Int) -> some View {
+        let volumes = reading?.volumes ?? []
+        return VStack(alignment: .leading, spacing: 0) {
+            if reading?.usuarios != nil { compactUsers }
+            ForEach(Array(volumes.prefix(count).enumerated()), id: \.offset) { _, volume in
+                HStack(spacing: 4) {
+                    Text(volume.nome).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 2)
+                    volumeValue(WorkerFormat.volumeShort(volume), volume).monospacedDigit().lineLimit(1).fixedSize()
+                }
+                .font(.system(size: 9)).foregroundStyle(.secondary)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: volumeAccessibility(volume)))
+            }
+        }
+        .padding(.top, 3)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Rodapé do cartão sem coluna: os contêineres só ficam com a altura que sobra depois da forma compacta completa
+    /// (usuários e todos os volumes); os volumes nunca cedem lugar a eles.
+    private var footerBelowSections: AnyView {
+        guard !compact && !containers.isEmpty else { return AnyView(footer) }
+        return AnyView(FooterReserveLayout {
+            AnyView(footer)
+            AnyView(compactBody((reading?.volumes ?? []).count).opacity(0).accessibilityHidden(true))
+        }
+        .layoutPriority(1))
     }
 
     private static let markSize: CGFloat = 10
@@ -623,9 +636,7 @@ struct WorkerCard: View {
             footerLines(processCount: 0)
         } else {
             FooterSlackLayout(slack: Self.footerSlack) {
-                ViewThatFits(in: .vertical) {
-                    ForEach(WorkerFormat.footerProcessCounts(maximum: footerProcessBudget), id: \.self) { footerLines(processCount: $0) }
-                }
+                footerVariants
             }
             // Sem prioridade, o VStack propõe ao rodapé só parte da sobra e ele perderia processos que cabem.
             .layoutPriority(1)
@@ -646,7 +657,24 @@ struct WorkerCard: View {
     /// O rodapé de 3 processos já entrava até 4 pt na margem inferior do cartão: a escolha da variante tolera essa folga.
     private static let footerSlack: CGFloat = 4
 
-    private func footerLines(processCount: Int) -> some View {
+    /// Alternativas do rodapé, da mais cheia para a mais curta. Servidor de arquivos: os contêineres no lugar dos processos,
+    /// quantos couberem, com "mais N" se faltar altura.
+    private var footerVariants: some View {
+        ViewThatFits(in: .vertical) {
+            ForEach(footerCounts, id: \.self) { count in
+                footerLines(processCount: containers.isEmpty ? count : 0, containerCount: containers.isEmpty ? 0 : count)
+            }
+        }
+    }
+
+    private var footerCounts: [Int] {
+        containers.isEmpty ? WorkerFormat.footerProcessCounts(maximum: footerProcessBudget) : ContainerLines.shownCounts(containers.count)
+    }
+
+    /// Contêineres do servidor de arquivos, na ordem recebida (vazio em qualquer outra máquina).
+    private var containers: [WorkerReading.Container] { reading.map(ContainerLines.containers) ?? [] }
+
+    private func footerLines(processCount: Int, containerCount: Int = 0) -> some View {
         let gpu = reading?.topGPU
         let item = compact ? nil : WorkerFormat.queueItem(id: worker.id, fila: reading?.fila, now: now)
         // No vertical o desligamento fica no cabeçalho, e a linha do rodapé fica livre.
@@ -666,9 +694,15 @@ struct WorkerCard: View {
             if compact {
                 if let off { process("power", off, nil) }
                 else if let top = (reading?.topProcesses ?? []).first { process("cpu", top.nome ?? WorkerFormat.missing, WorkerFormat.percent(top.cpu)) }
+                else if let first = containers.first { containerLine(first) }
             } else {
                 ForEach(Array(processes.enumerated()), id: \.offset) { _, p in
                     process("cpu", p.nome ?? WorkerFormat.missing, WorkerFormat.percent(p.cpu))
+                }
+                ForEach(Array(containers.prefix(containerCount).enumerated()), id: \.offset) { _, c in containerLine(c) }
+                if containerCount > 0, containerCount < containers.count {
+                    Text("mais \(containers.count - containerCount)").font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
+                        .padding(.leading, 11)
                 }
                 if let gpu { process("cube", gpu.nome ?? WorkerFormat.missing, WorkerFormat.megabytesAsGB(gpu.vram_mb)) }
                 if let item { process("tray", item, nil) }
@@ -780,6 +814,20 @@ struct WorkerCard: View {
 
     private static let symbolLabels = ["cpu": "Processo", "cube": "GPU", "tray": "Fila", "power": "Desligamento"]
 
+    /// "espelho_fotos  3%  49 MB": o nome corta no meio, nunca os números; CPU ou memória ausentes saem, sem "—".
+    private func containerLine(_ c: WorkerReading.Container) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: "shippingbox").font(.system(size: 8))
+            Text(c.nome).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 2)
+            if let cpu = ContainerLines.cpuText(c) { Text(cpu).monospacedDigit().lineLimit(1).fixedSize() }
+            if let memory = ContainerLines.memoryText(c) { Text(memory).monospacedDigit().lineLimit(1).fixedSize() }
+        }
+        .font(.system(size: 9)).foregroundStyle(.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: ContainerLines.accessibilityLabel(c)))
+    }
+
     private func process(_ symbol: String, _ name: String, _ value: String?) -> some View {
         HStack(spacing: 3) {
             Image(systemName: symbol).font(.system(size: 8)).accessibilityLabel(Text(verbatim: Self.symbolLabels[symbol] ?? ""))
@@ -873,6 +921,27 @@ private extension String {
 
 /// Propõe `slack` pt a mais de altura ao filho, para a escolha da variante, e devolve a altura real dele. O tamanho e a posição do
 /// rodapé ficam como eram, com o excesso de até `slack` pt entrando na margem do cartão.
+/// Propõe ao primeiro filho a altura menos a do segundo (só medida, invisível); devolve o tamanho do primeiro.
+private struct FooterReserveLayout: Layout {
+    private func reserve(_ subviews: Subviews, width: CGFloat?) -> CGFloat {
+        subviews.count > 1 ? subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil)).height : 0
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let first = subviews.first else { return .zero }
+        let height = proposal.height.map { $0.isFinite ? max(0, $0 - reserve(subviews, width: proposal.width)) : $0 }
+        return first.sizeThatFits(ProposedViewSize(width: proposal.width, height: height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let first = subviews.first else { return }
+        first.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+        if subviews.count > 1 {
+            subviews[1].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: nil))
+        }
+    }
+}
+
 private struct FooterSlackLayout: Layout {
     var slack: CGFloat
 

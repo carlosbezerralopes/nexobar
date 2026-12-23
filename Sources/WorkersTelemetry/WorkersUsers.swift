@@ -47,6 +47,13 @@ extension WorkerReading {
         }
     }
 
+    /// Contêiner do servidor de arquivos (`conteineres[]` da raiz): nome, CPU (%) e memória (MiB).
+    public struct Container: Codable, Equatable, Sendable {
+        public var nome: String
+        public var cpu: Double?; public var ram_mb: Double?
+        public init(nome: String, cpu: Double? = nil, ram_mb: Double? = nil) { self.nome = nome; self.cpu = cpu; self.ram_mb = ram_mb }
+    }
+
     /// Disco físico (`discos[]` da leitura): só o que o cartão usa, o id (`disk:0`) e a temperatura.
     public struct Disco: Equatable, Sendable, Encodable {
         public var id: String?; public var temp: Double?
@@ -54,7 +61,7 @@ extension WorkerReading {
     }
 
     enum CodingKeys: String, CodingKey {
-        case v, host, ts, hora, recebido, cpu, ram, ssd, gpu, ventoinhas_rpm, perfil, top_cpu, claude_sessoes, uptime_s, fila, ia, usuarios, volumes, discos
+        case v, host, ts, hora, recebido, cpu, ram, ssd, gpu, ventoinhas_rpm, perfil, top_cpu, claude_sessoes, uptime_s, fila, ia, usuarios, volumes, discos, conteineres
     }
 
     /// Os campos antigos decodificam como antes (tipo trocado rejeita a leitura); os dois blocos novos nunca rejeitam.
@@ -81,6 +88,8 @@ extension WorkerReading {
         let list = ((try? c.decodeIfPresent([Lenient<Volume>].self, forKey: .volumes)) ?? nil)?.compactMap(\.value) ?? []
         volumes = list.isEmpty ? nil : list
         discos = ((try? c.decodeIfPresent([Lenient<Disco>].self, forKey: .discos)) ?? nil)?.compactMap(\.value)
+        let containers = ((try? c.decodeIfPresent([Lenient<Container>].self, forKey: .conteineres)) ?? nil)?.compactMap(\.value) ?? []
+        conteineres = containers.isEmpty ? nil : containers
     }
 }
 
@@ -106,6 +115,18 @@ extension WorkerReading.UserUsage {
         self.init(nome: name, tipo: ((try? c.decodeIfPresent(String.self, forKey: .tipo)) ?? nil)?.lowercased().nonEmpty,
                   cpu: number(.cpu), ram_mb: number(.ram_mb), leitura_bs: number(.leitura_bs), escrita_bs: number(.escrita_bs),
                   parado: (try? c.decodeIfPresent(Bool.self, forKey: .parado)) ?? nil)
+    }
+}
+
+extension WorkerReading.Container {
+    private enum CodingKeys: String, CodingKey { case nome, cpu, ram_mb }
+    /// Lança sem `nome`: o item some. Número negativo, infinito ou de outro tipo vira ausente (nunca zero).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let name = try c.decode(String.self, forKey: .nome).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw DecodingError.dataCorruptedError(forKey: .nome, in: c, debugDescription: "nome vazio") }
+        self.init(nome: name, cpu: WorkerFormat.valid((try? c.decodeIfPresent(Double.self, forKey: .cpu)) ?? nil),
+                  ram_mb: WorkerFormat.valid((try? c.decodeIfPresent(Double.self, forKey: .ram_mb)) ?? nil))
     }
 }
 

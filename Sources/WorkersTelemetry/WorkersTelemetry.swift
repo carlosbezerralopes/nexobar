@@ -46,6 +46,8 @@ public struct WorkerReading: Codable, Equatable, Sendable {
     public var volumes: [Volume]?
     /// Discos físicos (id e temperatura), para a temperatura de cada volume de um PC; ausente em coletor antigo.
     public var discos: [Disco]?
+    /// Contêineres do servidor de arquivos (raiz da leitura): o rodapé do cartão deles os mostra no lugar dos processos.
+    public var conteineres: [Container]?
 
     /// Bloco `ia` (esquema v1). Decodificação tolerante: tipo trocado vira ausente; só clientes conhecidos, um por cliente, na ordem fixa.
     public struct IA: Codable, Equatable, Sendable {
@@ -386,6 +388,7 @@ public enum WorkersTelemetry {
         f += [WorkerFormat.gigabytes(r.ram?.usada_gb), WorkerFormat.gigabytes(r.ram?.displayTotal), WorkerFormat.gigabytes(r.ram?.swap_gb), WorkerFormat.fans(r.ventoinhas_rpm)]
         f += columnSignature(w, r, stale: stale)
         f.append(CardLines.signature(r))
+        f.append(ContainerLines.signature(r))
         f.append(PCDisks.signature(r, stale: stale))
         f += r.topProcesses.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.percent($0.cpu))" }
         f.append(r.topGPU.map { "\($0.nome ?? WorkerFormat.missing)=\(WorkerFormat.megabytesAsGB($0.vram_mb))" } ?? "-")

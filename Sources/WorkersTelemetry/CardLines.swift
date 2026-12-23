@@ -70,3 +70,34 @@ public enum CardLines {
         return parts.joined(separator: "|")
     }
 }
+
+/// Contêineres no rodapé do cartão do servidor de arquivos, no lugar dos processos.
+public enum ContainerLines {
+    /// Só o servidor de arquivos mostra os contêineres; outra máquina que publique o campo continua com os processos dela.
+    public static func containers(_ r: WorkerReading) -> [WorkerReading.Container] { r.isFileServer ? (r.conteineres ?? []) : [] }
+
+    /// "3%", "<1%" (acima de 0 e abaixo de 1) ou "0%"; nil sem o valor.
+    public static func cpuText(_ c: WorkerReading.Container) -> String? {
+        guard let cpu = WorkerFormat.valid(c.cpu) else { return nil }
+        return cpu > 0 && cpu < 1 ? "<1%" : WorkerFormat.percent(cpu)
+    }
+    /// "49 MB" ou "1,2 GB"; nil sem o valor.
+    public static func memoryText(_ c: WorkerReading.Container) -> String? {
+        WorkerFormat.valid(c.ram_mb).map { WorkerFormat.megabytesAsGB($0) }
+    }
+    public static func accessibilityLabel(_ c: WorkerReading.Container) -> String {
+        "Contêiner \(c.nome)" + (cpuText(c).map { ", CPU \($0)" } ?? "") + (memoryText(c).map { ", memória \($0)" } ?? "")
+    }
+
+    /// Quantos contêineres mostrar, do maior para o menor: todos e, sem altura, os primeiros com "mais N" (nunca "mais 1": a linha
+    /// ocupa o lugar do contêiner), até um. Zero é "nenhum", a última alternativa.
+    public static func shownCounts(_ n: Int) -> [Int] {
+        let n = max(0, n)
+        guard n >= 2 else { return n == 1 ? [1, 0] : [0] }
+        return [n] + Array(stride(from: n - 2, through: 1, by: -1)) + [0]
+    }
+
+    public static func signature(_ r: WorkerReading) -> String {
+        containers(r).map { "\($0.nome)=\(cpuText($0) ?? "-")|\(memoryText($0) ?? "-")" }.joined(separator: ",")
+    }
+}
