@@ -63,7 +63,39 @@ final class MultiAccountTests: XCTestCase {
 
     func testDesktopIsRecognisedByIDNeverByLabel() throws {
         let contas = try ia(#"{"cliente":"claude","id":"claude:desktop","principal":false,"rotulo":"Desktop","conta":"a***@x.com"},{"cliente":"claude","id":"claude","principal":true,"rotulo":"Desktop"}"#).contas
-        XCTAssertEqual(contas.map(\.isDesktop), [false, true])
+        XCTAssertEqual(contas.map(\.isDesktop), [true, false], "o Desktop vem antes; é reconhecido pelo id")
+    }
+
+    private let desktop = #"{"cliente":"claude","id":"claude:desktop","principal":false,"rotulo":"Desktop","chave":"c71a753e2151186f","conta":"d***@example.com","plano":"Pro","janelas":[{"id":"weekly","uso":10}]}"#
+    private let codex = #"{"cliente":"codex","id":"codex","principal":true,"plano":"Pro 100"}"#
+
+    func testDesktopComesBeforeTheTerminalAccountAndClientsKeepTheirOrder() throws {
+        let contas = try ia([principal, second, codex, desktop].joined(separator: ",")).contas
+        XCTAssertEqual(contas.map(\.id), ["claude:desktop", "claude", "claude:3edc293f", "codex"], "Desktop, principal, as outras na ordem de chegada; o Codex depois do Claude")
+        let nonClaude = try ia([codex, principal].joined(separator: ",")).contas
+        XCTAssertEqual(nonClaude.map(\.cliente), ["claude", "codex"])
+    }
+
+    func testWithoutHeightOnlyTheDesktopStaysWhenOneClaudeAccountFits() throws {
+        let list = try ia([principal, desktop, codex].joined(separator: ",")).contas
+        XCTAssertEqual(WorkerReading.Account.extraIndices(list), [1], "a conta a mais (a primeira a sair) é a do terminal")
+        let variants = WorkerReading.Account.dropVariants(list).map { $0.map(\.id!) }
+        XCTAssertEqual(variants, [["claude:desktop", "claude", "codex"], ["claude:desktop", "codex"], ["claude:desktop"], []])
+    }
+
+    func testSameKeyKeepsTheEntryWithReadingAndTheDesktopLabelOnlyWhenTheyDiffer() throws {
+        let same = #""chave":"b3be10ca3d13aee8""#
+        let desktopSame = #"{"cliente":"claude","id":"claude:desktop","principal":false,"rotulo":"Desktop",\#(same)}"#
+        let withReading = try ia([principal.replacingOccurrences(of: #""plano":"Max""#, with: #""plano":"Max","janelas":[{"id":"weekly","uso":55}]"#), desktopSame].joined(separator: ",")).contas
+        XCTAssertEqual(withReading.map(\.id), ["claude"], "o Desktop sem janelas não esconde os números da principal")
+        XCTAssertEqual(withReading.first?.janelas.first?.uso, 55)
+        let desktopHasReading = #"{"cliente":"claude","id":"claude:desktop","principal":false,\#(same),"janelas":[{"id":"weekly","uso":77}]}"#
+        let bare = try ia([principal, desktopHasReading].joined(separator: ",")).contas
+        XCTAssertEqual(bare.map(\.id), ["claude:desktop"], "só o Desktop tem leitura: ele fica")
+        XCTAssertEqual(bare.first?.janelas.first?.uso, 77)
+        let tie = try ia([principal, desktopSame].joined(separator: ",")).contas
+        XCTAssertEqual(tie.map(\.id), ["claude"], "empate: a que não é Desktop, sem o rótulo")
+        XCTAssertFalse(tie[0].isDesktop)
     }
 
     func testAccountVariantsDropTheExtraClaudeAccountFirst() {

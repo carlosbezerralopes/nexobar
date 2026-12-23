@@ -170,8 +170,8 @@ final class MacAIAccountsTests: XCTestCase {
         try codeConfig(); try desktopConfig(desktopJSON())
         let peers = [peer(1796166000, plan: "Pro", email: "o***@example.com"), peer(1796166600, plan: "Team", email: "n***@example.com")]
         let ia = try decode(MacTelemetry(home: home, peerAccounts: { peers }).ia([claudeReading()]))
-        XCTAssertEqual(ia.contas.map(\.id), ["claude", "claude:desktop"])
-        let desktop = ia.contas[1]
+        XCTAssertEqual(ia.contas.map(\.id), ["claude:desktop", "claude"], "quem lê (WorkerReading) põe o Desktop antes do terminal")
+        let desktop = ia.contas[0]
         XCTAssertEqual(desktop.principal, false); XCTAssertEqual(desktop.chave, desktopKey); XCTAssertEqual(desktop.rotulo, "Desktop")
         XCTAssertEqual(desktop.conta, "n***@example.com", "o par de lido mais recente"); XCTAssertEqual(desktop.plano, "Team")
         XCTAssertEqual(desktop.lido, 1796166600)
@@ -182,10 +182,10 @@ final class MacAIAccountsTests: XCTestCase {
     func testDesktopWithoutPeerHasEmptyFieldsAndSurvivesAClaudeCodeFailure() throws {
         try codeConfig(); try desktopConfig(desktopJSON())
         let ia = try decode(MacTelemetry(home: home, peerAccounts: { [] }).ia([.unavailable(.claude, "Sessão indisponível")]))
-        XCTAssertEqual(ia.contas.map(\.id), ["claude", "claude:desktop"])
-        let desktop = ia.contas[1]
+        XCTAssertEqual(ia.contas.map(\.id), ["claude:desktop", "claude"])
+        let desktop = ia.contas[0]
         XCTAssertNil(desktop.conta); XCTAssertNil(desktop.plano); XCTAssertNil(desktop.lido); XCTAssertNil(desktop.erro); XCTAssertTrue(desktop.janelas.isEmpty)
-        XCTAssertEqual(ia.contas[0].erro, "Sessão indisponível")
+        XCTAssertEqual(ia.contas[1].erro, "Sessão indisponível")
     }
 
     func testDesktopEqualToClaudeCodeIsASingleLine() throws {
@@ -234,11 +234,11 @@ final class MacAIAccountsTests: XCTestCase {
                                             janelas: [.init(id: "weekly", nome: "Semanal", uso: 84, reset: 1796170000),
                                                       .init(id: "weekly_fable", nome: "fable", uso: 17, reset: 1796170000, escopo: "modelo")], id: "claude", principal: true, chave: desktopKey)
         let ia = try decode(MacTelemetry(home: home, peerAccounts: { [modelOnly, general] }).ia([claudeReading()]))
-        let desktop = ia.contas[1]
+        let desktop = ia.contas[0]
         XCTAssertEqual(desktop.plano, "Pro", "a leitura com a cota geral vence a mais recente")
         XCTAssertEqual(desktop.janelas.map(\.id), ["weekly", "weekly_fable"])
         XCTAssertEqual(desktop.modelWindows.first?.escopo, "modelo", "o escopo passa adiante")
         let onlyModel = try decode(MacTelemetry(home: home, peerAccounts: { [modelOnly] }).ia([claudeReading()]))
-        XCTAssertEqual(onlyModel.contas[1].plano, "Team", "sem nenhuma com a geral, a mais recente")
+        XCTAssertEqual(onlyModel.contas[0].plano, "Team", "sem nenhuma com a geral, a mais recente")
     }
 }
