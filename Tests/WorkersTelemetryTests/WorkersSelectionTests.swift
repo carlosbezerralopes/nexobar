@@ -15,6 +15,15 @@ final class WorkersSelectionTests: XCTestCase {
 
     // MARK: resolução da lista
 
+    func testOnlyTheVerticalExtraLargeDropsTheAccountsTitle() {
+        for size in [WorkersWidgetSize.medium, .large, .extraLarge, .extraLargePortrait] {
+            for count in 1...size.capacity {
+                let styles = WorkersGridPlan.make(count: count, size: size).rows.map(\.style.untitledAccounts)
+                XCTAssertEqual(styles.allSatisfy { $0 }, size == .extraLargePortrait, "\(size) com \(count)")
+            }
+        }
+    }
+
     func testWithoutChoiceTheWidgetFollowsTheAppOrderCutAtTheCapacity() {
         let config = WidgetLayoutConfig(ordem: ["worker-c", nil, nil, nil])
         for choice in [nil, [String]()] {
@@ -161,7 +170,7 @@ final class WorkersSelectionTests: XCTestCase {
         XCTAssertEqual(WorkersGridPlan.make(count: 2, size: .medium).rows.map(\.style), [WorkersCardStyle(compact: true)])
         XCTAssertEqual(WorkersGridPlan.make(count: 4, size: .large).rows.map(\.style), [WorkersCardStyle(), WorkersCardStyle()])
         XCTAssertEqual(WorkersGridPlan.make(count: 4, size: .extraLarge).rows.map(\.style), [WorkersCardStyle(tall: true, aiBelow: true)])
-        let portrait = WorkersCardStyle(wide: true, shutdownInHeader: true, aiColumn: true)
+        let portrait = WorkersCardStyle(wide: true, shutdownInHeader: true, aiColumn: true, untitledAccounts: true)
         XCTAssertEqual(WorkersGridPlan.make(count: 4, size: .extraLargePortrait).rows.map(\.style), Array(repeating: portrait, count: 4))
     }
 
@@ -180,10 +189,11 @@ final class WorkersSelectionTests: XCTestCase {
         XCTAssertEqual(styles(1, .extraLarge), [wideTall])
         XCTAssertEqual(styles(2, .extraLarge), [wideTall])
         XCTAssertEqual(styles(3, .extraLarge), [narrowTall])
-        // Extragrande vertical: com menos cartões, cada um é mais alto.
-        XCTAssertEqual(styles(3, .extraLargePortrait), Array(repeating: wideShort, count: 3))
-        XCTAssertEqual(styles(2, .extraLargePortrait), Array(repeating: wideTall, count: 2))
-        XCTAssertEqual(styles(1, .extraLargePortrait), [wideTall])
+        // Extragrande vertical: com menos cartões, cada um é mais alto; a coluna das contas não tem título.
+        func untitled(_ style: WorkersCardStyle) -> WorkersCardStyle { var s = style; s.untitledAccounts = true; return s }
+        XCTAssertEqual(styles(3, .extraLargePortrait), Array(repeating: untitled(wideShort), count: 3))
+        XCTAssertEqual(styles(2, .extraLargePortrait), Array(repeating: untitled(wideTall), count: 2))
+        XCTAssertEqual(styles(1, .extraLargePortrait), [untitled(wideTall)])
     }
 
     // MARK: endereços do clique

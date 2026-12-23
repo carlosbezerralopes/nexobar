@@ -34,10 +34,13 @@ public struct WorkersCardStyle: Equatable, Sendable {
     public var aiColumn: Bool
     /// Cartão estreito e alto: as contas de IA ficam abaixo das métricas (como no extragrande horizontal).
     public var aiBelow: Bool
+    /// Extragrande vertical: a coluna das contas de IA não tem título (a marca de cada conta já a explica); a altura vai para a linha do modelo.
+    public var untitledAccounts: Bool
 
-    public init(compact: Bool = false, tall: Bool = false, wide: Bool = false, shutdownInHeader: Bool = false, aiColumn: Bool = false, aiBelow: Bool = false) {
+    public init(compact: Bool = false, tall: Bool = false, wide: Bool = false, shutdownInHeader: Bool = false, aiColumn: Bool = false, aiBelow: Bool = false,
+                untitledAccounts: Bool = false) {
         self.compact = compact; self.tall = tall; self.wide = wide
-        self.shutdownInHeader = shutdownInHeader; self.aiColumn = aiColumn; self.aiBelow = aiBelow
+        self.shutdownInHeader = shutdownInHeader; self.aiColumn = aiColumn; self.aiBelow = aiBelow; self.untitledAccounts = untitledAccounts
     }
 }
 
@@ -90,7 +93,8 @@ public struct WorkersGridPlan: Equatable, Sendable {
         let compact = size == .medium
         let wide = size.widthCells >= 2 * cardsInRow
         let tall = !compact && size.heightCells >= 2 * rows
-        return WorkersCardStyle(compact: compact, tall: tall, wide: wide, shutdownInHeader: wide && !compact, aiColumn: wide && !compact, aiBelow: !wide && tall)
+        return WorkersCardStyle(compact: compact, tall: tall, wide: wide, shutdownInHeader: wide && !compact, aiColumn: wide && !compact, aiBelow: !wide && tall,
+                                untitledAccounts: size == .extraLargePortrait && wide && !compact)
     }
 }
 

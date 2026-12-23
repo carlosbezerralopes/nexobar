@@ -103,7 +103,8 @@ struct WorkersWidgetView: View {
                                                       // Sem nenhuma seção (todas as contas desmarcadas no PC e sem usuários nem volumes): as
                                                       // métricas voltam à largura cheia.
                                                       aiColumn: row.style.aiColumn && !worker.columnSections.isEmpty,
-                                                      aiBelow: row.style.aiBelow && !worker.columnSections.isEmpty)
+                                                      aiBelow: row.style.aiBelow && !worker.columnSections.isEmpty,
+                                                      untitledAccounts: row.style.untitledAccounts)
                                 // Cartão da ordem do app abre a posição; cartão de widget com escolha própria, a máquina.
                                 let link = worker.position.map { WorkersDeepLink.url(position: $0) } ?? WorkersDeepLink.url(machine: worker.id)
                                 Link(destination: link) { card }
@@ -134,6 +135,8 @@ struct WorkerCard: View {
     /// Extragrande horizontal (cartão estreito e alto): as seções abaixo das métricas, no espaço vazio. Ela cede
     /// primeiro: perde contas inteiras, de baixo para cima, antes de tirar processos, fila ou hora.
     var aiBelow = false
+    /// Extragrande vertical: a coluna das contas de IA sem o título "Contas de IA" (o VoiceOver ainda o anuncia).
+    var untitledAccounts = false
 
     @Environment(\.colorScheme) private var scheme
     private var stale: Bool { worker.isStale(at: now) }
@@ -333,13 +336,17 @@ struct WorkerCard: View {
         let variants = WorkerReading.Account.fitVariants(list, extras: extras)
         func section(_ fit: AccountFit) -> some View {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Contas de IA").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1)
+                if !untitledAccounts {
+                    Text("Contas de IA").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1)
+                }
                 if list.isEmpty {
                     Text(WorkerFormat.missing).font(.system(size: 10)).foregroundStyle(.secondary)
                 }
                 ForEach(Array(fit.accounts.enumerated()), id: \.offset) { _, account in accountRow(account, compact: fit.compact, models: fit.models) }
             }
             .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text(verbatim: "Contas de IA"))
         }
         return ViewThatFits(in: .vertical) {
             ForEach(Array(variants.enumerated()), id: \.offset) { _, fit in section(fit) }
