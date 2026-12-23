@@ -22,7 +22,7 @@ final class AIAccountsTests: XCTestCase {
         XCTAssertEqual(ia.v, 1)
         XCTAssertEqual(ia.contas.map(\.cliente), ["claude", "codex", "kiro"])
         let claude = ia.contas[0]
-        XCTAssertEqual(claude.conta, "fulano@exemplo.com")
+        XCTAssertEqual(claude.conta, "f***@exemplo.com")
         XCTAssertEqual(claude.plano, "Max")
         XCTAssertEqual(claude.lido, 1796166700)
         XCTAssertNil(claude.erro)
@@ -73,7 +73,7 @@ final class AIAccountsTests: XCTestCase {
         XCTAssertNil(claude.conta); XCTAssertNil(claude.plano); XCTAssertNil(claude.lido); XCTAssertNil(claude.erro)
         XCTAssertTrue(claude.janelas.isEmpty)
         let codex = ia.contas[1]
-        XCTAssertEqual(codex.conta, "c@exemplo.com")
+        XCTAssertEqual(codex.conta, "c***@exemplo.com")
         // Janela sem id nem nome sai; uso e reset inválidos viram ausentes.
         XCTAssertEqual(codex.janelas, [.init(id: "session"), .init(nome: "Semanal")])
     }
@@ -81,7 +81,7 @@ final class AIAccountsTests: XCTestCase {
     func testUnknownClientsAndDuplicatesAreDropped() throws {
         let ia = try XCTUnwrap(try reading(ia: #"{"v":1,"contas":[{"cliente":"cursor"},{"cliente":"Codex","conta":"a@exemplo.com"},{"cliente":"codex","conta":"b@exemplo.com"},{"conta":"x@exemplo.com"}]}"#).ia)
         XCTAssertEqual(ia.contas.map(\.cliente), ["codex"])
-        XCTAssertEqual(ia.contas[0].conta, "a@exemplo.com")
+        XCTAssertEqual(ia.contas[0].conta, "a***@exemplo.com")
     }
 
     func testWindowsLineRemainingTimeAndStaleness() throws {

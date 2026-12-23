@@ -55,9 +55,17 @@ public struct WorkerReading: Codable, Equatable, Sendable {
     public struct Account: Codable, Equatable, Sendable {
         public var cliente: String?; public var conta: String?; public var plano: String?
         public var lido: Double?; public var erro: String?; public var janelas: [QuotaWindow]
-        public init(cliente: String? = nil, conta: String? = nil, plano: String? = nil, lido: Double? = nil, erro: String? = nil, janelas: [QuotaWindow] = []) {
+        /// Identidade da conta (esquema de várias contas): `id` do produtor, `principal`, `chave` (início do SHA-256 da identidade)
+        /// e `rotulo`. O rótulo de outros produtores não diz qual é a conta do Desktop: só o `id` conta.
+        public var id: String?; public var principal: Bool?; public var chave: String?; public var rotulo: String?
+        public init(cliente: String? = nil, conta: String? = nil, plano: String? = nil, lido: Double? = nil, erro: String? = nil, janelas: [QuotaWindow] = [],
+                    id: String? = nil, principal: Bool? = nil, chave: String? = nil, rotulo: String? = nil) {
             self.cliente = cliente; self.conta = conta; self.plano = plano; self.lido = lido; self.erro = erro; self.janelas = janelas
+            self.id = id; self.principal = principal; self.chave = chave; self.rotulo = rotulo
         }
+        /// Conta do Claude Desktop publicada pelo NexoBar do Mac.
+        public static let desktopID = "claude:desktop"
+        public var isDesktop: Bool { id == Self.desktopID }
     }
     public struct QuotaWindow: Codable, Equatable, Sendable {
         public var id: String?; public var nome: String?; public var uso: Double?; public var reset: Double?
@@ -136,7 +144,22 @@ extension WorkerReading.IA {
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
         v = (try? c.decodeIfPresent(Int.self, forKey: .v)) ?? nil
         let all = ((try? c.decodeIfPresent([Lenient<WorkerReading.Account>].self, forKey: .contas)) ?? nil)?.compactMap(\.value) ?? []
-        contas = Self.clients.compactMap { client in all.first { $0.cliente == client } }
+        contas = Self.clients.flatMap { client in Self.accounts(of: client, in: all) }
+    }
+
+    /// Contas de um cliente: as de `id` diferente, com a principal primeiro e sem `id` nem `chave` repetidos. Sem nenhum `id`
+    /// (coletor antigo), só a primeira, como antes.
+    static func accounts(of client: String, in all: [WorkerReading.Account]) -> [WorkerReading.Account] {
+        let mine = all.filter { $0.cliente == client }
+        let withID = mine.filter { $0.id != nil }
+        guard !withID.isEmpty else { return Array(mine.prefix(1)) }
+        let ordered = withID.filter { $0.principal == true } + withID.filter { $0.principal != true }
+        var ids = Set<String>(), keys = Set<String>()
+        return ordered.filter { account in
+            guard let id = account.id, ids.insert(id).inserted else { return false }
+            if let key = account.chave, !keys.insert(key).inserted { return false }
+            return true
+        }
     }
 }
 
@@ -145,12 +168,18 @@ extension WorkerReading.Account {
     static func displayPlan(_ plan: String) -> String {
         plan == plan.lowercased() ? plan.prefix(1).uppercased() + plan.dropFirst() : plan
     }
-    private enum CodingKeys: String, CodingKey { case cliente, conta, plano, lido, erro, janelas }
+    private enum CodingKeys: String, CodingKey { case cliente, conta, plano, lido, erro, janelas, id, principal, chave, rotulo }
     public init(from decoder: Decoder) throws {
         self.init()
         guard let c = try? decoder.container(keyedBy: CodingKeys.self) else { return }
         cliente = ((try? c.decodeIfPresent(String.self, forKey: .cliente)) ?? nil)?.lowercased()
+        // O e-mail nunca aparece inteiro: produtor antigo que o grave sem máscara é mascarado aqui. E-mail sem máscara possível some.
         conta = ((try? c.decodeIfPresent(String.self, forKey: .conta)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            .flatMap { $0.contains("@") ? AccountIdentity.maskEmail($0) : $0 }
+        id = ((try? c.decodeIfPresent(String.self, forKey: .id)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        principal = (try? c.decodeIfPresent(Bool.self, forKey: .principal)) ?? nil
+        chave = ((try? c.decodeIfPresent(String.self, forKey: .chave)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        rotulo = ((try? c.decodeIfPresent(String.self, forKey: .rotulo)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         plano = ((try? c.decodeIfPresent(String.self, forKey: .plano)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty.map(Self.displayPlan)
         lido = (try? c.decodeIfPresent(Double.self, forKey: .lido)) ?? nil
         erro = ((try? c.decodeIfPresent(String.self, forKey: .erro)) ?? nil)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
@@ -356,7 +385,7 @@ public enum WorkersTelemetry {
             let dimmed = stale || WorkerFormat.aiStale(account, now: now)
             let quotas = account.janelas.isEmpty ? (account.erro ?? WorkerFormat.missing)
                 : WorkerFormat.aiQuotas(account, now: now).map { "\($0.text)/\($0.level)" }.joined(separator: ",")
-            f.append("ia:\(account.cliente ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(dimmed)|\(quotas)")
+            f.append("ia:\(account.cliente ?? "-")|\(account.id ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(dimmed)|\(quotas)")
         }
         return f.joined(separator: "\u{1}")
     }

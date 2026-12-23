@@ -228,13 +228,24 @@ struct WorkerCard: View {
     @ViewBuilder private func column(divider: Edge) -> some View {
         let sections = worker.columnSections
         if sections == [.accounts] {
-            framed(divider: divider) { accountsBlock }
+            framed(divider: divider) { accountsBlock(extras: nil) }
+        } else if sections.first == .accounts, !WorkerReading.Account.extraIndices(worker.visibleAccounts).isEmpty {
+            // Contas a mais do mesmo cliente (segunda conta do Claude) só aparecem com a altura que sobra das outras seções.
+            framed(divider: divider) {
+                AccountsFirstLayout {
+                    accountsBlock(extras: false)
+                    accountsBlock(extras: true)
+                    ForEach(sections.dropFirst(), id: \.rawValue) { section in
+                        if section == .users { usersBlock } else { volumesBlock }
+                    }
+                }
+            }
         } else {
             framed(divider: divider) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(sections, id: \.rawValue) { section in
                         switch section {
-                        case .accounts: accountsBlock
+                        case .accounts: accountsBlock(extras: nil)
                         case .users: usersBlock
                         case .volumes: volumesBlock
                         }
@@ -255,20 +266,26 @@ struct WorkerCard: View {
             .clipped()
     }
 
-    private var accountsBlock: some View {
+    /// `extras` nil: todas as variantes. `false`: só as sem conta a mais. `true`: só as com alguma conta a mais (some se nenhuma couber).
+    private func accountsBlock(extras: Bool?) -> some View {
         let list = worker.visibleAccounts
-        func section(_ count: Int) -> some View {
+        let extraCount = WorkerReading.Account.extraIndices(list).count
+        let variants = WorkerReading.Account.dropVariants(list).enumerated().filter { index, _ in
+            guard let extras else { return true }
+            return extras ? index < extraCount : index >= extraCount
+        }.map(\.element)
+        func section(_ accounts: [WorkerReading.Account]) -> some View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Contas de IA").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1)
                 if list.isEmpty {
                     Text(WorkerFormat.missing).font(.system(size: 10)).foregroundStyle(.secondary)
                 }
-                ForEach(Array(list.prefix(count).enumerated()), id: \.offset) { _, account in accountRow(account) }
+                ForEach(Array(accounts.enumerated()), id: \.offset) { _, account in accountRow(account) }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
         return ViewThatFits(in: .vertical) {
-            ForEach(Array((0...list.count).reversed()), id: \.self) { count in section(count) }
+            ForEach(Array(variants.enumerated()), id: \.offset) { _, accounts in section(accounts) }
             Color.clear.frame(height: 0)
         }
     }
@@ -469,8 +486,13 @@ struct WorkerCard: View {
                 }
                 if let label = account.conta {
                     Text(label).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                }
-                if account.plano == nil && account.conta == nil {
+                    // Conta do Claude Desktop: o rótulo vem do `id`, nunca do `rotulo` de outro produtor.
+                    if account.isDesktop {
+                        Text("Desktop").font(.system(size: 8)).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+                    }
+                } else if account.isDesktop {
+                    Text("Desktop").font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
+                } else if account.plano == nil {
                     Text(WorkerFormat.missing).font(.system(size: 9)).foregroundStyle(.secondary)
                 }
             }
@@ -651,6 +673,49 @@ struct WorkerCard: View {
             if let value { Text(value).monospacedDigit().fixedSize() }
         }
         .font(.system(size: 9)).foregroundStyle(.secondary)
+    }
+}
+
+/// Coluna de seções com prioridade: a primeira vista (contas sem as a mais) pega a altura primeiro, as seções seguintes (usuários,
+/// volumes) ficam com o que sobra, e a segunda vista (contas com as a mais) só aparece se couber na altura que as outras
+/// deixam. Assim a conta a mais nunca corta usuários nem volumes. Subviews: [contas, contas com a mais, seções...].
+struct AccountsFirstLayout: Layout {
+    var spacing: CGFloat = 6
+
+    /// Altura de cada subview; a conta com as a mais vence a primeira quando cabe (e a primeira vira 0).
+    private func heights(width: CGFloat?, height: CGFloat?, subviews: Subviews) -> [CGFloat] {
+        func size(_ i: Int, _ h: CGFloat?) -> CGFloat { subviews[i].sizeThatFits(ProposedViewSize(width: width, height: h.map { max(0, $0) })).height }
+        var result = [CGFloat](repeating: 0, count: subviews.count)
+        result[0] = size(0, height)
+        var rest = height.map { $0 - result[0] - (result[0] > 0 ? spacing : 0) }
+        var othersTotal: CGFloat = 0, othersVisible = 0
+        for i in 2..<subviews.count {
+            result[i] = size(i, rest)
+            if result[i] > 0 {
+                let gap: CGFloat = (othersVisible > 0 || result[0] > 0) ? spacing : 0
+                rest = rest.map { $0 - result[i] - gap }
+                othersTotal += result[i] + (othersVisible > 0 ? spacing : 0); othersVisible += 1
+            }
+        }
+        let extended = size(1, height.map { $0 - othersTotal - (othersVisible > 0 ? spacing : 0) })
+        if extended > 0 { result[1] = extended; result[0] = 0 }
+        return result
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let h = heights(width: proposal.width, height: proposal.height, subviews: subviews)
+        let visible = h.filter { $0 > 0 }
+        return CGSize(width: proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0,
+                      height: visible.reduce(0, +) + spacing * CGFloat(max(0, visible.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let h = heights(width: bounds.width, height: bounds.height, subviews: subviews)
+        var y = bounds.minY
+        for (index, subview) in subviews.enumerated() {
+            subview.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: h[index]))
+            if h[index] > 0 { y += h[index] + spacing }
+        }
     }
 }
 

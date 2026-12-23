@@ -23,8 +23,17 @@ final class MacTelemetry: @unchecked Sendable {
     /// Última leitura com janelas de cada cliente: uma falha passageira mantém as janelas, com o `lido` antigo e o `erro`.
     private var lastGood: [IndicatorID: IndicatorReading] = [:]
     private let claudeAccount: ClaudeAccount
+    private let desktopAccount: ClaudeDesktopAccount
+    /// Contas do Claude lidas pelos workers (pasta do coletor); a conta do Desktop casa com uma delas pela `chave`.
+    private let peerAccounts: () -> [WorkerReading.Account]
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) { claudeAccount = ClaudeAccount(home: home) }
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, peerAccounts: @escaping () -> [WorkerReading.Account] = MacTelemetry.workerAccounts) {
+        claudeAccount = ClaudeAccount(home: home); desktopAccount = ClaudeDesktopAccount(home: home); self.peerAccounts = peerAccounts
+    }
+
+    static func workerAccounts() -> [WorkerReading.Account] {
+        WorkersTelemetry.load(directory: WorkersTelemetry.defaultDirectory).filter { $0.id != WorkersTelemetry.macID }.flatMap { $0.reading?.ia?.contas ?? [] }
+    }
 
     func json(hardware: Hardware, now: Date) -> [String: Any] {
         let uptime = ProcessInfo.processInfo.systemUptime
@@ -84,7 +93,9 @@ final class MacTelemetry: @unchecked Sendable {
             let shown = failed ? lastGood[id] : current
             var conta: [String: Any] = ["cliente": id.rawValue]
             var label: String?, plan = shown?.plan ?? current.plan
-            if id == .claude, let account = claudeAccount.read() { label = account.label; plan = plan ?? account.plan }
+            var codeKey: String?
+            if id == .claude, let account = claudeAccount.read() { label = account.label; plan = plan ?? account.plan; codeKey = account.key }
+            if id == .claude { conta["id"] = "claude"; conta["principal"] = true; conta["chave"] = codeKey ?? NSNull() }
             conta["conta"] = label ?? NSNull()
             conta["plano"] = plan ?? NSNull()
             conta["lido"] = shown?.sampledAt.map { Int($0.timeIntervalSince1970) } ?? NSNull()
@@ -95,8 +106,25 @@ final class MacTelemetry: @unchecked Sendable {
                  "reset": w.reset.map { Int($0.timeIntervalSince1970) } ?? NSNull()]
             }
             contas.append(conta)
+            // A conta do Desktop não depende da leitura do /usage: com a do Claude Code falha, a linha do Desktop continua.
+            if id == .claude, let desktop = desktopAccount.read(), desktop != codeKey { contas.append(desktopConta(key: desktop)) }
         }
         return ["v": 1, "contas": contas]
+    }
+
+    /// Segunda conta do Claude (app Desktop). O arquivo do app só dá a identidade; e-mail mascarado, plano, janelas e `lido`
+    /// vêm da conta de mesma `chave` lida pelos workers (a mais recente). Sem par, esses campos ficam vazios.
+    private func desktopConta(key: String) -> [String: Any] {
+        let peer = peerAccounts().filter { $0.cliente == "claude" && $0.chave == key }.max { ($0.lido ?? 0) < ($1.lido ?? 0) }
+        var conta: [String: Any] = ["cliente": "claude", "id": WorkerReading.Account.desktopID, "principal": false, "chave": key, "rotulo": "Desktop"]
+        conta["conta"] = peer?.conta ?? NSNull()
+        conta["plano"] = peer?.plano ?? NSNull()
+        conta["lido"] = peer?.lido.map { Int($0) } ?? NSNull()
+        conta["erro"] = NSNull()
+        conta["janelas"] = (peer?.janelas ?? []).map { w -> [String: Any] in
+            ["id": w.id ?? NSNull(), "nome": w.nome ?? NSNull(), "uso": w.uso ?? NSNull(), "reset": w.reset.map { Int($0) } ?? NSNull()]
+        }
+        return conta
     }
 
     /// Janelas da conta com ids canônicos (`session`, `weekly`, `credits`, `bonus`), para o widget rotular sem conhecer o provedor.
@@ -220,7 +248,8 @@ final class MacTelemetry: @unchecked Sendable {
 /// Conta do Claude pelo `~/.claude.json` (`oauthAccount.emailAddress`, senão `displayName`) e plano pelo `organizationType`.
 /// O arquivo não guarda token; a leitura é limitada a 2 MB e só se repete quando a data de modificação muda.
 final class ClaudeAccount: @unchecked Sendable {
-    struct Value: Equatable { var label: String?; var plan: String? }
+    /// `label` é o e-mail mascarado (nunca inteiro) ou o `displayName`; `key` é a `chave` da conta (`AccountIdentity`).
+    struct Value: Equatable { var label: String?; var plan: String?; var key: String? }
     private let url: URL
     private var cached: (date: Date, value: Value?)?
 
@@ -241,9 +270,39 @@ final class ClaudeAccount: @unchecked Sendable {
             (account[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyLabel
         }
         let plans = ["claude_max": "Max", "claude_pro": "Pro", "claude_team": "Team", "claude_enterprise": "Enterprise"]
-        let value = Value(label: (text("emailAddress") ?? text("displayName")).map { String($0.prefix(80)) },
-                          plan: text("organizationType").flatMap { plans[$0] })
+        let label = [text("emailAddress"), text("displayName")].compactMap { $0 }
+            .compactMap { $0.contains("@") ? AccountIdentity.maskEmail($0) : $0 }.first
+        let hasIdentity = text("accountUuid") != nil || text("emailAddress") != nil
+        let key = hasIdentity ? AccountIdentity.key(accountUUID: text("accountUuid"), organizationUUID: text("organizationUuid"), email: text("emailAddress")) : nil
+        let value = Value(label: label.map { String($0.prefix(80)) }, plan: text("organizationType").flatMap { plans[$0] }, key: key)
         return value.label == nil && value.plan == nil ? nil : value
+    }
+}
+
+/// Identidade do login do app Claude Desktop (`~/Library/Application Support/Claude/config.json`): só `lastKnownAccountUuid` e
+/// `lastActiveOrgUuid`. Nenhum outro dado do arquivo, nem outro arquivo do app, é lido ou guardado. Leitura limitada a 2 MB e
+/// repetida só quando a data de modificação muda. Devolve a `chave` da conta.
+final class ClaudeDesktopAccount: @unchecked Sendable {
+    private let url: URL
+    private var cached: (date: Date, key: String?)?
+
+    init(home: URL) { url = home.appendingPathComponent("Library/Application Support/Claude/config.json") }
+
+    func read() -> String? {
+        guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { cached = nil; return nil }
+        if let cached, cached.date == date { return cached.key }
+        let key = (try? AIProviderIntegrations.bounded(url)).flatMap(Self.parse)
+        cached = (date, key)
+        return key
+    }
+
+    static func parse(_ data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        func text(_ key: String) -> String? {
+            (object[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyLabel
+        }
+        guard let account = text("lastKnownAccountUuid") else { return nil }
+        return AccountIdentity.key(accountUUID: account, organizationUUID: text("lastActiveOrgUuid"))
     }
 }
 

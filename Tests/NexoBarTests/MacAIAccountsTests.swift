@@ -41,7 +41,7 @@ final class MacAIAccountsTests: XCTestCase {
         XCTAssertEqual(ia.v, 1)
         XCTAssertEqual(ia.contas.map(\.cliente), ["claude", "codex", "kiro", "antigravity"])
         let claude = ia.contas[0]
-        XCTAssertEqual(claude.conta, "fulano@exemplo.com")
+        XCTAssertEqual(claude.conta, "f***@exemplo.com", "o e-mail sai mascarado")
         XCTAssertEqual(claude.plano, "Max")
         XCTAssertEqual(claude.lido, 1796166700)
         XCTAssertEqual(claude.janelas, [.init(id: "session", nome: "Sessão", uso: 37, reset: 1796170000), .init(id: "weekly", nome: "Semanal", uso: 12, reset: 1796500000)],
@@ -83,10 +83,10 @@ final class MacAIAccountsTests: XCTestCase {
 
     func testClaudeAccountFallsBackToDisplayNameAndSkipsUnknownPlans() throws {
         try claudeConfig(#"{"oauthAccount":{"displayName":"Fulano","organizationType":"claude_novo"}}"#)
-        XCTAssertEqual(ClaudeAccount(home: home).read(), .init(label: "Fulano", plan: nil))
+        XCTAssertEqual(ClaudeAccount(home: home).read(), .init(label: "Fulano", plan: nil, key: nil))
         try claudeConfig(#"{"oauthAccount":{"emailAddress":"  ","organizationType":"claude_team"}}"#)
         // Mesmo mtime pode ficar em cache; uma leitura nova pelo parse confirma o mapeamento.
-        XCTAssertEqual(ClaudeAccount.parse(Data(#"{"oauthAccount":{"emailAddress":"  ","organizationType":"claude_team"}}"#.utf8)), .init(label: nil, plan: "Team"))
+        XCTAssertEqual(ClaudeAccount.parse(Data(#"{"oauthAccount":{"emailAddress":"  ","organizationType":"claude_team"}}"#.utf8)), .init(label: nil, plan: "Team", key: nil))
         XCTAssertNil(ClaudeAccount.parse(Data(#"{"outro":1}"#.utf8)))
         XCTAssertNil(ClaudeAccount(home: home.appendingPathComponent("vazio")).read())
     }
@@ -96,10 +96,10 @@ final class MacAIAccountsTests: XCTestCase {
         let directory = home.appendingPathComponent("saida")
         try MacTelemetry(home: home).write(hardware: .init(ai: [reading(.claude, [QuotaWindow(name: "Sessão", usedPercent: 1, id: "session")])]), now: now, directory: directory)
         let text = try String(contentsOf: directory.appendingPathComponent("mac.json"), encoding: .utf8)
-        XCTAssertTrue(text.contains("fulano@exemplo.com"))
-        for leak in ["1111", "2222", home.path, "token", ".claude.json"] { XCTAssertFalse(text.contains(leak), leak) }
+        XCTAssertTrue(text.contains("f***@exemplo.com"))
+        for leak in ["1111", "2222", "fulano", home.path, "token", ".claude.json"] { XCTAssertFalse(text.contains(leak), leak) }
         let snapshot = try XCTUnwrap(WorkersTelemetry.load(directory: directory).first)
-        XCTAssertEqual(snapshot.reading?.ia?.contas.first?.conta, "fulano@exemplo.com")
+        XCTAssertEqual(snapshot.reading?.ia?.contas.first?.conta, "f***@exemplo.com")
     }
 
     func testCodexWindowWithoutDurationIsNotLabelledFiveHours() throws {
@@ -121,5 +121,79 @@ final class MacAIAccountsTests: XCTestCase {
         for id in IndicatorID.ai { XCTAssertNotNil(ProviderOutlines.loops(for: id.rawValue), id.rawValue) }
         for client in WorkerReading.IA.clients { XCTAssertNotNil(ProviderOutlines.loops(for: client), client) }
         XCTAssertNil(ProviderOutlines.loops(for: "cpu"))
+    }
+
+    // MARK: Contas do Claude: Claude Code e Desktop
+
+    private let codeUUID = "11111111-2222-4333-8444-555555555555", orgUUID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    private func desktopConfig(_ json: String) throws {
+        let dir = home.appendingPathComponent("Library/Application Support/Claude", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(json.utf8).write(to: dir.appendingPathComponent("config.json"))
+    }
+    private func codeConfig() throws {
+        try claudeConfig(#"{"oauthAccount":{"emailAddress":"fulano@exemplo.com","accountUuid":"\#(codeUUID)","organizationUuid":"\#(orgUUID)","organizationType":"claude_max"}}"#)
+    }
+    private func claudeReading() -> IndicatorReading { reading(.claude, [QuotaWindow(name: "Sessão", usedPercent: 10, id: "session")]) }
+    private let desktopKey = AccountIdentity.key(accountUUID: "99999999-2222-4333-8444-555555555555", organizationUUID: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+    private func desktopJSON() -> String { #"{"lastKnownAccountUuid":"99999999-2222-4333-8444-555555555555","lastActiveOrgUuid":"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee","outro":"segredo-nao-ler"}"# }
+    private func peer(_ lido: Double, plan: String, email: String) -> WorkerReading.Account {
+        .init(cliente: "claude", conta: email, plano: plan, lido: lido, janelas: [.init(id: "session", nome: "Sessão", uso: 30, reset: 1796170000)], id: "claude", principal: true, chave: desktopKey)
+    }
+
+    func testClaudeCodeAccountCarriesIdPrincipalAndKey() throws {
+        try codeConfig()
+        let ia = try decode(MacTelemetry(home: home, peerAccounts: { [] }).ia([claudeReading()]))
+        let code = try XCTUnwrap(ia.contas.first)
+        XCTAssertEqual(code.id, "claude"); XCTAssertEqual(code.principal, true)
+        XCTAssertEqual(code.chave, AccountIdentity.key(accountUUID: codeUUID, organizationUUID: orgUUID))
+        XCTAssertEqual(ia.contas.count, 1, "sem Claude Desktop, nada muda")
+    }
+
+    func testDesktopAccountBorrowsEmailPlanAndWindowsFromTheMatchingWorkerAccount() throws {
+        try codeConfig(); try desktopConfig(desktopJSON())
+        let peers = [peer(1796166000, plan: "Pro", email: "o***@example.com"), peer(1796166600, plan: "Team", email: "n***@example.com")]
+        let ia = try decode(MacTelemetry(home: home, peerAccounts: { peers }).ia([claudeReading()]))
+        XCTAssertEqual(ia.contas.map(\.id), ["claude", "claude:desktop"])
+        let desktop = ia.contas[1]
+        XCTAssertEqual(desktop.principal, false); XCTAssertEqual(desktop.chave, desktopKey); XCTAssertEqual(desktop.rotulo, "Desktop")
+        XCTAssertEqual(desktop.conta, "n***@example.com", "o par de lido mais recente"); XCTAssertEqual(desktop.plano, "Team")
+        XCTAssertEqual(desktop.lido, 1796166600)
+        XCTAssertEqual(desktop.janelas, [.init(id: "session", nome: "Sessão", uso: 30, reset: 1796170000)])
+        XCTAssertNil(desktop.erro)
+    }
+
+    func testDesktopWithoutPeerHasEmptyFieldsAndSurvivesAClaudeCodeFailure() throws {
+        try codeConfig(); try desktopConfig(desktopJSON())
+        let ia = try decode(MacTelemetry(home: home, peerAccounts: { [] }).ia([.unavailable(.claude, "Sessão indisponível")]))
+        XCTAssertEqual(ia.contas.map(\.id), ["claude", "claude:desktop"])
+        let desktop = ia.contas[1]
+        XCTAssertNil(desktop.conta); XCTAssertNil(desktop.plano); XCTAssertNil(desktop.lido); XCTAssertNil(desktop.erro); XCTAssertTrue(desktop.janelas.isEmpty)
+        XCTAssertEqual(ia.contas[0].erro, "Sessão indisponível")
+    }
+
+    func testDesktopEqualToClaudeCodeIsASingleLine() throws {
+        try codeConfig()
+        try desktopConfig(#"{"lastKnownAccountUuid":"\#(codeUUID)","lastActiveOrgUuid":"\#(orgUUID)"}"#)
+        XCTAssertEqual(try decode(MacTelemetry(home: home, peerAccounts: { [] }).ia([claudeReading()])).contas.map(\.id), ["claude"])
+    }
+
+    func testMissingOrInvalidDesktopConfigChangesNothing() throws {
+        try codeConfig()
+        XCTAssertEqual(try decode(MacTelemetry(home: home, peerAccounts: { [] }).ia([claudeReading()])).contas.count, 1)
+        for bad in ["não é json", "[1,2]", #"{"lastActiveOrgUuid":"x"}"#, #"{"lastKnownAccountUuid":""}"#, #"{"lastKnownAccountUuid":5}"#] {
+            try desktopConfig(bad)
+            XCTAssertNil(ClaudeDesktopAccount.parse(Data(bad.utf8)), bad)
+            XCTAssertEqual(try decode(MacTelemetry(home: home, peerAccounts: { [] }).ia([claudeReading()])).contas.count, 1, bad)
+        }
+    }
+
+    func testDesktopFileWritesOnlyTheKeyNeverTheUUIDsOrOtherData() throws {
+        try codeConfig(); try desktopConfig(desktopJSON())
+        let directory = home.appendingPathComponent("saida")
+        try MacTelemetry(home: home, peerAccounts: { [] }).write(hardware: .init(ai: [claudeReading()]), now: now, directory: directory)
+        let text = try String(contentsOf: directory.appendingPathComponent("mac.json"), encoding: .utf8)
+        for leak in ["99999999-2222", "bbbbbbbb-bbbb", "segredo", "11111111-2222", "fulano@"] { XCTAssertFalse(text.contains(leak), leak) }
+        XCTAssertTrue(text.contains(desktopKey))
     }
 }
