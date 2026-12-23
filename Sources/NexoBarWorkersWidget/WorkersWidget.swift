@@ -135,6 +135,7 @@ struct WorkerCard: View {
     /// primeiro: perde contas inteiras, de baixo para cima, antes de tirar processos, fila ou hora.
     var aiBelow = false
 
+    @Environment(\.colorScheme) private var scheme
     private var stale: Bool { worker.isStale(at: now) }
     private var reading: WorkerReading? { worker.reading }
 
@@ -144,6 +145,16 @@ struct WorkerCard: View {
         case .desconectado: return .red
         case .conectando: return .yellow
         default: return stale ? .orange : .green
+        }
+    }
+
+    /// Texto do status ("desconectado", "desatualizado"): laranja e vermelho de texto; a bolinha usa `stateColor`.
+    private var stateTextColor: Color {
+        if worker.waking && stale { return AlertStyle.text(.orange, scheme) }
+        switch worker.connection?.estado {
+        case .desconectado: return AlertStyle.text(.red, scheme)
+        case .conectando: return .yellow
+        default: return stale ? AlertStyle.text(.orange, scheme) : .green
         }
     }
 
@@ -176,7 +187,7 @@ struct WorkerCard: View {
                 header(off: nil, fixedName: false)
             }
             if let statusText {
-                Text(statusText).font(.system(size: 9, weight: .medium)).foregroundStyle(stateColor).lineLimit(1)
+                Text(statusText).font(.system(size: 9, weight: .medium)).foregroundStyle(stateTextColor).lineLimit(1)
             }
             if aiColumn {
                 // Cabeçalho e status ficam na largura inteira; só o corpo se divide.
@@ -331,13 +342,22 @@ struct WorkerCard: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func volumeColor(_ volume: WorkerReading.Volume) -> Color? {
+    private func volumeAlert(_ volume: WorkerReading.Volume) -> AlertLevel? {
         if stale { return nil }
         switch QuotaLevel(volumePercent: volume.usedPercent) {
         case .critical: return .red
         case .warning: return .orange
         case .normal: return nil
         }
+    }
+
+    /// Cor viva, para a barra.
+    private func volumeColor(_ volume: WorkerReading.Volume) -> Color? { volumeAlert(volume).map(AlertStyle.fill) }
+
+    /// Texto do valor do volume: cor de texto e, no claro, peso `medium` só no alerta.
+    private func volumeValue(_ text: String, _ volume: WorkerReading.Volume) -> Text {
+        guard let level = volumeAlert(volume) else { return Text(text).foregroundStyle(.secondary) }
+        return Text(text).foregroundStyle(AlertStyle.text(level, scheme)).fontWeight(AlertStyle.weight(scheme))
     }
 
     private func volumeAccessibility(_ volume: WorkerReading.Volume) -> String {
@@ -359,7 +379,7 @@ struct WorkerCard: View {
                 HStack(spacing: 4) {
                     Text(volume.nome).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 2)
-                    Text(value).monospacedDigit().lineLimit(1).fixedSize().foregroundStyle(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+                    volumeValue(value, volume).monospacedDigit().lineLimit(1).fixedSize()
                 }
                 .font(.system(size: 9))
             }
@@ -408,8 +428,7 @@ struct WorkerCard: View {
                     HStack(spacing: 4) {
                         Text(volume.nome).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 2)
-                        Text(WorkerFormat.volumeShort(volume)).monospacedDigit().lineLimit(1).fixedSize()
-                            .foregroundStyle(volumeColor(volume).map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+                        volumeValue(WorkerFormat.volumeShort(volume), volume).monospacedDigit().lineLimit(1).fixedSize()
                     }
                     .font(.system(size: 9)).foregroundStyle(.secondary)
                     .accessibilityElement(children: .ignore)
@@ -458,7 +477,7 @@ struct WorkerCard: View {
                 if account.accountWindows.isEmpty {
                     Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
                 } else {
-                    Text(Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed))
+                    Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed, scheme: scheme)
                 }
             }
             .font(.system(size: size).monospacedDigit())
@@ -493,14 +512,14 @@ struct WorkerCard: View {
                 if account.accountWindows.isEmpty {
                     Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
                 } else {
-                    Text(Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed))
+                    Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed, scheme: scheme)
                 }
             }
             .font(.system(size: 9).monospacedDigit()).lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.85)
             .padding(.leading, Self.markSize + 3)
             // Cota do modelo de maior uso, em cor secundária (alerta a partir de 80% e 95%); só com altura.
             if models, let model = WorkerFormat.aiModelQuota(account, now: now) {
-                Text(Self.quotas([model], colored: !dimmed, normal: .secondary))
+                Self.quotas([model], colored: !dimmed, normal: .secondary, scheme: scheme)
                     .font(.system(size: 9).monospacedDigit()).lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.85)
                     .padding(.leading, Self.markSize + 3)
             }
@@ -509,19 +528,16 @@ struct WorkerCard: View {
     }
 
     /// Cores da barra: 95% ou mais em vermelho, 80% ou mais em laranja. Leitura antiga fica sem cor, como na barra.
-    static func quotas(_ list: [WorkerFormat.AIQuota], colored: Bool, normal: Color? = nil) -> AttributedString {
-        var text = AttributedString()
+    static func quotas(_ list: [WorkerFormat.AIQuota], colored: Bool, normal: Color? = nil, scheme: ColorScheme) -> Text {
+        var text = Text("")
         for (index, quota) in list.enumerated() {
-            if index > 0 { text += AttributedString("  ") }
-            var part = AttributedString(quota.text)
-            if colored {
-                switch quota.level {
-                case .critical: part.foregroundColor = .red
-                case .warning: part.foregroundColor = .orange
-                case .normal: if let normal { part.foregroundColor = normal }
-                }
-            } else if let normal { part.foregroundColor = normal }
-            text += part
+            if index > 0 { text = text + Text("  ") }
+            var part = Text(quota.text)
+            let level: AlertLevel? = colored ? (quota.level == .critical ? .red : quota.level == .warning ? .orange : nil) : nil
+            if let level {
+                part = part.foregroundStyle(AlertStyle.text(level, scheme)).fontWeight(AlertStyle.weight(scheme))
+            } else if let normal { part = part.foregroundStyle(normal) }
+            text = text + part
         }
         return text
     }
@@ -671,10 +687,10 @@ struct WorkerCard: View {
     /// Linha de disco de um PC com vários volumes (SO ou DATA): atividade, temperatura e espaço livre, e as taxas se sobrar largura.
     /// Só o espaço livre leva cor (laranja a partir de 80% de ocupação, vermelho a partir de 90%); leitura velha, sem cor.
     private func diskRow(_ disk: PCDisks.Row) -> some View {
-        let color: Color? = stale ? nil : (disk.level == .critical ? .red : disk.level == .warning ? .orange : nil)
+        let alert: AlertLevel? = stale ? nil : (disk.level == .critical ? .red : disk.level == .warning ? .orange : nil)
         func text(_ values: [String], _ separator: String, rates: String?, fixed: Bool = true) -> some View {
             let lead = values.isEmpty ? "" : values.joined(separator: separator) + separator
-            let free = Text(disk.free).foregroundStyle(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.primary))
+            let free = alert.map { Text(disk.free).foregroundStyle(AlertStyle.text($0, scheme)).fontWeight(AlertStyle.weight(scheme)) } ?? Text(disk.free).foregroundStyle(.primary)
             // O espaço livre vem antes das taxas; elas só entram com largura sobrando.
             return (Text(lead) + free + Text(rates.map { separator + $0 } ?? ""))
                 .font(.system(size: 10).monospacedDigit()).lineLimit(1).minimumScaleFactor(fixed ? 1 : 0.8)

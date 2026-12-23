@@ -230,6 +230,16 @@ struct UsersBoard: View {
         }
     }
 
+    /// Texto do status ("desatualizado", "desconectado"): cor de texto de alerta; a bolinha usa `stateColor`.
+    private var stateTextColor: Color {
+        switch status.tone {
+        case .ok: return .green
+        case .stale, .waking: return AlertStyle.text(.orange, scheme)
+        case .connecting: return .yellow
+        case .disconnected: return AlertStyle.text(.red, scheme)
+        }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
@@ -241,7 +251,7 @@ struct UsersBoard: View {
                 }
             }
             if let text = status.text {
-                Text(text).font(.system(size: layout.small, weight: .medium)).foregroundStyle(stateColor).lineLimit(1)
+                Text(text).font(.system(size: layout.small, weight: .medium)).foregroundStyle(stateTextColor).lineLimit(1)
             }
         }
         .accessibilityElement(children: .combine)

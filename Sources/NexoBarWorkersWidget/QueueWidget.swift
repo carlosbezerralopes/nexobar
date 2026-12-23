@@ -50,6 +50,7 @@ private enum QueueTone {
 
 struct QueueWidgetView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var scheme
     var entry: QueueEntry
 
     private var wide: Bool { family == .systemExtraLarge }
@@ -125,7 +126,8 @@ struct QueueWidgetView: View {
             Text("Fila").font(.system(size: 13, weight: .semibold))
             Circle().fill(snapshot.erro == nil ? (stale ? Color.orange : Color.green) : Color.red).frame(width: 6, height: 6)
             Text(snapshot.erro ?? "mestre \(WorkerSnapshot.defaultName(id: panel.mestre ?? WorkerFormat.missing, host: nil))")
-                .font(.system(size: 10)).foregroundStyle(snapshot.erro == nil ? Color.secondary : Color.red).lineLimit(1).truncationMode(.tail)
+                .font(.system(size: 10)).foregroundStyle(snapshot.erro == nil ? Color.secondary : AlertStyle.text(.red, scheme))
+                .fontWeight(snapshot.erro == nil ? nil : AlertStyle.weight(scheme)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
             Text(WorkerFormat.time(snapshot.panelDate).dropLast(3)).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
         }
@@ -141,8 +143,8 @@ struct QueueWidgetView: View {
         let fetch = panel.doneToFetch
         let cells: [AnyView] = [
             AnyView(counter(running, "rodando", tone: running > 0 ? QueueTone.running : .secondary)),
-            AnyView(counter(waiting, "na fila", tone: waiting > 0 ? QueueTone.waiting : .secondary)),
-            AnyView(counter(failed, failed == 1 ? "falha" : "falhas", tone: failed > 0 ? QueueTone.failed : .secondary)),
+            AnyView(counter(waiting, "na fila", tone: waiting > 0 ? QueueTone.waiting : .secondary, alert: .orange)),
+            AnyView(counter(failed, failed == 1 ? "falha" : "falhas", tone: failed > 0 ? QueueTone.failed : .secondary, alert: .red)),
             AnyView(counter(panel.doneCount, panel.doneCount == 1 ? "feito" : "feitos", tone: QueueTone.done, note: fetch > 0 ? "\(fetch) a buscar" : nil)),
         ]
         if portrait {
@@ -155,10 +157,10 @@ struct QueueWidgetView: View {
         }
     }
 
-    private func counter(_ value: Int, _ label: String, tone: Color, note: String? = nil) -> some View {
+    private func counter(_ value: Int, _ label: String, tone: Color, alert: AlertLevel? = nil, note: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text("\(value)").font(.system(size: wide || portrait ? 22 : 18, weight: .semibold).monospacedDigit()).foregroundStyle(value > 0 ? tone : .secondary)
+                Text("\(value)").font(.system(size: wide || portrait ? 22 : 18, weight: .semibold).monospacedDigit()).foregroundStyle(value > 0 ? (alert.map { AlertStyle.text($0, scheme) } ?? tone) : .secondary)
                 if let note { Text(note).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7) }
             }
             Text(label).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
@@ -232,6 +234,7 @@ struct QueueWidgetView: View {
 }
 
 struct MachineRow: View {
+    @Environment(\.colorScheme) private var scheme
     var machine: QueuePanel.Machine
     var items: [QueuePanel.Item]
     var alive: Bool
@@ -286,7 +289,8 @@ struct MachineRow: View {
             }
             .frame(height: 5)
             Text(fraction.map { "\(Int(($0 * 100).rounded()))%" } ?? WorkerFormat.missing)
-                .font(.system(size: 9).monospacedDigit()).foregroundStyle(fraction == 0 ? Color.orange : Color.secondary)
+                .font(.system(size: 9).monospacedDigit()).foregroundStyle(fraction == 0 ? AlertStyle.text(.orange, scheme) : Color.secondary)
+                .fontWeight(fraction == 0 ? AlertStyle.weight(scheme) : nil)
                 .frame(width: 28, alignment: .trailing)
         }
     }
