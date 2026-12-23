@@ -59,20 +59,33 @@ final class ModelQuotaTests: XCTestCase {
         XCTAssertEqual(account.modelWindows.first?.escopo, "modelo")
     }
 
-    func testFitVariantsDropTheModelLineBeforeAnythingElse() {
-        let list = [claude(general + [.init(id: "weekly_fable", uso: 17, escopo: "modelo")]), WorkerReading.Account(cliente: "codex", janelas: [.init(id: "weekly", uso: 3)], id: "codex")]
-        func summary(_ extras: Bool?) -> [String] {
-            WorkerReading.Account.fitVariants(list, extras: extras).map { "\($0.compact ? "c" : "d")\($0.models ? "+m" : ""):\($0.accounts.count)" }
+    private func shape(_ fits: [AccountFit]) -> [String] {
+        fits.map { fit in
+            fit.compact ? "c\(fit.shortFiveHour ? "5" : ""):\(fit.accounts.count)" : "d\(Int(fit.spacing))\(fit.shortFiveHour ? "s" : ""):\(fit.accounts.count)"
         }
-        XCTAssertEqual(summary(nil), ["d+m:2", "d:2", "c:2", "c:1", "c:0"], "linha do modelo primeiro; nunca na forma compacta")
-        XCTAssertEqual(summary(false), ["d:2", "c:2", "c:1", "c:0"], "a base não leva a linha do modelo")
-        XCTAssertEqual(summary(true), ["d+m:2"], "o modelo é o acréscimo que só cabe com a sobra")
-        let plain = [claude(general)]
-        XCTAssertEqual(WorkerReading.Account.fitVariants(plain, extras: true), [])
-        XCTAssertFalse(WorkerReading.Account.fitVariants(plain).contains { $0.models })
-        // Com conta a mais: tudo com modelo, tudo sem modelo, e só então a forma compacta.
-        let extra = list + [claude(general, id: "claude:desktop")]
-        XCTAssertEqual(WorkerReading.Account.fitVariants(extra, extras: true).map { "\($0.compact ? "c" : "d")\($0.models ? "+m" : ""):\($0.accounts.count)" }, ["d+m:3", "d:3", "c:3"])
+    }
+
+    func testFitVariantsOrderIsCompleteThenSpacingThenShortFiveThenCompact() {
+        let weeklyOnly: [WorkerReading.QuotaWindow] = [.init(id: "weekly", nome: "Semanal", uso: 84, reset: reset(62880))]
+        let plain = [claude(weeklyOnly + [.init(id: "weekly_fable", uso: 17, escopo: "modelo")]), WorkerReading.Account(cliente: "codex", janelas: [.init(id: "weekly", uso: 3)], id: "codex")]
+        XCTAssertEqual(shape(WorkerReading.Account.fitVariants(plain)), ["d2:2", "d1:2", "d0:2", "c:2", "c:1", "c:0"], "sem 5 h: a, b e depois o que já existia")
+        let withFive = [claude(general + [.init(id: "weekly_fable", uso: 17, escopo: "modelo")]), plain[1]]
+        XCTAssertEqual(shape(WorkerReading.Account.fitVariants(withFive)), ["d2:2", "d1:2", "d0:2", "d0s:2", "c5:2", "c5:1", "c:0"], "com 5 h: a, b, c (forma curta) e só então d")
+        XCTAssertEqual(WorkerReading.Account.fitVariants(plain, extras: true), [], "sem conta a mais não há acréscimo")
+        let extra = withFive + [claude(weeklyOnly, id: "claude:desktop")]
+        XCTAssertEqual(shape(WorkerReading.Account.fitVariants(extra, extras: true)), ["d2:3", "d1:3", "d0:3", "d0s:3", "c5:3"])
+    }
+
+    func testFitVariantsNeverGrowInLinesOrSpacing() {
+        let list = [claude(general), claude(general, id: "claude:desktop"), WorkerReading.Account(cliente: "codex", janelas: [.init(id: "weekly", uso: 3)], id: "codex")]
+        for extras in [nil, false, true] as [Bool?] {
+            let fits = WorkerReading.Account.fitVariants(list, extras: extras)
+            for (a, b) in zip(fits, fits.dropFirst()) where a.dropped == b.dropped {
+                XCTAssertGreaterThanOrEqual(a.lineCount, b.lineCount)
+                XCTAssertGreaterThanOrEqual(a.spacing, b.spacing)
+            }
+        }
+        XCTAssertEqual(WorkerReading.Account.fitVariants(list).first?.lineCount, 8, "duas contas com 5 h (3 linhas) e a do codex (2), mais a linha do 5 h do codex só se houver")
     }
 
     func testPreferredPeerPrefersTheGeneralQuotaThenTheNewest() {

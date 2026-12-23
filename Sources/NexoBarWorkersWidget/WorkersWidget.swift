@@ -342,7 +342,9 @@ struct WorkerCard: View {
                 if list.isEmpty {
                     Text(WorkerFormat.missing).font(.system(size: 10)).foregroundStyle(.secondary)
                 }
-                ForEach(Array(fit.accounts.enumerated()), id: \.offset) { _, account in accountRow(account, compact: fit.compact, models: fit.models) }
+                VStack(alignment: .leading, spacing: CGFloat(fit.spacing)) {
+                    ForEach(Array(fit.accounts.enumerated()), id: \.offset) { _, account in accountRow(account, fit: fit) }
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .contain)
@@ -525,133 +527,139 @@ struct WorkerCard: View {
 
     private static let markSize: CGFloat = 10
 
-    /// Forma compacta: a conta com um só identificador (só plano ou só e-mail) cabe numa linha, "marca plano cota". Sem largura
-    /// para ela, volta às duas linhas. A conta com plano e e-mail fica sempre em duas.
-    @ViewBuilder private func accountRow(_ account: WorkerReading.Account, compact: Bool, models: Bool) -> some View {
-        if compact && (account.conta == nil || account.plano == nil) {
-            // Sem largura para a linha, volta às duas linhas.
-            ViewThatFits(in: .horizontal) {
-                compactLine(account)
-                accountRow(account, models: false)
-            }
-        } else {
-            accountRow(account, models: models)
-        }
+    // MARK: Contas de IA
+    // As linhas vêm de `AccountLines` (WorkersTelemetry), a mesma fonte da assinatura de recarga e do VoiceOver. As funções devolvem
+    // `AnyView`: a árvore aninhada de tipos opacos estoura a memória do compilador.
+
+    /// Texto com a cor de alerta do nível (laranja a partir de 80%, vermelho a partir de 95%); sem alerta, `normal` ou a cor padrão.
+    private func alertText(_ text: String, _ level: QuotaLevel, colored: Bool, normal: Color? = nil) -> Text {
+        let alert: AlertLevel? = colored ? (level == .critical ? .red : level == .warning ? .orange : nil) : nil
+        if let alert { return Text(text).foregroundStyle(AlertStyle.text(alert, scheme)).fontWeight(AlertStyle.weight(scheme)) }
+        if let normal { return Text(text).foregroundStyle(normal) }
+        return Text(text)
     }
 
-    private func compactLine(_ account: WorkerReading.Account) -> some View {
-        let size: CGFloat = 9
-        let dimmed = stale || WorkerFormat.aiStale(account, now: now)
-        return HStack(spacing: 3) {
+    /// O limite do modelo ou o bônus, depois do percentual: "fable 18%" ou "fable 18%·2d", em cor secundária (alerta no percentual).
+    private func inlineText(_ item: AccountLines.Inline, short: Bool, colored: Bool) -> Text {
+        var text = Text("  ") + Text((short ? item.initial : item.label) + " ").foregroundStyle(.secondary)
+        text = text + alertText(item.percent, item.level, colored: colored, normal: .secondary)
+        if !short, let time = item.time { text = text + Text("·" + time).foregroundStyle(.secondary) }
+        return text
+    }
+
+    /// Lado esquerdo da linha principal. Forma curta com 5 h: "28%·2h  90%  f 18%".
+    private func mainLeft(_ lines: AccountLines, short: Bool, colored: Bool) -> Text {
+        guard let main = lines.main else { return Text("") }
+        var text = Text("")
+        if short, let five = lines.five {
+            text = alertText(five.percent, five.level, colored: colored) + Text(five.shortTime.map { "·" + $0 } ?? "").foregroundStyle(.secondary) + Text("  ")
+        }
+        if let label = main.label { text = text + Text(label + " ").foregroundStyle(.secondary) }
+        text = text + alertText(main.percent, main.level, colored: colored)
+        if let model = lines.model { text = text + inlineText(model, short: short, colored: colored) }
+        if let bonus = lines.bonus { text = text + inlineText(bonus, short: short, colored: colored) }
+        return text
+    }
+
+    /// Uma linha de limite: o texto à esquerda (nunca cortado) e o tempo na borda direita, em cor secundária. Sem largura, o tempo
+    /// perde o detalhe ("14h17m" vira "14h") e, por último, some.
+    private func limitRow(_ left: Text, time: String?, shortTime: String?) -> AnyView {
+        func row(_ time: String?) -> AnyView {
+            AnyView(HStack(spacing: 4) {
+                left.lineLimit(1).fixedSize()
+                Spacer(minLength: 4)
+                if let time { Text(time).foregroundStyle(.secondary).lineLimit(1).fixedSize() }
+            })
+        }
+        guard let time else { return row(nil) }
+        return AnyView(ViewThatFits(in: .horizontal) { row(time); row(shortTime ?? time); row(nil) })
+    }
+
+    /// As linhas de limite de uma conta: a de 5 h (se houver e se não for a forma curta) e a principal. Sem janela da conta, o erro ou "—".
+    private func limitsBlock(_ account: WorkerReading.Account, _ lines: AccountLines, short: Bool, colored: Bool) -> AnyView {
+        guard let main = lines.main else {
+            // Só a janela do modelo: "—" no lugar da geral (nunca o modelo no lugar do percentual) e o modelo ao lado.
+            if let model = lines.model, account.erro == nil {
+                let left = Text(WorkerFormat.missing).foregroundStyle(.secondary) + inlineText(model, short: short, colored: colored)
+                return AnyView(limitRow(left, time: nil, shortTime: nil).font(.system(size: 9).monospacedDigit())
+                    .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: lines.spoken)))
+            }
+            return AnyView(Text(account.erro ?? WorkerFormat.missing).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1))
+        }
+        var rows: [AnyView] = []
+        if !short, let five = lines.five {
+            let left = Text((five.label ?? "") + (five.label == nil ? "" : " ")).foregroundStyle(.secondary) + alertText(five.percent, five.level, colored: colored)
+            rows.append(limitRow(left, time: five.time, shortTime: five.shortTime))
+        }
+        rows.append(limitRow(mainLeft(lines, short: short, colored: colored), time: main.time, shortTime: main.shortTime))
+        return AnyView(VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in row }
+        }
+        .font(.system(size: 9).monospacedDigit())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: lines.spoken)))
+    }
+
+    /// Marca, plano, e-mail ("Desktop") e, à direita, o número de sessões abertas. O e-mail é quem cede; o número nunca é cortado.
+    private func accountHeader(_ account: WorkerReading.Account, _ lines: AccountLines) -> AnyView {
+        AnyView(HStack(spacing: 3) {
             AIMark(client: account.cliente, size: Self.markSize)
             if let plan = account.plano {
-                Text(plan).font(.system(size: size, weight: .semibold))
+                Text(plan).font(.system(size: 9, weight: .semibold)).lineLimit(1).fixedSize().layoutPriority(1)
             }
-            if let label = account.conta { Text(label).font(.system(size: size)).foregroundStyle(.secondary) }
-            if account.isDesktop { Text("Desktop").font(.system(size: size)).foregroundStyle(.secondary) }
-            Group {
-                if account.accountWindows.isEmpty {
-                    Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
-                } else {
-                    Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed, scheme: scheme)
-                        .accessibilityLabel(Text(verbatim: WorkerFormat.aiQuotasSpoken(account, now: now)))
+            if let label = account.conta {
+                Text(label).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                // Conta do Claude Desktop: o rótulo vem do `id`, nunca do `rotulo` de outro produtor.
+                if account.isDesktop {
+                    Text("Desktop").font(.system(size: 8)).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
                 }
+            } else if account.isDesktop {
+                Text("Desktop").font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
+            } else if account.plano == nil {
+                Text(WorkerFormat.missing).font(.system(size: 9)).foregroundStyle(.secondary)
             }
-            .font(.system(size: size).monospacedDigit())
-        }
-        .lineLimit(1).fixedSize()
-        .opacity(dimmed ? 0.45 : 1)
-    }
-
-    /// Limites da conta (ou o motivo da falha), numa linha.
-    private func quotaLine(_ account: WorkerReading.Account, dimmed: Bool) -> some View {
-        Group {
-            if account.accountWindows.isEmpty {
-                Text(account.erro ?? WorkerFormat.missing).foregroundStyle(.secondary)
-            } else {
-                Self.quotas(WorkerFormat.aiQuotas(account, now: now), colored: !dimmed, scheme: scheme)
-                    .accessibilityLabel(Text(verbatim: WorkerFormat.aiQuotasSpoken(account, now: now)))
+            Spacer(minLength: 4)
+            if let count = lines.sessionsText {
+                Text(count).font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize().layoutPriority(2)
+                    .accessibilityLabel(Text(verbatim: lines.sessionsSpoken ?? count))
             }
-        }
-        .font(.system(size: 9).monospacedDigit()).lineLimit(1)
+        })
     }
 
-    /// Segunda linha da conta: a cota e, à direita, as sessões abertas. Primeiro "15 sessões", depois o ícone de terminal com o
-    /// número; sem largura para a cota inteira mais ele, a linha de antes, com a cota truncando como sempre.
-    private func quotaWithSessions(_ account: WorkerReading.Account, dimmed: Bool) -> AnyView {
-        // AnyView: o compilador estoura a memória com a árvore aninhada de tipos opacos.
-        let plain = AnyView(quotaLine(account, dimmed: dimmed).truncationMode(.tail).minimumScaleFactor(0.85))
-        if let text = WorkerFormat.sessionsText(account.sessoes), let n = account.sessoes {
-            let spoken = WorkerFormat.sessionsSpoken(n) ?? text
-            let full = AnyView(HStack(spacing: 4) {
-                quotaLine(account, dimmed: dimmed).fixedSize()
-                Text(text).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .accessibilityLabel(Text(verbatim: spoken))
-            })
-            let short = AnyView(HStack(spacing: 4) {
-                quotaLine(account, dimmed: dimmed).fixedSize()
-                HStack(spacing: 2) {
-                    Image(systemName: "terminal").font(.system(size: 8))
-                    Text("\(n)").font(.system(size: 9).monospacedDigit())
-                }
-                .foregroundStyle(.secondary).lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: spoken))
-            })
-            return AnyView(ViewThatFits(in: .horizontal) { full; short; plain })
-        }
-        return plain
-    }
-
-    private func accountRow(_ account: WorkerReading.Account, models: Bool) -> some View {
+    /// Conta com um só identificador (só plano ou só e-mail): uma linha, "marca plano percentual … tempo", e o número de sessões se
+    /// couber sem cortar o percentual. Sem largura para ela, volta às duas linhas.
+    private func accountRow(_ account: WorkerReading.Account, fit: AccountFit) -> AnyView {
         let dimmed = stale || WorkerFormat.aiStale(account, now: now)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 3) {
-                AIMark(client: account.cliente, size: Self.markSize)
-                // O plano não trunca; a conta trunca no fim, mostrando o começo do e-mail.
-                if let plan = account.plano {
-                    Text(plan).font(.system(size: 9, weight: .semibold)).lineLimit(1).fixedSize().layoutPriority(1)
-                }
-                if let label = account.conta {
-                    Text(label).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                    // Conta do Claude Desktop: o rótulo vem do `id`, nunca do `rotulo` de outro produtor.
-                    if account.isDesktop {
-                        Text("Desktop").font(.system(size: 8)).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
-                    }
-                } else if account.isDesktop {
-                    Text("Desktop").font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
-                } else if account.plano == nil {
-                    Text(WorkerFormat.missing).font(.system(size: 9)).foregroundStyle(.secondary)
-                }
-            }
-            // Sem janelas, o motivo da última falha (se houver) ocupa a linha. As sessões abertas (Mac) ficam à direita, na mesma
-            // linha: sem largura, só o número com o ícone; sem largura nem para ele, somem. Nunca tiram a cota nem criam linha.
-            quotaWithSessions(account, dimmed: dimmed)
+        let lines = WorkerFormat.accountLines(account, now: now)
+        let twoLines = AnyView(VStack(alignment: .leading, spacing: 0) {
+            accountHeader(account, lines)
+            limitsBlock(account, lines, short: fit.shortFiveHour, colored: !dimmed)
                 .padding(.leading, Self.markSize + 3)
-            // Cota do modelo de maior uso, em cor secundária (alerta a partir de 80% e 95%); só com altura.
-            if models, let model = WorkerFormat.aiModelQuota(account, now: now) {
-                Self.quotas([model], colored: !dimmed, normal: .secondary, scheme: scheme)
-                    .font(.system(size: 9).monospacedDigit()).lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.85)
-                    .padding(.leading, Self.markSize + 3)
+        }
+        .opacity(dimmed ? 0.45 : 1))
+        guard fit.compact, account.conta == nil || account.plano == nil, let main = lines.main else { return twoLines }
+        func one(sessions: Bool, time: String?) -> AnyView {
+            AnyView(HStack(spacing: 3) {
+                AIMark(client: account.cliente, size: Self.markSize)
+                if let plan = account.plano { Text(plan).font(.system(size: 9, weight: .semibold)) }
+                if let label = account.conta { Text(label).font(.system(size: 9)).foregroundStyle(.secondary) }
+                if account.isDesktop { Text("Desktop").font(.system(size: 9)).foregroundStyle(.secondary) }
+                mainLeft(lines, short: true, colored: !dimmed).font(.system(size: 9).monospacedDigit())
+                Spacer(minLength: 4)
+                if let time { Text(time).font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary) }
+                if sessions, let count = lines.sessionsText {
+                    Text(count).font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary)
+                        .accessibilityLabel(Text(verbatim: lines.sessionsSpoken ?? count))
+                }
             }
+            .lineLimit(1).fixedSize().opacity(dimmed ? 0.45 : 1))
         }
-        .opacity(dimmed ? 0.45 : 1)
-    }
-
-    /// Cores da barra: 95% ou mais em vermelho, 80% ou mais em laranja. Leitura antiga fica sem cor, como na barra.
-    static func quotas(_ list: [WorkerFormat.AIQuota], colored: Bool, normal: Color? = nil, scheme: ColorScheme) -> Text {
-        var text = Text("")
-        for (index, quota) in list.enumerated() {
-            if index > 0 { text = text + Text("  ") }
-            var part = Text(quota.text)
-            let level: AlertLevel? = colored ? (quota.level == .critical ? .red : quota.level == .warning ? .orange : nil) : nil
-            if let level {
-                part = part.foregroundStyle(AlertStyle.text(level, scheme)).fontWeight(AlertStyle.weight(scheme))
-            } else if let normal { part = part.foregroundStyle(normal) }
-            text = text + part
-        }
-        return text
+        return AnyView(ViewThatFits(in: .horizontal) {
+            one(sessions: true, time: main.time)
+            one(sessions: false, time: main.time)
+            one(sessions: false, time: main.shortTime)
+            twoLines
+        })
     }
 
     // Roxo e azul: laranja, amarelo e vermelho já são do status. Cartão desatualizado não mostra atividade.

@@ -80,13 +80,14 @@ final class MultiAccountTests: XCTestCase {
         func summary(_ extras: Bool?) -> [String] {
             WorkerReading.Account.fitVariants(list, extras: extras).map { "\($0.compact ? "c" : "d"):\($0.accounts.map(\.id!).joined(separator: "+"))" }
         }
-        XCTAssertEqual(summary(nil), ["d:claude+claude:desktop+codex", "c:claude+claude:desktop+codex", "c:claude+codex", "c:claude", "c:"])
-        XCTAssertEqual(summary(true), ["d:claude+claude:desktop+codex", "c:claude+claude:desktop+codex"], "com a conta a mais: duas linhas e compacta")
-        XCTAssertEqual(summary(false), ["d:claude+codex", "c:claude+codex", "c:claude", "c:"], "sem a conta a mais: duas linhas, compacta e depois cortes")
-        // Sem conta a mais, a primeira forma é a de hoje (duas linhas) e o corte vem depois da compacta.
+        let all = "claude+claude:desktop+codex"
+        XCTAssertEqual(summary(nil), ["d:" + all, "d:" + all, "d:" + all, "c:" + all, "c:claude+codex", "c:claude", "c:"], "duas linhas com 2, 1 e 0 pt entre contas, compacta e só então cortes")
+        XCTAssertEqual(summary(true), ["d:" + all, "d:" + all, "d:" + all, "c:" + all], "com a conta a mais: as formas cheias e a compacta")
+        XCTAssertEqual(summary(false), ["d:claude+codex", "d:claude+codex", "d:claude+codex", "c:claude+codex", "c:claude", "c:"])
         let plain = WorkerReading.Account.fitVariants([a("claude", "claude"), a("codex", "codex")])
-        XCTAssertEqual(plain.map(\.compact), [false, true, true, true])
-        XCTAssertEqual(plain.map { $0.accounts.count }, [2, 2, 1, 0])
+        XCTAssertEqual(plain.map(\.compact), [false, false, false, true, true, true])
+        XCTAssertEqual(plain.map { $0.accounts.count }, [2, 2, 2, 2, 1, 0])
+        XCTAssertEqual(plain.map(\.spacing), [2, 1, 0, 0, 0, 0])
     }
 
     func testCodexPlanNamesFollowTheCodexClient() throws {

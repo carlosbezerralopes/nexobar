@@ -420,10 +420,9 @@ public enum WorkersTelemetry {
         f.append(WorkerFormat.uptime(r.uptime_s))
         for account in w.visibleAccounts {
             let dimmed = stale || WorkerFormat.aiStale(account, now: now)
-            let quotas = account.accountWindows.isEmpty ? (account.erro ?? WorkerFormat.missing)
-                : WorkerFormat.aiQuotas(account, now: now).map { "\($0.text)/\($0.level)" }.joined(separator: ",")
-            let model = WorkerFormat.aiModelQuota(account, now: now).map { "\($0.text)/\($0.level)" } ?? "-"
-            f.append("ia:\(account.cliente ?? "-")|\(account.id ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(dimmed)|\(quotas)|\(model)|\(account.sessoes ?? -1)")
+            let lines = WorkerFormat.accountLines(account, now: now)
+            let state = account.accountWindows.isEmpty ? (account.erro ?? WorkerFormat.missing) : lines.signature
+            f.append("ia:\(account.cliente ?? "-")|\(account.id ?? "-")|\(account.plano ?? "-")|\(account.conta ?? "-")|\(account.isDesktop)|\(dimmed)|\(state)")
         }
         return f.joined(separator: "\u{1}")
     }
@@ -749,7 +748,7 @@ public enum WorkerFormat {
     }
 
     /// Janela de conta, como as da barra: sessão (ou principal) primeiro, semanal (ou secundária) depois.
-    private static func accountSlot(_ w: WorkerReading.QuotaWindow) -> Int? {
+    static func accountSlot(_ w: WorkerReading.QuotaWindow) -> Int? {
         switch windowLabel(w) {
         case "5h", "princ": return 0
         case "sem", "sec": return 1
