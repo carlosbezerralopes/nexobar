@@ -70,7 +70,7 @@ final class MacTelemetry: @unchecked Sendable {
         ]
         result["claude_sessoes"] = processes.claude?.total
         result["uptime_s"] = Self.bootTime().flatMap { Self.uptimeSeconds(boot: $0, now: now) }
-        result["ia"] = ia(hardware.ai, sessions: processes.claude)
+        result["ia"] = ia(hardware.ai, sessions: processes.claude, others: processes.others)
         return result
     }
 
@@ -85,7 +85,7 @@ final class MacTelemetry: @unchecked Sendable {
     /// Bloco `ia` (esquema v1) a partir das leituras da barra. Rótulos só de fontes não secretas: conta do Claude pelo
     /// `~/.claude.json` (`oauthAccount`); plano do Kiro e do Codex pela própria consulta. Codex, Kiro e Antigravity ficam
     /// sem conta: obtê-la exigiria consulta nova ou arquivo de token.
-    func ia(_ readings: [IndicatorReading], sessions: ClaudeSessions? = nil) -> [String: Any] {
+    func ia(_ readings: [IndicatorReading], sessions: ClaudeSessions? = nil, others: OtherAISessions = OtherAISessions()) -> [String: Any] {
         var contas: [[String: Any]] = []
         for id in Self.aiClients {
             guard let current = readings.first(where: { $0.id == id }) else { lastGood[id] = nil; continue }
@@ -121,6 +121,10 @@ final class MacTelemetry: @unchecked Sendable {
             for index in contas.indices {
                 if let id = contas[index]["id"] as? String, contas[index]["cliente"] as? String == "claude", let n = counts[id] { contas[index]["sessoes"] = n }
             }
+        }
+        // Codex, Kiro e Antigravity: a contagem vai para a primeira (a principal) conta do cliente. Ausente quando a leitura falhou.
+        for (client, count) in [("codex", others.codex), ("kiro", others.kiro), ("antigravity", others.antigravity)] {
+            if let count, let index = contas.firstIndex(where: { $0["cliente"] as? String == client }) { contas[index]["sessoes"] = count }
         }
         return ["v": 1, "contas": contas]
     }
@@ -273,19 +277,21 @@ final class MacTelemetry: @unchecked Sendable {
         (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? ProcessInfo.processInfo.hostName
     }
 
-    /// Três processos com mais CPU (% do `ps`, em que 100% é um núcleo) e sessões do Claude Code, como no coletor dos workers.
-    /// As sessões vêm do caminho do executável (`comm`, com o caminho inteiro e os espaços) e só olham o primeiro argumento.
-    static func processes() -> (top: [[String: Any]], claude: ClaudeSessions?) {
+    /// Três processos com mais CPU (% do `ps`, em que 100% é um núcleo) e as sessões abertas dos clientes de IA, como no coletor dos workers.
+    /// As sessões vêm do caminho do executável (`comm`, com o caminho inteiro e os espaços) e do subcomando; só processos do usuário atual.
+    static func processes() -> (top: [[String: Any]], claude: ClaudeSessions?, others: OtherAISessions) {
         let top = run(["-Aceo", "pid=,pcpu=,rss=,comm="]).map(parseTop) ?? []
-        let claude: ClaudeSessions? = {
-            guard let paths = run(["-Ao", "pid=,comm="]), let args = run(["-Ao", "pid=,args="]) else { return nil }
-            return countClaude(joinProcesses(paths: paths, args: args))
-        }()
-        return (top, claude)
+        guard let paths = run(["-Ao", "pid=,comm="]), let args = run(["-Ao", "pid=,args="]), let owners = run(["-Ao", "pid=,ppid=,uid="]) else {
+            return (top, nil, OtherAISessions())
+        }
+        let list = joinProcesses(paths: paths, args: args, owners: owners)
+        let others = AISessionClassifier.count(list, ownPID: getpid(), userID: getuid(), openFiles: AISessionClassifier.openFilePaths(of:))
+        return (top, countClaude(list), others)
     }
 
-    /// Une as saídas `pid= comm=` e `pid= args=` do `ps` pelo pid.
-    static func joinProcesses(paths: String, args: String) -> [ClaudeProcess] {
+    /// Une as saídas `pid= comm=` e `pid= args=` do `ps` pelo pid. Com `owners` (`pid= ppid= uid=`), preenche pai e dono e descarta o
+    /// processo sem dono conhecido ou de outro usuário.
+    static func joinProcesses(paths: String, args: String, owners: String? = nil) -> [ClaudeProcess] {
         func parse(_ output: String) -> [Int: String] {
             var map: [Int: String] = [:]
             for line in output.split(separator: "\n") {
@@ -296,7 +302,20 @@ final class MacTelemetry: @unchecked Sendable {
             return map
         }
         let argsByPid = parse(args)
-        return parse(paths).compactMap { pid, path in argsByPid[pid].map { ClaudeProcess(path: path, args: $0) } }
+        var ownersByPid: [Int: (ppid: Int32, uid: UInt32)] = [:]
+        for (pid, rest) in parse(owners ?? "") {
+            let fields = rest.split(separator: " ")
+            if fields.count == 2, let ppid = Int32(fields[0]), let uid = UInt32(fields[1]) { ownersByPid[pid] = (ppid, uid) }
+        }
+        return parse(paths).compactMap { pid, path in
+            guard let args = argsByPid[pid] else { return nil }
+            var process = ClaudeProcess(path: path, args: args, pid: Int32(truncatingIfNeeded: pid))
+            if owners != nil {
+                guard let owner = ownersByPid[pid], owner.uid == getuid() else { return nil }
+                process.ppid = owner.ppid; process.uid = owner.uid
+            }
+            return process
+        }
     }
 
     /// Segundos desde o boot; nil se o relógio estiver antes do boot.
@@ -417,16 +436,4 @@ struct ClaudeSessions: Equatable {
     var cli: Int
     var desktop: Int
     var total: Int { cli + desktop }
-}
-
-/// Um processo do `ps`: caminho do executável (`comm`) e linha de comando inteira (`args`).
-struct ClaudeProcess: Equatable {
-    var path: String
-    var args: String
-
-    /// Primeiro argumento depois do executável; o caminho pode ter espaços, então tira o prefixo quando `args` o repete.
-    var firstArgument: String? {
-        let rest = args.hasPrefix(path) ? args.dropFirst(path.count) : args.drop(while: { $0 != " " })
-        return rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init)
-    }
 }

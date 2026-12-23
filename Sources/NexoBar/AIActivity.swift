@@ -289,17 +289,7 @@ extension AIActivity {
     }
 
     static func openGrokSessions(of pid: Int32, under root: URL) -> [URL] {
-        let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-        guard size > 0 else { return [] }
-        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: min(4096, Int(size) / MemoryLayout<proc_fdinfo>.stride + 8))
-        let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, Int32(fds.count * MemoryLayout<proc_fdinfo>.stride))
-        guard bytes > 0 else { return [] }
-        return fds.prefix(min(fds.count, Int(bytes) / MemoryLayout<proc_fdinfo>.stride)).compactMap { fd in
-            guard fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) else { return nil }
-            var info = vnode_fdinfowithpath()
-            let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
-            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { return nil }
-            let path = withUnsafePointer(to: &info.pvip.vip_path) { $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) } }
+        (AISessionClassifier.openFilePaths(of: pid) ?? []).compactMap { path in
             let url = URL(fileURLWithPath: path)
             guard path.hasSuffix("/events.jsonl"), contains(url, under: root) else { return nil }
             return url.deletingLastPathComponent()
