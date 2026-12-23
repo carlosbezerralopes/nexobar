@@ -60,7 +60,7 @@ Cada widget dos workers tem a própria lista de máquinas. Clique com o botão d
 | Extragrande | [1] | [2] | [3] | [4] |
 | Extragrande vertical | [1] | [1, 1] | [1, 1, 1] | [1, 1, 1, 1] |
 
-  - **Largo** (largura de dois cartões do grande ou mais): no médio com uma máquina, a linha da CPU ganha o load e a da RAM, o swap. Fora do médio, o cartão largo é o do extragrande vertical: desligamento no cabeçalho e contas de IA à direita das métricas.
+  - **Largo** (largura de dois cartões do grande ou mais): no médio com uma máquina, a linha da CPU ganha o load e a da RAM, o swap. Fora do médio, o cartão largo é o do extragrande vertical, em duas colunas meio a meio: à esquerda o nome, a bolinha, o desligamento, o status ("desconectado", "desatualizado"), o ícone de atividade no fim da linha do nome, as métricas e o rodapé; à direita, do topo do cartão, o divisor e as seções (contas de IA, volumes, quem está usando). A escolha da forma curta do desligamento mede a largura da coluna da esquerda, e a altura que o nome deixa vai para a coluna da direita (linha do modelo, mais pessoas). Os cartões sem coluna não mudam.
   - **Alto** (altura de dois cartões do grande ou mais): até três processos (cedem altura, como acima) e a linha da VRAM. Se também é estreito, as contas de IA ficam abaixo das métricas, como no extragrande horizontal.
   - No grande com três máquinas, o terceiro cartão ocupa a largura inteira da segunda linha, sem buraco. Nenhum dado novo é lido: só aparecem linhas que o cartão já tinha em outro tamanho.
 

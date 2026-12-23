@@ -167,43 +167,63 @@ struct WorkerCard: View {
         }
     }
 
+    /// Nome, bolinha, status e ícone de atividade. Extragrande vertical: o desligamento sobe para o cabeçalho e não trunca. Se não
+    /// couber com o apelido inteiro, tenta a forma curta ("até 03:00", "às 16:51"), depois só o horário ("03:00"; o ícone power já diz o
+    /// que é) e, por último, o apelido trunca no meio. Nas próximas 24 h o horário não leva dd/MM. Com coluna, a largura é a da
+    /// coluna da esquerda.
+    @ViewBuilder private var headerBlock: some View {
+        let headerOff = shutdownInHeader ? WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now, next24h: true) : nil
+        let headerShort = shutdownInHeader ? WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now, short: true, next24h: true) : nil
+        let headerBare = headerShort.map { $0.split(separator: " ", maxSplits: 1).dropFirst().joined() }
+        if shutdownInHeader {
+            ViewThatFits(in: .horizontal) {
+                header(off: headerOff, fixedName: true)
+                header(off: headerShort, fixedName: true)
+                header(off: headerBare, fixedName: true)
+                header(off: headerBare, fixedName: false)
+            }
+        } else {
+            // Sem desligamento no cabeçalho, as alternativas são iguais: não há o que medir.
+            header(off: nil, fixedName: false)
+        }
+        if let statusText {
+            Text(statusText).font(.system(size: 9, weight: .medium)).foregroundStyle(stateTextColor).lineLimit(1)
+        }
+    }
+
+    /// Cartão com coluna: à esquerda nome, status e métricas; à direita as seções, do topo do cartão ao fim.
+    private var columnsBody: some View {
+        AIColumnLayout {
+            VStack(alignment: .leading, spacing: 2) {
+                headerBlock
+                if splitsDisks {
+                    metricsAndFooter
+                } else {
+                    content
+                    Spacer(minLength: 0)
+                    footer
+                }
+            }
+            column(divider: .leading)
+        }
+    }
+
     var body: some View {
+        if aiColumn {
+            columnsBody
+                .padding(7)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.background.opacity(0.35)))
+                .overlay { if let highlight { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(highlight, lineWidth: 1) } }
+        } else {
+            rowsBody
+        }
+    }
+
+    private var rowsBody: some View {
         VStack(alignment: .leading, spacing: 2) {
-            // Extragrande vertical: o desligamento sobe para o cabeçalho e não trunca. Se não couber com o apelido inteiro, tenta a forma curta
-            // ("até 03:00", "às 16:51"), depois só o horário ("03:00"; o ícone power já diz o que é) e, por último, o apelido trunca
-            // no meio. Nas próximas 24 h o horário não leva dd/MM.
-            let headerOff = shutdownInHeader ? WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now, next24h: true) : nil
-            let headerShort = shutdownInHeader ? WorkerFormat.shutdown(id: worker.id, fila: reading?.fila, now: now, short: true, next24h: true) : nil
-            let headerBare = headerShort.map { $0.split(separator: " ", maxSplits: 1).dropFirst().joined() }
-            if shutdownInHeader {
-                ViewThatFits(in: .horizontal) {
-                    header(off: headerOff, fixedName: true)
-                    header(off: headerShort, fixedName: true)
-                    header(off: headerBare, fixedName: true)
-                    header(off: headerBare, fixedName: false)
-                }
-            } else {
-                // Sem desligamento no cabeçalho, as alternativas são iguais: não há o que medir.
-                header(off: nil, fixedName: false)
-            }
-            if let statusText {
-                Text(statusText).font(.system(size: 9, weight: .medium)).foregroundStyle(stateTextColor).lineLimit(1)
-            }
-            if aiColumn {
-                // Cabeçalho e status ficam na largura inteira; só o corpo se divide.
-                AIColumnLayout {
-                    if splitsDisks {
-                        metricsAndFooter
-                    } else {
-                        VStack(alignment: .leading, spacing: 2) {
-                            content
-                            Spacer(minLength: 0)
-                            footer
-                        }
-                    }
-                    column(divider: .leading)
-                }
-            } else if aiBelow {
+            headerBlock
+            if aiBelow {
                 // Sem Spacer: a seção, de prioridade menor, fica com a sobra da altura depois das métricas e do rodapé.
                 content
                 column(divider: .top)
