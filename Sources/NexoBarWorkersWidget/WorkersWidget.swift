@@ -296,7 +296,7 @@ struct WorkerCard: View {
     /// quantidade de pessoas se adapta à altura (as demais viram "mais N"); sem espaço para a tabela, três linhas compactas; sem
     /// espaço nenhum, a seção some.
     private var usersBlock: some View {
-        let model = UserTable.make(reading ?? .empty)
+        let model = UserTable.make(reading ?? .empty, colors: worker.userColors)
         let window = UserRanking.windowText(reading?.usuarios?.janela_s)
         return ViewThatFits(in: .vertical) {
             ForEach(UserTable.cardShownCounts(peopleCount: model.people.count), id: \.self) { shown in

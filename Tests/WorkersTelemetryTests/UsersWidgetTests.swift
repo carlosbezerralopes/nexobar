@@ -62,21 +62,16 @@ final class UsersWidgetTests: XCTestCase {
         XCTAssertEqual(noTotal.people.map(\.name), ["b", "a"])
     }
 
-    func testColorIndexIsAlphabeticalAmongAllPeopleInTheReading() {
-        let model = UserTable.make(reading([
-            item("carla", cpu: 50), item("ana", cpu: 1), item("zeca", cpu: 20), item("bia", ram: 500),
-            item("silenciosa"), // sem valor: não tem linha, mas conta para o índice
-            item("contêineres", "conteineres", cpu: 3),
-        ]))
-        XCTAssertEqual(model.people.map(\.name), ["carla", "zeca", "bia", "ana"])
-        XCTAssertEqual(model.people.map(\.colorIndex), [2, 4, 1, 0], "ana 0, bia 1, carla 2, silenciosa 3, zeca 4")
+    func testColorComesFromTheStoredMapAndMissingMeansNeutral() {
+        let items = [item("carla", cpu: 50), item("ana", cpu: 1), item("zeca", cpu: 20), item("contêineres", "conteineres", cpu: 3)]
+        let model = UserTable.make(reading(items), colors: ["ana": 0, "zeca": 4])
+        XCTAssertEqual(model.people.map(\.name), ["carla", "zeca", "ana"])
+        XCTAssertEqual(model.people.map(\.colorIndex), [nil, 4, 0], "carla sem cor guardada: neutra, não a posição alfabética")
         XCTAssertNil(model.machine[0].colorIndex)
+        XCTAssertEqual(UserTable.make(reading(items)).people.map(\.colorIndex), [nil, nil, nil], "sem arquivo, todos neutros")
         XCTAssertEqual(UserPalette.hex(index: 2, dark: false), "#00b894"); XCTAssertEqual(UserPalette.hex(index: 2, dark: true), "#00a888")
         XCTAssertEqual(UserPalette.hex(index: 7, dark: false), UserPalette.neutralLight, "da oitava em diante, cinza")
         XCTAssertEqual(UserPalette.hex(index: nil, dark: true), UserPalette.neutralDark)
-        // A cor não muda quando alguém some: a mesma pessoa, a mesma cor.
-        let fewer = UserTable.make(reading([item("carla", cpu: 50), item("zeca", cpu: 20)]))
-        XCTAssertEqual(fewer.people.map(\.colorIndex), [0, 1], "o índice é entre quem aparece na leitura")
     }
 
     func testBelowMinimumsIsMissingAndPersonWithoutAnyValueHasNoRow() {

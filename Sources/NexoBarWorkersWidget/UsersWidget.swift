@@ -160,7 +160,7 @@ struct UsersBoard: View {
     private var theme: UsersTheme { UsersTheme(dark: scheme == .dark) }
     private var reading: WorkerReading? { worker.reading }
     private var status: UsersStatus { UsersStatus.of(worker, now: now) }
-    private var model: UserTable.Model { UserTable.make(reading ?? .empty) }
+    private var model: UserTable.Model { UserTable.make(reading ?? .empty, colors: worker.userColors) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: layout.gap) {

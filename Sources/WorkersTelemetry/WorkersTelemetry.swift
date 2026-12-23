@@ -230,6 +230,8 @@ public struct WorkerSnapshot: Equatable, Sendable, Identifiable {
     public var waking = false
     /// Contas de IA que o widget esconde neste PC, escolhidas ao clicar no cartão. Filtro de exibição: a leitura não muda.
     public var hiddenAccounts: Set<String> = []
+    /// Cor fixa de cada pessoa desta máquina (nome → índice da paleta), do `cores-usuarios.json`; pessoa fora do mapa é neutra.
+    public var userColors: [String: Int] = [:]
 
     /// Contas da leitura menos as ocultas, na ordem do coletor.
     public var visibleAccounts: [WorkerReading.Account] {
@@ -294,14 +296,15 @@ public enum WorkersTelemetry {
     /// Workers do coletor e o Mac, gravado pelo NexoBar no mesmo formato.
     public static func loadAll(workers: URL = defaultDirectory, app: URL = appDirectory, now: Date = Date()) -> [WorkerSnapshot] {
         let waking = WakeMarks.load(directory: app, now: now)
+        let colors = UserColorBook.load(directory: app)
         return (load(directory: workers).filter { $0.id != macID } + load(directory: app).filter { $0.id == macID })
-            .map { var w = $0; w.waking = waking.contains(w.id); return w }
+            .map { var w = $0; w.waking = waking.contains(w.id); w.userColors = colors.colors(for: w.id); return w }
     }
 
     public static func load(directory: URL = defaultDirectory) -> [WorkerSnapshot] {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         var ids = Set<String>()
-        for file in files where file.hasSuffix(".json") && file != WidgetLayoutConfig.fileName && file != WakeMarks.fileName {
+        for file in files where file.hasSuffix(".json") && file != WidgetLayoutConfig.fileName && file != WakeMarks.fileName && file != UserColorBook.fileName {
             ids.insert(file.hasSuffix(".estado.json") ? String(file.dropLast(12)) : String(file.dropLast(5)))
         }
         let decoder = JSONDecoder()
@@ -336,7 +339,7 @@ public enum WorkersTelemetry {
         for directory in [workers, app] {
             let files = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
             for name in files {
-                if name.hasSuffix(".estado.json") || name == WidgetLayoutConfig.fileName || name == WakeMarks.fileName {
+                if name.hasSuffix(".estado.json") || name == WidgetLayoutConfig.fileName || name == WakeMarks.fileName || name == UserColorBook.fileName {
                     let attributes = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(name).path)
                     let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
                     structural.append("\(name)@\(date)")
@@ -403,7 +406,7 @@ public enum WorkersTelemetry {
         var f = ["sec:" + w.columnSections.map(\.rawValue).joined(separator: ",")]
         if let users = r.usuarios {
             f.append("usr:\(UserRanking.windowText(users.janela_s) ?? "-")")
-            f.append(UserTable.signature(UserTable.make(r)))
+            f.append(UserTable.signature(UserTable.make(r, colors: w.userColors)))
         }
         if let volumes = r.volumes {
             f.append("vol:" + volumes.map { "\($0.nome)=\(WorkerFormat.volumeSpace($0))|\(WorkerFormat.volumeShort($0))|\(stale ? "-" : "\(QuotaLevel(volumePercent: $0.usedPercent))")" }.joined(separator: ","))

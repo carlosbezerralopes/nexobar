@@ -43,6 +43,8 @@ final class WorkersWidgetReloader {
         queue.async {
             try? mac.write(hardware: snapshot, now: Date())
             let now = Date()
+            // Cor fixa por pessoa: o app atribui e grava (só quando há pessoa nova ou a data tem mais de um dia); a extensão só lê.
+            UserColorBook.sync(workers: WorkersTelemetry.loadAll(now: now), now: now)
             let signatures = WorkersTelemetry.signatures(now: now)
             Task { @MainActor in
                 self.writing = false

@@ -63,7 +63,7 @@ public enum UserTable {
         public var name: String
         /// Contêineres e sistema ("Da máquina").
         public var isMachine: Bool
-        /// Índice de cor da pessoa; nil na linha da máquina.
+        /// Índice de cor da pessoa; nil na linha da máquina e na pessoa sem cor guardada (neutra).
         public var colorIndex: Int?
         /// Valores já filtrados pelos mínimos de `UserRanking`: nil é "—".
         public var cpu: Double?, memoryMB: Double?, disk: Double?
@@ -108,18 +108,15 @@ public enum UserTable {
     }
 
     /// Monta a tabela da leitura.
-    /// - Entra a pessoa com ao menos um valor acima dos mínimos; quem só tem "—" não ganha linha. O índice de cor, porém, conta
-    ///   todas as pessoas da leitura (também as que não têm linha e as que viram "mais N"), em ordem alfabética sem diferenciar
-    ///   maiúsculas, depois exata: a cor não muda quando a tabela encolhe.
+    /// - Entra a pessoa com ao menos um valor acima dos mínimos; quem só tem "—" não ganha linha.
+    /// - A cor vem de `colors` (`UserColorBook`, nome → índice, gravado pelo app); sem cor guardada, a pessoa é neutra.
     /// - Ordem: soma das frações da máquina, CPU/100 + memória/RAM total, da maior para a menor; empate pelo nome. Sem o total
     ///   de RAM na leitura, a fração da memória usa a soma da memória de todos os itens.
-    public static func make(_ reading: WorkerReading) -> Model {
+    public static func make(_ reading: WorkerReading, colors: [String: Int] = [:]) -> Model {
         let items = reading.usuarios?.itens ?? []
         let personItems = items.filter { !$0.isSecondary }
-        let colorOrder = personItems.map(\.nome).sorted(by: nameLess)
-        func color(_ name: String) -> Int? { colorOrder.firstIndex(of: name) }
         func row(_ u: WorkerReading.UserUsage, machine: Bool) -> Row? {
-            let r = Row(name: u.nome, isMachine: machine, colorIndex: machine ? nil : color(u.nome),
+            let r = Row(name: u.nome, isMachine: machine, colorIndex: machine ? nil : colors[u.nome],
                         cpu: UserRanking.value(u, .cpu), memoryMB: UserRanking.value(u, .memory), disk: UserRanking.value(u, .disk))
             return r.cpu != nil || r.memoryMB != nil || r.disk != nil ? r : nil
         }
@@ -247,7 +244,7 @@ extension UsersWidget {
         let s = UsageStats.make(r), status = UsersStatus.of(w, now: now)
         return ["usr", w.id, w.displayName, "\(status.tone)", status.text ?? "-", s.cpu, s.load, s.memory, s.memoryTotal, s.disk, s.diskFree,
                 UserRanking.windowText(r.usuarios?.janela_s) ?? "-", WorkerFormat.time(w.sampledAt), uptimeText(r) ?? "-",
-                UserTable.signature(UserTable.make(r))].joined(separator: "\u{1}")
+                UserTable.signature(UserTable.make(r, colors: w.userColors))].joined(separator: "\u{1}")
     }
 }
 
