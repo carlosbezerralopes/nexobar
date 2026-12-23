@@ -30,6 +30,53 @@ final class ClaudeUsageParserTests: XCTestCase {
         XCTAssertEqual(reading.sampledAt, now)
     }
 
+    /// Claude Code 2.1.357 acrescenta ` · <texto>` ao título ("Current week (all models) · Up to 2x").
+    private let panelWithSuffix = """
+    Current session · Up to 2x
+    40% 40% used
+    Resets 12:50pm (America/Fortaleza)
+    Current week (all models) · Up to 2x
+    42% 42% used
+    Resets Oct 28 at 1pm (America/Fortaleza) · day 7 of 7
+    Current week (Fable) · Up to 2x
+    7% 7% used
+    Resets Oct 28 at 1pm (America/Fortaleza)
+    What's contributing to your limits usage?
+    Context 99% used
+    """
+
+    func testTitleSuffixIsAcceptedAndNeverEntersNameOrId() throws {
+        let reading = try ClaudeUsageParser.parse(panelWithSuffix, now: now)
+        XCTAssertEqual(reading.value, "40%")
+        XCTAssertEqual(reading.windows.map(\.id), ["session", "weekly_all", "weekly_model_fable"])
+        XCTAssertEqual(reading.windows.map(\.name), ["Sessão", "Semanal", "Semanal · Fable"])
+        XCTAssertEqual(reading.windows.map(\.usedPercent), [40, 42, 7])
+        XCTAssertEqual(reading.windows[1].resetsAt, date("2026-10-28T16:00:00Z"), "a linha Resets com · day 7 of 7 continua lida")
+        // Com e sem sufixo, a leitura é a mesma.
+        let plain = try ClaudeUsageParser.parse(panelWithSuffix.replacingOccurrences(of: " · Up to 2x", with: ""), now: now)
+        XCTAssertEqual(reading.windows, plain.windows)
+    }
+
+    func testSuffixOnlyOnTheGeneralWeeklyTitleAndWeeklyOnlyPlan() throws {
+        let reading = try ClaudeUsageParser.parse("Current week (all models) · Up to 2x\n0% used", now: now)
+        XCTAssertEqual(reading.windows.map(\.id), ["weekly_all"])
+        XCTAssertEqual(reading.value, "0%")
+        let withSession = try ClaudeUsageParser.parse("Current session\n10% used\nCurrent week (all models) · Up to 2x\n20% used", now: now)
+        XCTAssertEqual(withSession.windows.map(\.usedPercent), [10, 20])
+        XCTAssertEqual(try ClaudeUsageParser.parse("Current week (Opus) · 2x\n12.5% used", now: now).windows[0].id, "weekly_model_opus")
+    }
+
+    func testPresentButUnreadableGeneralWeeklySectionIsAnError() {
+        for title in ["Current week (all models)", "Current week (all models) · Up to 2x"] {
+            XCTAssertThrowsError(try ClaudeUsageParser.parse("Current session\n40% used\n\(title)\nResets Oct 28 at 1pm (America/Fortaleza)", now: now), title) {
+                XCTAssertEqual($0 as? AIReadError, .malformed)
+            }
+            XCTAssertThrowsError(try ClaudeUsageParser.parse("Current session\n40% used\n\(title)\nsem percentual", now: now), title)
+        }
+        // Sessão ou modelo sem percentual continuam sendo pulados.
+        XCTAssertNoThrow(try ClaudeUsageParser.parse("Current session\nResets 12:50pm (America/Fortaleza)\nCurrent week (all models)\n20% used", now: now))
+    }
+
     func testWeeklyOnlyHasOneRealWindowAndHeadline() throws {
         let reading = try ClaudeUsageParser.parse("Current week (all models)\n0% used", now: now)
         XCTAssertEqual(reading.windows.count, 1)
