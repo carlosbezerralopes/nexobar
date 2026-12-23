@@ -123,7 +123,8 @@ final class MacAIAccountsTests: XCTestCase {
         let ia = try decode(MacTelemetry(home: home).ia([codex]))
         XCTAssertEqual(ia.contas.first?.janelas, [.init(id: "primary", nome: "Principal", uso: 9), .init(id: "weekly", nome: "Semanal", uso: 4)])
         // Sem rótulo, a principal continua antes da semanal.
-        XCTAssertEqual(WorkerFormat.aiWindows(try XCTUnwrap(ia.contas.first), now: now), "9%  4%")
+        let lines = WorkerFormat.accountLines(try XCTUnwrap(ia.contas.first), now: now)
+        XCTAssertEqual([lines.five?.percent, lines.main?.percent], ["9%", "4%"])
     }
 
     func testCodexPlanComesFromTheSameRateLimitsResponse() throws {

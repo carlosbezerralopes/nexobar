@@ -14,42 +14,45 @@ final class ModelQuotaTests: XCTestCase {
 
     func testModelWindowNeverTakesThePlaceOfTheGeneralQuota() {
         let fable = WorkerReading.QuotaWindow(id: "weekly_fable", nome: "Semanal · Fable", uso: 17, reset: reset(62880), escopo: "modelo")
-        let account = claude(general + [fable])
-        XCTAssertEqual(WorkerFormat.aiWindows(account, now: now), "28%·1h14m  84%·17h28m")
-        XCTAssertEqual(WorkerFormat.aiModelQuota(account, now: now), .init(text: "fable 17%·17h28m", level: .normal))
-        // Antes do modelo, no array, não muda nada: o modelo não vai ao slot semanal.
-        XCTAssertEqual(WorkerFormat.aiWindows(claude([fable] + general), now: now), "28%·1h14m  84%·17h28m")
+        for account in [claude(general + [fable]), claude([fable] + general)] {
+            let lines = WorkerFormat.accountLines(account, now: now)
+            XCTAssertEqual([lines.five?.percent, lines.five?.time, lines.main?.percent, lines.main?.time], ["28%", "1h14m", "84%", "17h28m"], "a ordem no array não muda nada")
+            XCTAssertEqual([lines.model?.label, lines.model?.percent], ["fable", "17%"])
+            XCTAssertNil(lines.model?.time, "mesma renovação da semanal: sem tempo do modelo")
+        }
     }
 
-    func testAccountWithOnlyModelWindowsShowsDashAndKeepsTheModelLine() {
+    func testAccountWithOnlyModelWindowsHasNoMainLimit() {
         let only = claude([.init(id: "weekly_fable", uso: 17, reset: reset(62880), escopo: "modelo")])
-        XCTAssertEqual(WorkerFormat.aiWindows(only, now: now), "—")
+        let lines = WorkerFormat.accountLines(only, now: now)
+        XCTAssertNil(lines.main, "a tela mostra — e o modelo ao lado")
         XCTAssertTrue(only.accountWindows.isEmpty)
-        XCTAssertEqual(WorkerFormat.aiModelQuota(only, now: now)?.text, "fable 17%·17h28m")
+        XCTAssertEqual([lines.model?.label, lines.model?.percent, lines.model?.time], ["fable", "17%", "17h"])
         // Sem escopo, o id `weekly_<modelo>` basta; `weekly_all` é da conta.
-        XCTAssertEqual(WorkerFormat.aiWindows(claude([.init(id: "weekly_sonnet", uso: 9), .init(id: "weekly_all", uso: 40)]), now: now), "40%")
+        let sonnet = WorkerFormat.accountLines(claude([.init(id: "weekly_sonnet", uso: 9), .init(id: "weekly_all", uso: 40)]), now: now)
+        XCTAssertEqual([sonnet.main?.percent, sonnet.model?.label], ["40%", "sonnet"])
     }
 
     func testOnlyTheModelWithTheHighestUseIsShownWithAlertColors() {
         let account = claude(general + [.init(id: "weekly_sonnet", uso: 40, escopo: "modelo"), .init(id: "weekly_opus", uso: 96, escopo: "modelo"),
                                          .init(id: "weekly_haiku", uso: 96, escopo: "modelo")])
-        let model = WorkerFormat.aiModelQuota(account, now: now)
-        XCTAssertEqual(model?.text, "haiku 96%", "empate pelo id; sem reset, sem tempo")
+        let model = WorkerFormat.accountLines(account, now: now).model
+        XCTAssertEqual([model?.label, model?.percent], ["haiku", "96%"], "empate pelo id")
+        XCTAssertNil(model?.time, "sem reset, sem tempo")
         XCTAssertEqual(model?.level, .critical)
-        XCTAssertEqual(WorkerFormat.aiModelQuota(claude([.init(id: "weekly_a", uso: 80, escopo: "modelo")]), now: now)?.level, .warning)
-        XCTAssertNil(WorkerFormat.aiModelQuota(claude(general + [.init(id: "weekly_x", uso: nil, escopo: "modelo")]), now: now), "uso ausente não é zero")
-        XCTAssertNil(WorkerFormat.aiModelQuota(claude(general), now: now))
+        XCTAssertEqual(WorkerFormat.accountLines(claude([.init(id: "weekly_a", uso: 80, escopo: "modelo")]), now: now).model?.level, .warning)
+        XCTAssertNil(WorkerFormat.accountLines(claude(general + [.init(id: "weekly_x", uso: nil, escopo: "modelo")]), now: now).model, "uso ausente não é zero")
+        XCTAssertNil(WorkerFormat.accountLines(claude(general), now: now).model)
     }
 
     func testOtherClientsKeepTheirWindowsAndCodexFollowsTheSameRule() {
-        let kiro = WorkerReading.Account(cliente: "kiro", janelas: [.init(id: "credits", uso: 40), .init(id: "bonus", uso: 5)])
-        XCTAssertEqual(WorkerFormat.aiWindows(kiro, now: now), "40%  bônus 5%", "Kiro: créditos sem rótulo, bônus com")
-        XCTAssertNil(WorkerFormat.aiModelQuota(kiro, now: now))
+        let kiro = WorkerFormat.accountLines(WorkerReading.Account(cliente: "kiro", janelas: [.init(id: "credits", uso: 40), .init(id: "bonus", uso: 5)]), now: now)
+        XCTAssertEqual([kiro.main?.percent, kiro.bonus?.label, kiro.bonus?.percent], ["40%", "bônus", "5%"], "Kiro: créditos sem rótulo, bônus com")
+        XCTAssertNil(kiro.model)
         let agy = WorkerReading.Account(cliente: "antigravity", janelas: [.init(id: "session", uso: 47), .init(id: "weekly_gemini", uso: 3)])
-        XCTAssertNil(WorkerFormat.aiModelQuota(agy, now: now))
-        let codex = WorkerReading.Account(cliente: "codex", janelas: [.init(id: "weekly", uso: 22), .init(id: "weekly_gpt-5.1-codex", uso: 9.5, escopo: "modelo")])
-        XCTAssertEqual(WorkerFormat.aiWindows(codex, now: now), "22%")
-        XCTAssertEqual(WorkerFormat.aiModelQuota(codex, now: now)?.text, "gpt-5.1-codex 10%")
+        XCTAssertNil(WorkerFormat.accountLines(agy, now: now).model, "weekly_gemini do Antigravity não é modelo")
+        let codex = WorkerFormat.accountLines(WorkerReading.Account(cliente: "codex", janelas: [.init(id: "weekly", uso: 22), .init(id: "weekly_gpt-5.1-codex", uso: 9.5, escopo: "modelo")]), now: now)
+        XCTAssertEqual([codex.main?.percent, codex.model?.label, codex.model?.percent], ["22%", "gpt-5.1-codex", "10%"])
     }
 
     func testDecodeKeepsScopeAndDropsInvalidScope() throws {

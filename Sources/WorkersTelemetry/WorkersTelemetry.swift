@@ -758,56 +758,6 @@ public enum WorkerFormat {
         }
     }
 
-    /// Um limite da conta: texto ("28%·1h14m") e nível de cor da barra.
-    public struct AIQuota: Equatable, Sendable {
-        public var text: String
-        public var level: QuotaLevel
-        /// Texto para o VoiceOver (por extenso: "créditos 6%·8d10h"); igual a `text` quando não há abreviação.
-        public var spoken: String
-        public init(text: String, level: QuotaLevel, spoken: String? = nil) { self.text = text; self.level = level; self.spoken = spoken ?? text }
-    }
-
-    /// Limites de uma conta no formato da barra do Mac: % usado e tempo detalhado até o reset, sem rótulo ("28%·1h14m").
-    /// Com janelas de conta (sessão e semanal), só elas aparecem, sessão primeiro; sem a de sessão, só a semanal.
-    /// Sem janela de conta (créditos e bônus do Kiro, janela desconhecida), as duas primeiras levam o rótulo curto ("bônus 30%"); a de
-    /// créditos não leva rótulo ("6%·8d10h"), mas o VoiceOver diz "créditos".
-    public static func aiQuotas(_ account: WorkerReading.Account, now: Date) -> [AIQuota] {
-        func quota(_ w: WorkerReading.QuotaWindow, label: String?) -> AIQuota {
-            let time = remaining(reset: w.reset, now: now, detailed: true).map { "·\($0)" } ?? ""
-            let value = quotaPercent(w.uso) + time
-            let isCredits = w.id?.lowercased() == "credits"
-            let shown = isCredits ? nil : label
-            return AIQuota(text: (shown.map { "\($0) " } ?? "") + value, level: QuotaLevel(percent: w.uso),
-                           spoken: ((isCredits ? "créditos" : label).map { "\($0) " } ?? "") + value)
-        }
-        // A cota de um modelo nunca ocupa o lugar da geral: ela tem a sua linha (`aiModelQuota`).
-        let own = account.accountWindows
-        var slots: [Int: WorkerReading.QuotaWindow] = [:]
-        for w in own { if let slot = accountSlot(w), slots[slot] == nil { slots[slot] = w } }
-        if !slots.isEmpty { return slots.keys.sorted().compactMap { slots[$0] }.map { quota($0, label: nil) } }
-        return own.prefix(2).map { quota($0, label: windowLabel($0)) }
-    }
-
-    /// Cota do modelo de maior uso da conta, como "fable 17%·17h28m"; nil sem janela de modelo com uso. Empate pelo id.
-    public static func aiModelQuota(_ account: WorkerReading.Account, now: Date) -> AIQuota? {
-        let ranked = account.modelWindows.filter { $0.uso != nil }
-            .sorted { ($0.uso ?? 0, $1.id ?? "") > ($1.uso ?? 0, $0.id ?? "") }
-        guard let w = ranked.first else { return nil }
-        let time = remaining(reset: w.reset, now: now, detailed: true).map { "·\($0)" } ?? ""
-        return AIQuota(text: "\(WorkerReading.Account.modelLabel(w)) \(quotaPercent(w.uso))\(time)", level: QuotaLevel(percent: w.uso))
-    }
-
-    /// Os limites da conta para o VoiceOver, separados por vírgula ("créditos 6%·8d10h, bônus 30%·4d").
-    public static func aiQuotasSpoken(_ account: WorkerReading.Account, now: Date) -> String {
-        aiQuotas(account, now: now).map(\.spoken).joined(separator: ", ")
-    }
-
-    /// Linha dos limites em texto: "28%·1h14m  100%·1d4h". Sem janelas, "—".
-    public static func aiWindows(_ account: WorkerReading.Account, now: Date) -> String {
-        let parts = aiQuotas(account, now: now).map(\.text)
-        return parts.isEmpty ? missing : parts.joined(separator: "  ")
-    }
-
     /// Nome do cliente para a linha da conta.
     public static func aiClient(_ id: String?) -> String {
         switch id {

@@ -28,15 +28,18 @@ final class KiroAccountTests: XCTestCase {
 
     func testCreditsHaveNoLabelButBonusKeepsIt() throws {
         let onlyCredits = try account("kiro", plano: "Pro", windows: credits)
-        XCTAssertEqual(WorkerFormat.aiQuotas(onlyCredits, now: now).map(\.text), ["6%·8d9h"])
+        let onlyLines = WorkerFormat.accountLines(onlyCredits, now: now)
+        XCTAssertEqual([onlyLines.main?.label, onlyLines.main?.percent, onlyLines.main?.time], [nil, "6%", "8d9h"])
+        XCTAssertNil(onlyLines.bonus)
         let both = try account("kiro", plano: "Pro", windows: credits + "," + bonus)
-        XCTAssertEqual(WorkerFormat.aiQuotas(both, now: now).map(\.text), ["6%·8d9h", "bônus 30%·3d11h"])
+        let bothLines = WorkerFormat.accountLines(both, now: now)
+        XCTAssertEqual([bothLines.main?.percent, bothLines.bonus?.label, bothLines.bonus?.percent, bothLines.bonus?.time], ["6%", "bônus", "30%", "3d"])
     }
 
     func testVoiceOverStillSaysCredits() throws {
         let both = try account("kiro", plano: "Pro", windows: credits + "," + bonus)
-        XCTAssertEqual(WorkerFormat.aiQuotasSpoken(both, now: now), "créditos 6%·8d9h, bônus 30%·3d11h")
+        XCTAssertEqual(WorkerFormat.accountLines(both, now: now).spoken, "créditos 6%·8d9h, bônus 30%·3d")
         let claude = try account("claude", plano: "Max", windows: #"{"id":"session","uso":28,"reset":1800004440}"#)
-        XCTAssertEqual(WorkerFormat.aiQuotasSpoken(claude, now: now), "28%·1h14m")
+        XCTAssertEqual(WorkerFormat.accountLines(claude, now: now).spoken, "5h 28%·1h14m", "a única janela de 5 h vira a principal")
     }
 }

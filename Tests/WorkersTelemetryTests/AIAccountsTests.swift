@@ -88,9 +88,10 @@ final class AIAccountsTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1796166700)
         let claude = try XCTUnwrap(try reading(ia: full).ia?.contas.first)
         // Sem rótulos, com o tempo detalhado da barra: 3300 s → 55m; 333300 s → 3d20h.
-        XCTAssertEqual(WorkerFormat.aiWindows(claude, now: now), "37%·55m  12%·3d20h")
-        XCTAssertEqual(WorkerFormat.aiWindows(.init(cliente: "kiro", janelas: [.init(id: "credits", nome: "Créditos", uso: nil)]), now: now), "—")
-        XCTAssertEqual(WorkerFormat.aiWindows(.init(cliente: "codex"), now: now), "—")
+        let lines = WorkerFormat.accountLines(claude, now: now)
+        XCTAssertEqual([lines.five?.percent, lines.five?.time, lines.main?.percent, lines.main?.time], ["37%", "55m", "12%", "3d20h"])
+        XCTAssertEqual(WorkerFormat.accountLines(.init(cliente: "kiro", janelas: [.init(id: "credits", nome: "Créditos", uso: nil)]), now: now).main?.percent, "—", "uso ausente não é zero")
+        XCTAssertNil(WorkerFormat.accountLines(.init(cliente: "codex"), now: now).main, "sem janela: a tela mostra o erro ou —")
         XCTAssertEqual(WorkerFormat.remaining(reset: now.timeIntervalSince1970 + 7300, now: now), "2h")
         XCTAssertEqual(WorkerFormat.remaining(reset: now.timeIntervalSince1970 + 30, now: now), "<1m")
         XCTAssertEqual(WorkerFormat.remaining(reset: now.timeIntervalSince1970 - 5, now: now), "0m")
@@ -106,16 +107,23 @@ final class AIAccountsTests: XCTestCase {
         let t = now.timeIntervalSince1970
         // Exemplo do pedido: 4440 s → 1h14m; 100800 s → 1d4h.
         let both = WorkerReading.Account(cliente: "claude", janelas: [.init(id: "weekly", uso: 100, reset: t + 100800), .init(id: "session", uso: 28, reset: t + 4440)])
-        XCTAssertEqual(WorkerFormat.aiWindows(both, now: now), "28%·1h14m  100%·1d4h", "sessão primeiro, mesmo fora de ordem")
-        XCTAssertEqual(WorkerFormat.aiQuotas(both, now: now).map(\.level), [.normal, .critical])
-        // Sem janela de sessão: só a semanal, sem separador nem espaço reservado.
+        let lines = WorkerFormat.accountLines(both, now: now)
+        XCTAssertEqual([lines.five?.percent, lines.five?.time, lines.main?.percent, lines.main?.time], ["28%", "1h14m", "100%", "1d4h"], "5 h na linha própria, mesmo fora de ordem")
+        XCTAssertEqual([lines.five?.level, lines.main?.level], [.normal, .critical])
+        // Sem janela de sessão: só a principal, sem linha de 5 h.
         let weekly = WorkerReading.Account(cliente: "codex", janelas: [.init(id: "weekly", nome: "Semanal", uso: 84, reset: t + 90000)])
-        XCTAssertEqual(WorkerFormat.aiWindows(weekly, now: now), "84%·1d1h")
-        XCTAssertEqual(WorkerFormat.aiQuotas(weekly, now: now), [.init(text: "84%·1d1h", level: .warning)])
+        let weeklyLines = WorkerFormat.accountLines(weekly, now: now)
+        XCTAssertNil(weeklyLines.five)
+        XCTAssertEqual([weeklyLines.main?.percent, weeklyLines.main?.time], ["84%", "1d1h"])
+        XCTAssertEqual(weeklyLines.main?.level, .warning)
         // Sem reset, só o %; nome sem id ainda identifica a janela.
-        XCTAssertEqual(WorkerFormat.aiWindows(.init(janelas: [.init(nome: "Semanal", uso: 4), .init(nome: "Sessão", uso: 0.4)]), now: now), "<1%  4%")
-        // Janelas que não são da conta (créditos e bônus do Kiro) mantêm o rótulo curto, menos a de créditos, que fica sem rótulo.
-        XCTAssertEqual(WorkerFormat.aiWindows(.init(cliente: "kiro", janelas: [.init(id: "credits", uso: 40), .init(id: "bonus", uso: 99.7)]), now: now), "40%  bônus 99%")
+        let named = WorkerFormat.accountLines(.init(janelas: [.init(nome: "Semanal", uso: 4), .init(nome: "Sessão", uso: 0.4)]), now: now)
+        XCTAssertEqual([named.five?.percent, named.main?.percent], ["<1%", "4%"])
+        XCTAssertNil(named.main?.time)
+        // Créditos e bônus do Kiro: créditos sem rótulo e o bônus ao lado, com rótulo.
+        let kiro = WorkerFormat.accountLines(.init(cliente: "kiro", janelas: [.init(id: "credits", uso: 40), .init(id: "bonus", uso: 99.7)]), now: now)
+        XCTAssertNil(kiro.main?.label)
+        XCTAssertEqual([kiro.bonus?.label, kiro.bonus?.percent], ["bônus", "99%"])
     }
 
     func testQuotaPercentAndLevelFollowTheBar() {
