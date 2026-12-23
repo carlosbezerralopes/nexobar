@@ -110,10 +110,10 @@ Exemplo normativo: `servico-padrao.json`.
 - Uma consulta de Claude por vez, com trava por cliente `ia.<cliente>.lock` durante a consulta.
 - Na partida, o serviço carrega o `ia.json` existente. Conta com `erro == null` e `agora < proximo` não é consultada de novo.
 
-**`atual.json` (`v: 1`, `rev: 2`).** Uma linha de JSON, UTF-8 sem BOM, terminada em `\n`, até 64 KiB. Exemplos: `atual-rev1-linux.json` (formato anterior, sem `rev`), `atual-rev2-windows.json`, `atual-rev2-windows-exportado.json` (saída do exportador opt-in do NexoBar Windows, conferida byte a byte pelo teste do core), `atual-rev2-gpu-pci.json` (duas GPUs com `pci`, `produtor` do binário Rust), `atual-rev2-complementos.json` (Linux, com os complementos `fila`, `zscaler` e `ltx` no formato do `telemetria.sh`; sem `perfil`, que não chega por complemento).
+**`atual.json` (`v: 1`, `rev: 2`).** Uma linha de JSON, UTF-8 sem BOM, terminada em `\n`, até 64 KiB. Exemplos: `atual-rev1-linux.json` (formato anterior, sem `rev`), `atual-rev2-windows.json`, `atual-rev2-windows-volumes.json` (Windows, com `volumes[]`), `atual-rev2-windows-exportado.json` (saída do exportador opt-in do NexoBar Windows, conferida byte a byte pelo teste do core), `atual-rev2-gpu-pci.json` (duas GPUs com `pci`, `produtor` do binário Rust), `atual-rev2-complementos.json` (Linux, com os complementos `fila`, `zscaler` e `ltx` no formato do `telemetria.sh`; sem `perfil`, que não chega por complemento).
 
 - Campos v1 que os leitores já usam: `v, host, ts, hora, cpu, ram, ssd, gpu, ventoinhas_rpm, perfil, top_cpu, claude_sessoes, uptime_s, fila, ia`.
-- Campos novos e opcionais: `rev`, `produtor`, `cadencia_s`, `gpus[]`, `discos[]`.
+- Campos novos e opcionais: `rev`, `produtor`, `cadencia_s`, `gpus[]`, `discos[]`, `volumes[]`.
 - Adendo G01a (aditivo, `v: 1` e `rev: 2` ficam; exemplo: `atual-rev2-mac.json`). A UI só lê arquivo, por isso o contrato leva o que ela mostra:
 
 | Campo | Tipo | Quem grava | Quem lê |
@@ -123,6 +123,13 @@ Exemplo normativo: `servico-padrao.json`.
 | `gpus[].pci` | texto no formato `<vendor>:<device>@<bus>:<dev>.<fn>`: `vendor` e `device` com 4 dígitos hexadecimais, `bus` e `dev` com 2, `fn` de 0 a 7; hexadecimal em minúsculas (exemplo: `10de:2684@01:00.0`) | serviço, quando o sistema informa o endereço PCI do adaptador | identidade estável da GPU. O `id` continua `gpu:<n>`, ordenado por endereço PCI crescente (o `<n>` pode mudar se o hardware mudar). O leitor usa `pci` para casar de novo um perfil salvo; ausente = sem identidade estável |
 | `discos[].tipo` | texto, 1 a 24 caracteres (`ssd`, `hdd`, `nvme`, ...); sem enum fixo | serviço | detalhe |
 | `discos[].temp` | número em °C ou `null` | serviço | detalhe |
+| `volumes[]` | lista de objetos, na raiz e depois de `discos`, em ordem de letra; ausente sem nenhum volume válido (nunca `null` nem lista vazia) | só o Windows grava | leitor de volumes |
+| `volumes[].nome` | texto, 1 a 80 caracteres, sem controle (`C:`) | serviço (letra do volume) | rótulo do volume |
+| `volumes[].total_gb`, `volumes[].livre_gb` | número não negativo ou `null`, base 1024³, uma casa decimal; `livre_gb` não passa de `total_gb` | serviço (`GetDiskFreeSpaceExW`) | espaço do volume |
+| `volumes[].uso` | inteiro de 0 a 100, ou `null`: `round((total - livre) / total * 100)` | serviço (calculado dos bytes) | % ocupado |
+| `volumes[].sistema` | `true` só no volume da pasta do Windows (`GetSystemWindowsDirectoryW`); nos demais, ausente, nunca `false` | serviço | onde fica o Windows |
+| `volumes[].disco` | `disk:<n>`, o `id` do item de `discos[]` que contém o volume | serviço | agrupa o volume ao disco |
+| `volumes[].ativo`, `volumes[].leitura_bs`, `volumes[].escrita_bs` | atividade do **volume**, não do disco: `ativo` de 0 a 100; as taxas não negativas; `null` ou ausente na primeira amostra do volume | serviço (`IOCTL_DISK_PERFORMANCE` na alça do volume) | atividade por volume |
 | `cpu.temp_media`, `gpu.temp_media`, `gpus[].temp_media` | número em °C ou `null`; nunca maior que `temp` do mesmo bloco | só o macOS grava (média dos sensores); Windows e Linux deixam ausente | detalhe. `temp` continua o máximo e vai à barra |
 | `motivo` em `cpu`, `ram`, `ssd`, `gpu` e em itens de `gpus[]` e `discos[]` | texto, 1 a 120 caracteres, sem controle | serviço, quando um valor falta (ex.: `temp` `null`) | tooltip e detalhe, no lugar do valor |
 
@@ -134,6 +141,7 @@ Exemplo normativo: `servico-padrao.json`.
 - Windows, `cpu.load1`: o sistema não tem load average, então o serviço o **estima**; o contrato não tem campo para marcar a estimativa. A cada tique soma as threads em execução (`cpu.uso` × processadores lógicos ativos) à fila do processador (`\System\Processor Queue Length` do PDH, numa query própria) e aplica a média móvel exponencial do kernel Linux, com fator `exp(-dt/60)` pelo intervalo real entre tiques (`exp(-5/60)` com `maquina_s` 5). A primeira amostra vira a média, sem partir de 0. Sem `uso` ou sem a fila num tique, a média segue como está; sem amostra por 300 s, volta a `null`; sem o contador, fica `null`. Não conta as threads em espera de E/S, que o Linux inclui: compare o valor com a própria máquina, não com um Linux. O código está em `crates/nexobar-sensores/src/carga.rs`. `load5` e `load15` não existem no contrato.
 - macOS, primeira entrega (`nexobar servico` sem `--sintetico`): `SensoresMacos` grava `cpu` (com `temp`, `temp_media` e `load1`), `ram`, `ssd` e `discos[]`, `gpu` e `gpus[]`, `ventoinhas_rpm`, `top_cpu`, `claude_sessoes` e `uptime_s`. O que o sistema não informa fica ausente, com `motivo` quando o contrato o prevê; um Mac sem ventoinha grava `ventoinhas_rpm: null`. Claude (`/usage` pelo pty Unix, o mesmo do Linux; a consulta real no macOS ainda não foi exercitada), Codex, Kiro, Antigravity e Copilot são consultados como no Windows e no Linux, conforme o `servico.json`. O host é o nome do computador do sistema. O LaunchAgent `com.nexobar.telemetria` da tabela da seção 2 é gravado por `nexobar instalar-servico`.
 - Linux: `load1`, `swap_gb`, `top_cpu`, `gpu.processos`, `ventoinhas_rpm` e `claude_sessoes` vêm do serviço. Os blocos `fila`, `zscaler` e `ltx` são da infraestrutura do `~/.agents` e chegam por complementos, gravados pelo `telemetria.sh --complementos`. `perfil` é campo v1 de texto do serviço e não chega por complemento: é reservado (seção 7). No Linux ele fica ausente até a decisão D1 (leitura de `/sys/firmware/acpi/platform_profile`, issue [nexobar#58](https://github.com/carlosbezerralopes/nexobar/issues/58)).
+- Só o Windows publica `volumes[]`. `ssd.livre_gb` e `discos[].livre_gb` somam os volumes do disco, e `volumes[]` traz o espaço de cada um. Linux e macOS não gravam o campo.
 - `discos[].nome` no Windows é a letra com dois-pontos, sem barra (`C:`). `gpu.processos[].nome` leva só o nome base do executável, nunca o caminho. `top_cpu[].cmd` não leva caminho pessoal. O conferidor recusa caminho pessoal fora de URL: letra de unidade (`C:\`, `D:/`), `/home/` e `/Users/`. `~/` passa, porque não identifica o usuário. Um trecho com esquema `xxx://` não é caminho, por exemplo `https://x.com/Users/a` passa; `file:` é exceção, e `file:///C:/x` é recusado.
 - Windows: o encoder padrão do `System.Text.Json` escreve ASCII com `\uXXXX`. O texto passa íntegro pelo SSH com `pwsh`.
 
@@ -172,7 +180,7 @@ Vetores da `chave`, da máscara e do `id` de conta: `vetor-chave-mascara.json`. 
 - Uma ferramenta externa grava `complementos/<nome>.json`: um objeto JSON numa linha, até 16 KiB, por troca atômica.
 - O serviço mescla cada complemento válido no `atual.json` como chave de topo `<nome>`.
 - O complemento tem de ser um objeto JSON. Ele não pode trazer `perfil` como valor de topo: o leitor do Mac decodifica `perfil` como texto, e um objeto nessa chave quebraria a leitura inteira.
-- `<nome>` casa `^[a-z][a-z0-9_]{0,31}$` e não é chave reservada do esquema: `v, rev, host, ts, hora, produtor, cadencia_s, cpu, ram, ssd, gpu, gpus, discos, ventoinhas_rpm, top_cpu, claude_sessoes, uptime_s, ia, perfil`.
+- `<nome>` casa `^[a-z][a-z0-9_]{0,31}$` e não é chave reservada do esquema: `v, rev, host, ts, hora, produtor, cadencia_s, cpu, ram, ssd, gpu, gpus, discos, ventoinhas_rpm, top_cpu, claude_sessoes, uptime_s, ia, perfil, volumes`.
 - Complemento com `mtime` acima de `3 × maquina_s` (mínimo 30 s), inválido, de nome reservado ou grande demais fica de fora e vai ao `estado.json`.
 - O NexoBar não executa comando de complemento. Ele só lê arquivos.
 - Exemplos: `atual-rev2-complementos.json` (resultado da mescla de `fila`, `zscaler` e `ltx`) e `complemento-reservado.json` (conteúdo que o serviço recusa se gravado como `cpu.json`).
@@ -186,6 +194,7 @@ Vetores da `chave`, da máscara e do `id` de conta: `vetor-chave-mascara.json`. 
 | `fixtures/telemetria/atual-rev2-gpu-pci.json` | `269155a620a507f768c7082861b1738d8abe5b46faac7c1f7ab6b6e29dee9d26` |
 | `fixtures/telemetria/atual-rev2-mac.json` | `9139f6411880ad4ecf4815b29b2b9687450cb6797da4010ee41da2c234bb1301` |
 | `fixtures/telemetria/atual-rev2-windows.json` | `45c4df8af59e20d204892978f3136b41f4c865e7385d550bbc5ba2b101ce825d` |
+| `fixtures/telemetria/atual-rev2-windows-volumes.json` | `1c1a70c6a659f0cbd930cf24132234fbc305080284249d370cb4520aa66c6a73` |
 | `fixtures/telemetria/atual-rev2-windows-exportado.json` | `11b5995647757200c8ac2604790b605296799a5be16eb33c919cf215a300f654` |
 | `fixtures/telemetria/complemento-reservado.json` | `1b47a61cd5e6d994c548315fe3ae515fc0dc799dae4ac3f2e6fa33508025de61` |
 | `fixtures/telemetria/estado-consultando.json` | `267fc229e26691c2a2826059c464e17a6d08a154a6c2166a6041ffddd1086db5` |

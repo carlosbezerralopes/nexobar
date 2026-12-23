@@ -239,6 +239,40 @@ pub struct Disco {
     pub extra: Extra,
 }
 
+/// Volume com letra, em `volumes` (só o Windows grava). Ordem de letra, cruzando os discos.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Volume {
+    /// Letra com dois-pontos (`C:`).
+    pub nome: String,
+    /// GB do volume, base 1024³, uma casa decimal.
+    #[serde(default, skip_serializing_if = "Nulavel::e_ausente")]
+    pub total_gb: Nulavel<Medida>,
+    /// GB livres para o usuário, base 1024³, uma casa decimal.
+    #[serde(default, skip_serializing_if = "Nulavel::e_ausente")]
+    pub livre_gb: Nulavel<Medida>,
+    /// % ocupado, inteiro de 0 a 100: `round((total - livre) / total * 100)`.
+    #[serde(default, skip_serializing_if = "Nulavel::e_ausente")]
+    pub uso: Nulavel<Medida>,
+    /// `true` só no volume da pasta do Windows; nos demais o campo fica ausente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sistema: Option<bool>,
+    /// `id` do item de `discos[]` que contém o volume (`disk:<n>`).
+    #[serde(default, skip_serializing_if = "Nulavel::e_ausente")]
+    pub disco: Nulavel<String>,
+    /// Tempo ativo do volume em pontos percentuais (não do disco inteiro).
+    #[serde(default, skip_serializing_if = "Nulavel::e_ausente")]
+    pub ativo: Nulavel<Medida>,
+    /// Bytes lidos por segundo pelo volume.
+    #[serde(default, skip_serializing_if = "Nulavel::e_ausente")]
+    pub leitura_bs: Nulavel<Medida>,
+    /// Bytes escritos por segundo pelo volume.
+    #[serde(default, skip_serializing_if = "Nulavel::e_ausente")]
+    pub escrita_bs: Nulavel<Medida>,
+    /// Campos que o tipo não conhece.
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
 /// Item de `top_cpu[]`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TopCpu {
@@ -301,6 +335,9 @@ pub struct Atual {
     /// Todos os discos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discos: Option<Vec<Disco>>,
+    /// Volumes com letra, de todos os discos. Ausente sem volume válido.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volumes: Option<Vec<Volume>>,
     /// Rotação das ventoinhas.
     #[serde(default, skip_serializing_if = "Nulavel::e_ausente")]
     pub ventoinhas_rpm: Nulavel<Vec<Medida>>,

@@ -158,6 +158,60 @@ fn livre_dos_discos_confere_com_drive_info() {
 }
 
 #[test]
+#[ignore = "precisa de hardware Windows"]
+fn volumes_em_ordem_com_sistema_disco_e_atividade() {
+    let l = duas_leituras(SensoresWindows::novo());
+    let volumes = l.volumes.as_ref().expect("volumes");
+    let discos = l.discos.as_ref().expect("discos");
+    let nomes: Vec<&str> = volumes.iter().map(|v| v.nome.as_str()).collect();
+    let mut ordenados = nomes.clone();
+    ordenados.sort_unstable();
+    assert_eq!(nomes, ordenados, "volumes fora de ordem de letra");
+    assert_eq!(
+        volumes.iter().filter(|v| v.sistema == Some(true)).count(),
+        1,
+        "exatamente um volume é o da pasta do Windows"
+    );
+    for v in volumes {
+        assert!(
+            num(&v.livre_gb) <= num(&v.total_gb),
+            "{}: livre acima do total",
+            v.nome
+        );
+        assert!(
+            v.uso.valor().is_some_and(|u| (0.0..=100.0).contains(&u.0)),
+            "{}: uso fora de 0 a 100",
+            v.nome
+        );
+        let disco = v.disco.valor().expect("disco");
+        assert!(
+            discos.iter().any(|d| d.id == *disco),
+            "{}: disco {disco} não está em discos[]",
+            v.nome
+        );
+        if let Some(a) = v.ativo.valor() {
+            assert!((0.0..=100.0).contains(&a.0), "{}: ativo {}", v.nome, a.0);
+        }
+    }
+    let da_pasta = volumes
+        .iter()
+        .find(|v| v.sistema == Some(true))
+        .expect("volume da pasta");
+    let ativo = da_pasta
+        .ativo
+        .valor()
+        .expect("ativo do volume da pasta na segunda leitura");
+    assert!((0.0..=100.0).contains(&ativo.0), "ativo {}", ativo.0);
+    let soma_volumes: f64 = volumes.iter().map(|v| num(&v.livre_gb)).sum();
+    let soma_discos: f64 = discos.iter().map(|d| num(&d.livre_gb)).sum();
+    let tolerancia = 0.05 * (volumes.len() + discos.len()) as f64;
+    assert!(
+        (soma_volumes - soma_discos).abs() <= tolerancia,
+        "volumes {soma_volumes:.1} GB; discos {soma_discos:.1} GB"
+    );
+}
+
+#[test]
 #[ignore = "precisa de pwsh"]
 fn swap_confere_com_page_file_usage_e_top_cpu_tem_ate_tres() {
     let l = duas_leituras(SensoresWindows::novo());

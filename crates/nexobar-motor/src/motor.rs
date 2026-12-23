@@ -1179,6 +1179,7 @@ impl Motor {
             gpu: leitura.gpu,
             gpus: leitura.gpus,
             discos: leitura.discos,
+            volumes: leitura.volumes,
             ventoinhas_rpm: leitura.ventoinhas_rpm,
             top_cpu: leitura.top_cpu,
             claude_sessoes: leitura.claude_sessoes,

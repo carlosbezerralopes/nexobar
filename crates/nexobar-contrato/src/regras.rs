@@ -10,7 +10,7 @@ use crate::texto::{e_mascarado, e_nome_complemento};
 use std::fmt;
 
 /// Chaves de topo que complemento não pode usar (seção 7).
-pub const RESERVADAS: [&str; 19] = [
+pub const RESERVADAS: [&str; 20] = [
     "v",
     "rev",
     "host",
@@ -24,6 +24,7 @@ pub const RESERVADAS: [&str; 19] = [
     "gpu",
     "gpus",
     "discos",
+    "volumes",
     "ventoinhas_rpm",
     "top_cpu",
     "claude_sessoes",

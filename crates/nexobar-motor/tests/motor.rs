@@ -1266,6 +1266,61 @@ fn maquina_sem_gpu_grava_null_e_o_conferidor_aceita() {
     assert!(ok, "{texto}");
 }
 
+/// Sensores que publicam `volumes` (o Windows).
+struct SensoresComVolumes(SensoresSinteticos);
+
+impl nexobar_motor::Sensores for SensoresComVolumes {
+    fn ler(&mut self) -> nexobar_motor::Leitura {
+        let mut l = self.0.ler();
+        l.volumes = Some(vec![nexobar_contrato::atual::Volume {
+            nome: "C:".into(),
+            total_gb: Nulavel::Valor(nexobar_contrato::medida::Medida(200.0)),
+            livre_gb: Nulavel::Valor(nexobar_contrato::medida::Medida(35.2)),
+            uso: Nulavel::Valor(nexobar_contrato::medida::Medida(82.0)),
+            sistema: Some(true),
+            ..Default::default()
+        }]);
+        l
+    }
+}
+
+#[test]
+fn volumes_saem_no_atual_e_sem_volumes_a_chave_nao_existe() {
+    let p = Pasta::nova();
+    let r = relogio(T0);
+    let deps = Dependencias {
+        relogio: r.clone(),
+        sensores: Box::new(SensoresComVolumes(SensoresSinteticos::novo())),
+        provedores: Vec::new(),
+    };
+    let mut motor =
+        Motor::abrir(p.pastas(), identidade(So::Linux), deps, Execucao::Sincrona).unwrap();
+    assert!(motor.passo().atual_gravado);
+    let bruto: Value = serde_json::from_slice(&fs::read(p.tel("atual.json")).unwrap()).unwrap();
+    assert_eq!(bruto["volumes"][0]["nome"], "C:");
+    assert_eq!(bruto["volumes"][0]["sistema"], true);
+    assert_eq!(bruto["volumes"][0]["uso"], 82);
+    let (ok, texto) = conferir(&p, T0);
+    assert!(ok, "{texto}");
+
+    let p2 = Pasta::nova();
+    let deps2 = Dependencias {
+        relogio: relogio(T0),
+        sensores: Box::new(SensoresSinteticos::novo()),
+        provedores: Vec::new(),
+    };
+    let mut motor2 = Motor::abrir(
+        p2.pastas(),
+        identidade(So::Linux),
+        deps2,
+        Execucao::Sincrona,
+    )
+    .unwrap();
+    assert!(motor2.passo().atual_gravado);
+    let bruto2: Value = serde_json::from_slice(&fs::read(p2.tel("atual.json")).unwrap()).unwrap();
+    assert!(bruto2.get("volumes").is_none());
+}
+
 #[test]
 fn pci_invalido_sai_do_arquivo_e_vira_erro_sem_derrubar_o_conferidor() {
     let p = Pasta::nova();
