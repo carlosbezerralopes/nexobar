@@ -160,14 +160,16 @@ final class MacTelemetry: @unchecked Sendable {
     }
 
     /// Janelas por modelo (`weekly_<modelo>`, `escopo: modelo`), que `windows` deixa de fora. Claude: `seven_day_<x>`,
-    /// `weekly_<x>` (do cache) e `weekly_model_<x>` (do `/usage`); `weekly_scoped` não nomeia o modelo e fica de fora. Codex: o balde
+    /// `weekly_<x>` e `weekly_model_<x>` (o `/usage` e o cache passivo, que `AIUsageParser.claude` converte para o mesmo id); `weekly_scoped` sem modelo não nomeia o modelo e fica de fora. Codex: o balde
     /// de limite por modelo (`<balde>.primary/secondary`), com a janela secundária (semanal) ou, sem ela, a principal; balde de
     /// revisão não é modelo. Kiro e Antigravity não publicam.
     static func modelWindows(_ id: IndicatorID, _ windows: [QuotaWindow]) -> [(id: String, name: String, used: Double?, reset: Date?)] {
         var seen = Set<String>()
         func entry(_ model: String, _ w: QuotaWindow) -> (id: String, name: String, used: Double?, reset: Date?)? {
             guard w.usedPercent != nil, let slug = modelSlug(model), seen.insert(slug).inserted else { return nil }
-            return ("weekly_" + slug, slug, w.usedPercent, w.resetsAt)
+            // O nome é o do modelo como o `/usage` e os coletores dos workers o publicam ("Fable"); sem o prefixo "Semanal · ", o slug.
+            let shown = w.name.hasPrefix("Semanal · ") ? String(w.name.dropFirst("Semanal · ".count)).trimmingCharacters(in: .whitespaces) : ""
+            return ("weekly_" + slug, shown.isEmpty ? slug : shown, w.usedPercent, w.resetsAt)
         }
         switch id {
         case .claude:

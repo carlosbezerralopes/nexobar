@@ -146,4 +146,46 @@ final class AIIntegrationTests: XCTestCase {
         XCTAssertNotNil(reading.windows.first { $0.id == "seven_day" })
     }
 
+    private func scoped(_ percent: Int, display: String?, key: String?) -> String {
+        let model = display.map { #""model":{"id":null,"display_name":"\#($0)"}"# } ?? #""model":null"#
+        let k = key.map { #","scope_key":"\#($0)""# } ?? ""
+        return #"{"kind":"weekly_scoped","group":"weekly","percent":\#(percent),"percent_precise":\#(percent).4,"resets_at":"2026-12-30T12:00:00Z","scope":{\#(model),"surface":null}\#(k)}"#
+    }
+    private func cacheReading(_ limits: [String]) throws -> IndicatorReading {
+        let data = Data(#"{"limits":[{"kind":"session","percent":10},{"kind":"weekly_all","percent":40},\#(limits.joined(separator: ","))]}"#.utf8)
+        return try AIUsageParser.claude(data, capturedAt: now, now: now)
+    }
+
+    func testCachedScopedLimitBecomesTheModelWindowTheUsageProducesToo() throws {
+        let one = MacTelemetry.modelWindows(.claude, try cacheReading([scoped(18, display: "Fable", key: "fable")]).windows)
+        XCTAssertEqual(one.map(\.id), ["weekly_fable"])
+        XCTAssertEqual(one.map(\.name), ["Fable"])
+        XCTAssertEqual(one.map(\.used), [18])
+        // A mesma saída pelo `/usage`: id `weekly_model_fable`, nome "Semanal · Fable".
+        let usage = MacTelemetry.modelWindows(.claude, [QuotaWindow(name: "Semanal · Fable", usedPercent: 18, resetsAt: one[0].reset, id: "weekly_model_fable")])
+        XCTAssertEqual(one.map(\.id), usage.map(\.id))
+        XCTAssertEqual(one.map(\.name), usage.map(\.name))
+        XCTAssertEqual(one.map(\.used), usage.map(\.used))
+        XCTAssertEqual(one.map(\.reset), usage.map(\.reset))
+        let fromKey = MacTelemetry.modelWindows(.claude, try cacheReading([scoped(18, display: nil, key: "fable")]).windows)
+        XCTAssertEqual(fromKey.map(\.id), ["weekly_fable"], "sem display_name, o scope_key")
+    }
+
+    func testSeveralCachedModelsAllEnterAndTheSameModelOnce() throws {
+        let reading = try cacheReading([scoped(18, display: "Fable", key: "fable"), scoped(31, display: "Opus", key: "opus"), scoped(19, display: "Fable", key: "fable")])
+        XCTAssertEqual(MacTelemetry.modelWindows(.claude, reading.windows).map(\.id), ["weekly_fable", "weekly_opus"])
+        XCTAssertEqual(MacTelemetry.modelWindows(.claude, reading.windows).map(\.used), [18, 31])
+    }
+
+    func testCachedScopedLimitWithoutModelStaysOutAndTheBarIsUnchanged() throws {
+        let without = try cacheReading([scoped(27, display: nil, key: nil)])
+        XCTAssertTrue(MacTelemetry.modelWindows(.claude, without.windows).isEmpty)
+        XCTAssertEqual(without.windows.filter { $0.id == "weekly_scoped" }.count, 1)
+        let withModel = try cacheReading([scoped(18, display: "Fable", key: "fable")])
+        let a = QuotaBarPresentation(windows: without.windows), b = QuotaBarPresentation(windows: withModel.windows)
+        XCTAssertEqual(a.primary?.id, b.primary?.id)
+        XCTAssertEqual(a.secondary?.id, b.secondary?.id)
+        XCTAssertEqual(b.primary?.id, "session")
+        XCTAssertEqual(b.secondary?.id, "weekly_all", "a barra não mostra janela por modelo")
+    }
 }

@@ -46,7 +46,7 @@ final class MacAIAccountsTests: XCTestCase {
         XCTAssertEqual(claude.lido, 1796166700)
         XCTAssertEqual(claude.accountWindows, [.init(id: "session", nome: "Sessão", uso: 37, reset: 1796170000), .init(id: "weekly", nome: "Semanal", uso: 12, reset: 1796500000)],
                        "as janelas da conta são as mesmas da barra")
-        XCTAssertEqual(claude.modelWindows, [.init(id: "weekly_opus", nome: "opus", uso: 90, escopo: "modelo")], "a janela por modelo vai à parte, com escopo")
+        XCTAssertEqual(claude.modelWindows, [.init(id: "weekly_opus", nome: "Opus", uso: 90, escopo: "modelo")], "a janela por modelo vai à parte (nome como o `/usage` o publica), com escopo")
         XCTAssertNil(ia.contas[1].conta, "Codex sem consulta nova: sem conta")
         XCTAssertEqual(ia.contas[1].plano, "Plus")
         XCTAssertEqual(ia.contas[1].janelas, [.init(id: "weekly", nome: "Semanal", uso: 17, reset: 1796500000)], "Codex só semanal")
