@@ -291,62 +291,20 @@ struct WorkerCard: View {
 
     private var hasUsageBlocks: Bool { reading?.usuarios != nil || reading?.volumes != nil }
 
-    /// Três listas (CPU, Memória e Disco) com nome à esquerda e valor à direita. A quantidade por lista se adapta à altura
-    /// (5 a 1, sem cortar linha); sem espaço para uma por lista, três linhas compactas; sem espaço nenhum, a seção some.
+    /// Tabela compacta, uma linha por pessoa (CPU, memória e disco), com contêineres e sistema no fim (`UsersCardTable`). A
+    /// quantidade de pessoas se adapta à altura (as demais viram "mais N"); sem espaço para a tabela, três linhas compactas; sem
+    /// espaço nenhum, a seção some.
     private var usersBlock: some View {
-        let users = reading?.usuarios
-        let ranks = UserRanking.Metric.allCases.map { ($0, UserRanking.rank(users?.itens ?? [], by: $0)) }
-        let most = max(1, ranks.map { $0.1.count }.max() ?? 1)
-        let window = UserRanking.windowText(users?.janela_s)
-        func title() -> some View {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 4) {
-                    Text("Quem está usando").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                    if let window {
-                        Spacer(minLength: 2)
-                        Text("média de \(window)").font(.system(size: 8)).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
-                    }
-                }
-                Text("Quem está usando").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-            }
-        }
-        func list(_ metric: UserRanking.Metric, _ entries: [UserRanking.Entry]) -> some View {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(UserRanking.title(metric)).font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).lineLimit(1)
-                if entries.isEmpty {
-                    Text(WorkerFormat.missing).font(.system(size: 9)).foregroundStyle(.secondary)
-                }
-                ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
-                    userLine(entry, metric)
-                }
-            }
-        }
-        func section(_ count: Int) -> some View {
-            VStack(alignment: .leading, spacing: 2) {
-                title()
-                ForEach(Array(ranks.enumerated()), id: \.offset) { _, rank in list(rank.0, Array(rank.1.prefix(count))) }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
+        let model = UserTable.make(reading ?? .empty)
+        let window = UserRanking.windowText(reading?.usuarios?.janela_s)
         return ViewThatFits(in: .vertical) {
-            ForEach(Array((1...most).reversed()), id: \.self) { count in section(count) }
+            ForEach(UserTable.cardShownCounts(peopleCount: model.people.count), id: \.self) { shown in
+                UsersCardTable(model: model, shown: shown, window: window)
+            }
             compactUsers
             Color.clear.frame(height: 0)
         }
         .opacity(stale ? 0.45 : 1)
-    }
-
-    /// Nome (trunca no meio) e valor (nunca trunca). Contêineres e sistema em cor secundária.
-    private func userLine(_ entry: UserRanking.Entry, _ metric: UserRanking.Metric) -> some View {
-        let value = UserRanking.text(entry.value, metric)
-        return HStack(spacing: 4) {
-            Text(entry.item.nome).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 2)
-            Text(value).monospacedDigit().lineLimit(1).fixedSize()
-        }
-        .font(.system(size: 9)).foregroundStyle(entry.item.isSecondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "\(entry.item.nome), \(UserRanking.title(metric)) \(value)"))
     }
 
     /// Três linhas, uma por recurso, só com quem mais usa: "CPU ana 12%".

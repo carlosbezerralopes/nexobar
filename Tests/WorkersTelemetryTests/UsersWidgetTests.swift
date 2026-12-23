@@ -51,7 +51,7 @@ final class UsersWidgetTests: XCTestCase {
         ]))
         XCTAssertEqual(model.people.map(\.name), ["brenda", "luan"])
         XCTAssertEqual(model.machine.map(\.name), ["contêineres", "sistema"], "contêineres antes de sistema, depois das pessoas")
-        XCTAssertEqual(model.people[0].text(.cpu), "0,9%"); XCTAssertEqual(model.people[0].text(.memory), "1 GB"); XCTAssertEqual(model.people[0].text(.disk), "16 KB/s")
+        XCTAssertEqual(model.people[0].text(.cpu), "0,9%"); XCTAssertEqual(model.people[0].text(.memory), "1,0 GB"); XCTAssertEqual(model.people[0].text(.disk), "16 KB/s")
     }
 
     func testTiesBreakByNameAndMissingTotalFallsBackToSum() {
@@ -125,6 +125,18 @@ final class UsersWidgetTests: XCTestCase {
             }
         }
         XCTAssertEqual(UserTable.variants(peopleCount: 0).count, 3); XCTAssertEqual(UserTable.variants(peopleCount: 1).count, 3)
+    }
+
+    func testUserValueFormatsMatchTheApprovedTarget() {
+        XCTAssertEqual([0.9, 1.0, 0.05, 0.4, 9.94, 9.95, 12.4, 0.0].map { WorkerFormat.userCPU($0) }, ["0,9%", "1,0%", "0,1%", "0,4%", "9,9%", "10%", "12%", "0,0%"])
+        XCTAssertEqual([977, 834, 39, 142, 735, 1023.4, 1024, 1126, 4096].map { WorkerFormat.userMemory($0) }, ["977 MB", "834 MB", "39 MB", "142 MB", "735 MB", "1023 MB", "1,0 GB", "1,1 GB", "4,0 GB"])
+        XCTAssertEqual(WorkerFormat.userDisk(14 * 1024), "14 KB/s"); XCTAssertEqual(WorkerFormat.userDisk(3.4 * 1_048_576), "3,4 MB/s")
+    }
+
+    func testCardShownCountsShrinkWithoutMoreOne() {
+        XCTAssertEqual(UserTable.cardShownCounts(peopleCount: 0), [0]); XCTAssertEqual(UserTable.cardShownCounts(peopleCount: 1), [1])
+        XCTAssertEqual(UserTable.cardShownCounts(peopleCount: 2), [2]); XCTAssertEqual(UserTable.cardShownCounts(peopleCount: 3), [3, 1])
+        XCTAssertEqual(UserTable.cardShownCounts(peopleCount: 7), [7, 5, 4, 3, 2, 1])
     }
 
     // MARK: quadros, estado e rodapé

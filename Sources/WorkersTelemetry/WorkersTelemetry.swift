@@ -394,14 +394,12 @@ public enum WorkersTelemetry {
         return f.joined(separator: "\u{1}")
     }
 
-    /// O que as seções de usuários e volumes exibem. O ranking já vem ordenado: a ordem dos itens publicados não conta.
+    /// O que as seções de usuários e volumes exibem. A tabela já vem ordenada: a ordem dos itens publicados não conta.
     private static func columnSignature(_ w: WorkerSnapshot, _ r: WorkerReading, stale: Bool) -> [String] {
         var f = ["sec:" + w.columnSections.map(\.rawValue).joined(separator: ",")]
         if let users = r.usuarios {
             f.append("usr:\(UserRanking.windowText(users.janela_s) ?? "-")")
-            for metric in UserRanking.Metric.allCases {
-                f.append(UserRanking.rank(users.itens, by: metric).map { "\($0.item.nome)/\($0.item.tipo ?? "-")=\(UserRanking.text($0.value, metric))" }.joined(separator: ","))
-            }
+            f.append(UserTable.signature(UserTable.make(r)))
         }
         if let volumes = r.volumes {
             f.append("vol:" + volumes.map { "\($0.nome)=\(WorkerFormat.volumeSpace($0))|\(WorkerFormat.volumeShort($0))|\(stale ? "-" : "\(QuotaLevel(volumePercent: $0.usedPercent))")" }.joined(separator: ","))

@@ -129,7 +129,7 @@ final class UsersVolumesTests: XCTestCase {
         XCTAssertEqual(WorkerFormat.userCPU(0.4), "0,4%"); XCTAssertEqual(WorkerFormat.userCPU(12.4), "12%"); XCTAssertEqual(WorkerFormat.userCPU(9.94), "9,9%")
         XCTAssertEqual(WorkerFormat.userCPU(9.96), "10%"); XCTAssertEqual(WorkerFormat.userCPU(100), "100%"); XCTAssertEqual(WorkerFormat.userCPU(nil), "—")
         XCTAssertEqual(WorkerFormat.userMemory(1399), "1,4 GB"); XCTAssertEqual(WorkerFormat.userMemory(80), "80 MB"); XCTAssertEqual(WorkerFormat.userMemory(99.4), "99 MB")
-        XCTAssertEqual(WorkerFormat.userMemory(100), "0,1 GB"); XCTAssertEqual(WorkerFormat.userMemory(11_400), "11,1 GB"); XCTAssertEqual(WorkerFormat.userMemory(nil), "—")
+        XCTAssertEqual(WorkerFormat.userMemory(100), "100 MB"); XCTAssertEqual(WorkerFormat.userMemory(1023.6), "1,0 GB"); XCTAssertEqual(WorkerFormat.userMemory(11_400), "11,1 GB"); XCTAssertEqual(WorkerFormat.userMemory(nil), "—")
         XCTAssertEqual(WorkerFormat.userDisk(12 * 1024), "12 KB/s"); XCTAssertEqual(WorkerFormat.userDisk(1024), "1 KB/s")
         XCTAssertEqual(WorkerFormat.userDisk(3.4 * 1_048_576), "3,4 MB/s"); XCTAssertEqual(WorkerFormat.userDisk(25 * 1_048_576), "25 MB/s"); XCTAssertEqual(WorkerFormat.userDisk(nil), "—")
     }

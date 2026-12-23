@@ -179,6 +179,14 @@ public enum UserTable {
         return list
     }
 
+    /// Quantas pessoas o cartão do Workers tenta mostrar, da maior para a menor quantidade que cabe: todas e, sem altura, as de
+    /// maior uso com as demais em "mais N" (nunca "mais 1"), até uma. Sem pessoa, só `[0]` (a tabela fica com "Da máquina").
+    public static func cardShownCounts(peopleCount n: Int) -> [Int] {
+        let n = max(0, n)
+        guard n >= 2 else { return [n] }
+        return [n] + Array(stride(from: n - 2, through: 1, by: -1))
+    }
+
     /// Texto de tudo o que a tabela exibe, para a assinatura de recarga do app (independe da altura).
     public static func signature(_ model: Model) -> String {
         (model.people + model.machine).map { r in

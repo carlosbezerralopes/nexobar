@@ -180,15 +180,22 @@ public enum CardSection: String, Equatable, Sendable {
 }
 
 extension WorkerFormat {
-    /// CPU de um usuário: uma casa abaixo de 10 ("0,4%"), inteiro a partir daí ("12%").
+    /// Uma casa decimal fixa ("1,0"), arredondando para cima no meio: 0,05 vira "0,1", não "0,0".
+    private static func fixedOneDecimal(_ value: Double) -> String {
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "pt_BR"); f.numberStyle = .decimal
+        f.minimumFractionDigits = 1; f.maximumFractionDigits = 1; f.roundingMode = .halfUp
+        return f.string(from: NSNumber(value: value)) ?? missing
+    }
+    /// CPU de um usuário: uma casa fixa abaixo de 10 ("0,4%", "1,0%"), inteiro a partir daí ("12%").
     public static func userCPU(_ v: Double?) -> String {
         guard let v = valid(v) else { return missing }
-        return v < 9.95 ? number(v, digits: 1) + "%" : "\(Int(v.rounded()))%"
+        return v < 9.95 ? fixedOneDecimal(v) + "%" : "\(Int(v.rounded()))%"
     }
-    /// RAM de um usuário (MiB): GB com uma casa ("1,4 GB") ou MB abaixo de 100 MB.
+    /// RAM de um usuário (MiB): MB abaixo de 1 GiB ("977 MB") e, daí em diante, GB com uma casa fixa ("1,0 GB", "1,4 GB").
     public static func userMemory(_ mb: Double?) -> String {
         guard let mb = valid(mb) else { return missing }
-        return mb < 100 ? "\(Int(mb.rounded())) MB" : number(mb / 1024, digits: 1) + " GB"
+        return mb.rounded() < 1024 ? "\(Int(mb.rounded())) MB" : fixedOneDecimal(mb / 1024) + " GB"
     }
     /// Disco de um usuário (bytes/s): "12 KB/s", "3,4 MB/s".
     public static func userDisk(_ bs: Double?) -> String {
