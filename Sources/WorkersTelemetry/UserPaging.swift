@@ -14,10 +14,11 @@ public enum UserPaging {
 
     /// Pessoas por página em cada layout (`portrait`, `extraLarge`, `large`, `medium`).
     public static func pageSize(_ size: String) -> Int {
-        switch size { case "portrait": return 12; case "extraLarge": return 10; case "large": return 5; case "medium": return 3; default: return 5 }
+        switch size { case "portrait": return 10; case "extraLarge": return 10; case "large": return 5; case "medium": return 3; default: return 5 }
     }
 
-    /// Tamanho da página antes de o extragrande vertical passar de 10 para 12: vale para o estado guardado sem `per`.
+    /// Tamanho da página do estado guardado sem `per` (anterior à versão 32): o extragrande vertical tinha 10. A versão 32 gravou 12
+    /// com `per`; a 33 voltou a 10 para caber os horários.
     static func legacyPageSize(_ size: String) -> Int { size == "portrait" ? 10 : pageSize(size) }
 
     public static func key(machine: String, size: String) -> String { "\(machine)|\(size)" }

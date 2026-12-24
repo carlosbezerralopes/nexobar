@@ -18,9 +18,21 @@ extension WorkerReading {
         public var cpu: Double?; public var ram_mb: Double?; public var leitura_bs: Double?; public var escrita_bs: Double?
         /// `true` no ambiente parado da pessoa (valores zerados). Só o booleano `true` conta; ausente ou de outro tipo é ativa.
         public var parado: Bool?
-        public init(nome: String, tipo: String? = "pessoa", cpu: Double? = nil, ram_mb: Double? = nil, leitura_bs: Double? = nil, escrita_bs: Double? = nil, parado: Bool? = nil) {
+        /// Última mensagem da pessoa a um agente e último momento em que um turno de agente dela trabalhou (epoch em segundos).
+        /// Ausente é "não se sabe"; zero, negativo e infinito são descartados na leitura. O limite do futuro depende do instante
+        /// de exibição e fica em `UserActivity.valid`.
+        public var prompt_ts: Double?; public var agente_ts: Double?
+        /// `true` com um turno de agente aberto agora. Só o booleano `true` conta.
+        public var agente_rodando: Bool?
+        /// `true` na pessoa que o widget mostra sempre em primeiro. Só o booleano `true` conta; com mais de uma, vale a primeira.
+        public var fixo: Bool?
+        public init(nome: String, tipo: String? = "pessoa", cpu: Double? = nil, ram_mb: Double? = nil, leitura_bs: Double? = nil, escrita_bs: Double? = nil, parado: Bool? = nil,
+                    prompt_ts: Double? = nil, agente_ts: Double? = nil, agente_rodando: Bool? = nil, fixo: Bool? = nil) {
             self.nome = nome; self.tipo = tipo; self.cpu = cpu; self.ram_mb = ram_mb; self.leitura_bs = leitura_bs; self.escrita_bs = escrita_bs; self.parado = parado
+            self.prompt_ts = prompt_ts; self.agente_ts = agente_ts; self.agente_rodando = agente_rodando; self.fixo = fixo
         }
+        /// A leitura traz algum dos três campos de atividade da pessoa.
+        public var hasActivityFields: Bool { prompt_ts != nil || agente_ts != nil || agente_rodando == true }
         /// Pessoa com o ambiente parado: aparece depois das ativas, sem números. Contêineres e sistema nunca ficam parados.
         public var isParked: Bool { parado == true && !isSecondary }
         /// Contêineres e processos do sistema aparecem em cor secundária.
@@ -105,16 +117,20 @@ extension WorkerReading.Usuarios {
 }
 
 extension WorkerReading.UserUsage {
-    private enum CodingKeys: String, CodingKey { case nome, tipo, cpu, ram_mb, leitura_bs, escrita_bs, parado }
+    private enum CodingKeys: String, CodingKey { case nome, tipo, cpu, ram_mb, leitura_bs, escrita_bs, parado, prompt_ts, agente_ts, agente_rodando, fixo }
     /// Lança sem `nome`: o item some. Número negativo, infinito ou de outro tipo vira ausente (nunca zero).
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let name = try c.decode(String.self, forKey: .nome).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw DecodingError.dataCorruptedError(forKey: .nome, in: c, debugDescription: "nome vazio") }
         func number(_ key: CodingKeys) -> Double? { WorkerFormat.valid((try? c.decodeIfPresent(Double.self, forKey: key)) ?? nil) }
+        func stamp(_ key: CodingKeys) -> Double? { number(key).flatMap { $0 > 0 ? $0 : nil } }
+        func trueOnly(_ key: CodingKeys) -> Bool? { ((try? c.decodeIfPresent(Bool.self, forKey: key)) ?? nil) == true ? true : nil }
         self.init(nome: name, tipo: ((try? c.decodeIfPresent(String.self, forKey: .tipo)) ?? nil)?.lowercased().nonEmpty,
                   cpu: number(.cpu), ram_mb: number(.ram_mb), leitura_bs: number(.leitura_bs), escrita_bs: number(.escrita_bs),
-                  parado: (try? c.decodeIfPresent(Bool.self, forKey: .parado)) ?? nil)
+                  parado: (try? c.decodeIfPresent(Bool.self, forKey: .parado)) ?? nil,
+                  prompt_ts: stamp(.prompt_ts), agente_ts: stamp(.agente_ts),
+                  agente_rodando: trueOnly(.agente_rodando), fixo: trueOnly(.fixo))
     }
 }
 

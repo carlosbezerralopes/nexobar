@@ -93,39 +93,39 @@ final class UserPagingTests: XCTestCase {
     }
 
     func testPageSizePerLayout() {
-        XCTAssertEqual(UserPaging.pageSize("portrait"), 12, "extragrande vertical: 12 com a barra fina no pior caso")
+        XCTAssertEqual(UserPaging.pageSize("portrait"), 10, "extragrande vertical: 10 com horários e barra fina no pior caso")
         XCTAssertEqual(UserPaging.pageSize("extraLarge"), 10)
         XCTAssertEqual(UserPaging.pageSize("large"), 5)
         XCTAssertEqual(UserPaging.pageSize("medium"), 3)
     }
 
-    func testPortraitTwelvePeopleHaveNoPagerAndThirteenHaveOne() {
-        let twelve = UserPaging.resolve(live: names(12), state: nil, size: "portrait", now: t0)
-        XCTAssertFalse(twelve.isPaged); XCTAssertEqual(twelve.names.count, 12); XCTAssertEqual(twelve.pages, 1)
-        let thirteen = UserPaging.resolve(live: names(13), state: nil, size: "portrait", now: t0)
-        XCTAssertTrue(thirteen.isPaged); XCTAssertEqual(thirteen.pages, 2)
-        XCTAssertEqual(thirteen.names, Array(names(13).prefix(12))); XCTAssertEqual(thirteen.rangeText, "1–12 de 13")
+    func testPortraitTenPeopleHaveNoPagerAndElevenHaveOne() {
+        let ten = UserPaging.resolve(live: names(10), state: nil, size: "portrait", now: t0)
+        XCTAssertFalse(ten.isPaged); XCTAssertEqual(ten.names.count, 10); XCTAssertEqual(ten.pages, 1)
+        let eleven = UserPaging.resolve(live: names(11), state: nil, size: "portrait", now: t0)
+        XCTAssertTrue(eleven.isPaged); XCTAssertEqual(eleven.pages, 2)
+        XCTAssertEqual(eleven.names, Array(names(11).prefix(10))); XCTAssertEqual(eleven.rangeText, "1–10 de 11")
     }
 
-    func testPortraitFifteenPeopleSecondPageHasThree() {
+    func testPortraitFifteenPeopleSecondPageHasFive() {
         let first = UserPaging.resolve(live: names(15), state: nil, size: "portrait", now: t0)
-        XCTAssertEqual(first.rangeText, "1–12 de 15")
+        XCTAssertEqual(first.rangeText, "1–10 de 15")
         let state = UserPaging.clicked(page: 1, order: first.order, size: "portrait", now: t0)
-        XCTAssertEqual(state.per, 12)
+        XCTAssertEqual(state.per, 10)
         let second = UserPaging.resolve(live: names(15), state: state, size: "portrait", now: t0.addingTimeInterval(10))
-        XCTAssertEqual(second.names, ["p13", "p14", "p15"]); XCTAssertEqual(second.rangeText, "13–15 de 15")
+        XCTAssertEqual(second.names, ["p11", "p12", "p13", "p14", "p15"]); XCTAssertEqual(second.rangeText, "11–15 de 15")
         XCTAssertTrue(second.hasPrevious); XCTAssertFalse(second.hasNext)
     }
 
-    func testStateSavedWithTheOldPageSizeNeverLeavesAnEmptyPageOrSkipsAnyone() throws {
-        // Arquivo antigo: sem `per`, página 2 de 10 em 10 (pessoas 11 a 25 de 25).
-        let json = #"{"page":1,"order":\#(try String(decoding: JSONEncoder().encode(names(25)), as: UTF8.self)),"clicked":\#(t0.timeIntervalSince1970)}"#
-        let old = try JSONDecoder().decode(UserPaging.State.self, from: Data(json.utf8))
-        XCTAssertNil(old.per)
-        let page = UserPaging.resolve(live: names(25), state: old, size: "portrait", now: t0.addingTimeInterval(30))
-        XCTAssertFalse(page.names.isEmpty)
-        XCTAssertTrue(page.names.contains("p11"), "a primeira pessoa que a tela mostrava continua na página")
-        XCTAssertEqual(page.names, Array(names(25)[0..<12]), "a página nova que a contém: 1 a 12")
+    func testStateSavedWithTheTwelvePageSizeNeverLeavesAnEmptyPageOrSkipsAnyone() throws {
+        // Versão 32: páginas de 12. Página 2 de 25 pessoas (13 a 24) guardada com `per` 12.
+        let saved = UserPaging.State(page: 1, order: names(25), clicked: t0.timeIntervalSince1970, per: 12)
+        let page = UserPaging.resolve(live: names(25), state: saved, size: "portrait", now: t0.addingTimeInterval(30))
+        XCTAssertTrue(page.names.contains("p13"), "a primeira pessoa que a tela mostrava continua na página")
+        XCTAssertEqual(page.names, Array(names(25)[10..<20]), "a página de 10 que contém a 13ª: 11 a 20")
+        // Última página de 12 (25ª pessoa): vira a página de 10 que a tem.
+        let last = UserPaging.State(page: 2, order: names(25), clicked: t0.timeIntervalSince1970, per: 12)
+        XCTAssertEqual(UserPaging.resolve(live: names(25), state: last, size: "portrait", now: t0).names, Array(names(25)[20..<25]))
         // Todas as pessoas aparecem em alguma página, sem buraco.
         var seen = Set<String>()
         for index in 0..<page.pages {
@@ -133,12 +133,11 @@ final class UserPagingTests: XCTestCase {
             seen.formUnion(UserPaging.resolve(live: names(25), state: state, size: "portrait", now: t0).names)
         }
         XCTAssertEqual(seen, Set(names(25)))
-        // Página 3 antiga (21 a 25): vira a página que tem a pessoa 21.
-        let third = UserPaging.State(page: 2, order: names(25), clicked: t0.timeIntervalSince1970)
-        XCTAssertEqual(UserPaging.resolve(live: names(25), state: third, size: "portrait", now: t0).names.first, "p13", "a 21ª pessoa está na página 13–24")
         // Poucas pessoas agora: a página guardada nunca passa do fim.
-        XCTAssertEqual(UserPaging.resolve(live: names(11), state: third, size: "portrait", now: t0).names.count, 11)
-        // Outros tamanhos não mudaram: o estado sem `per` vale como antes.
+        XCTAssertEqual(UserPaging.resolve(live: names(9), state: last, size: "portrait", now: t0).names.count, 9)
+        // Estado sem `per` (arquivo antigo, 10 por página) vale como antes.
+        let old = UserPaging.State(page: 1, order: names(25), clicked: t0.timeIntervalSince1970)
+        XCTAssertEqual(UserPaging.resolve(live: names(25), state: old, size: "portrait", now: t0).names, Array(names(25)[10..<20]))
         XCTAssertEqual(UserPaging.resolve(live: names(14), state: UserPaging.State(page: 1, order: names(14), clicked: t0.timeIntervalSince1970), size: "large", now: t0).names, ["p06", "p07", "p08", "p09", "p10"])
     }
 

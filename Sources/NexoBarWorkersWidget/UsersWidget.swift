@@ -58,13 +58,18 @@ struct UsersProvider: AppIntentTimelineProvider {
         if let expiry = entry.page?.expiresAt, expiry > now {
             entries.append(Self.read(configuration, now: expiry, size: size))
         }
+        // "hoje" e "ontem" dos horários saem da data da entrada: a virada do dia tem entrada própria.
+        if let midnight = UserActivity.nextDayStart(after: now) {
+            entries.append(Self.read(configuration, now: midnight, size: size))
+        }
+        entries.sort { $0.date < $1.date }
         return Timeline(entries: entries, policy: .after(next))
     }
 
     static func read(_ configuration: UsersWidgetIntent, now: Date, size: String) -> UsersEntry {
         let worker = UsersSelection.resolve(WorkersTelemetry.loadAll(now: now), config: WidgetLayoutConfig.load(), choice: configuration.machineID)
         let page = worker.map { w -> UserPaging.Page in
-            let live = UserTable.make(w.reading ?? .empty, colors: w.userColors).allPeople.map(\.name)
+            let live = UserTable.make(w.reading ?? .empty, colors: w.userColors, order: .alphabetical, now: now).allPeople.map(\.name)
             return UserPaging.resolve(live: live, state: UsersPageStore.load().state(machine: w.id, size: size), size: size, now: now)
         }
         return UsersEntry(date: now, worker: worker, history: worker.map { UsageHistory.load(worker: $0.id, now: now) }, page: page)
@@ -140,7 +145,15 @@ enum UsersLayout {
     }
     /// Largura da coluna: a do valor mais o espaço até a coluna vizinha (as barras finas não se encostam).
     func column(_ metric: UserRanking.Metric) -> CGFloat { width(metric) + row * 0.9 }
-    func padding(_ spacing: UserTable.Spacing) -> CGFloat { spacing == .normal ? (self == .portrait ? 3 : 4.5) : (self == .medium ? 1 : 1.5) }
+    /// Variantes com horários antes das demais (`UserTable.variants(times:)`): onde a altura sobra, a barra fina vem antes do
+    /// número de pessoas; no grande e no médio, só entram as que não tiram nada do que há hoje (espaço e barra).
+    var timedVariants: Int { self == .medium || self == .large ? 2 : 4 }
+    /// Tamanho da segunda linha dos horários.
+    var timeFont: CGFloat { max(8, small - 2) }
+    var sublineHeight: CGFloat { ceil(timeFont * 1.2) }
+    func padding(_ spacing: UserTable.Spacing, times: Bool = false) -> CGFloat {
+        spacing == .normal ? (self == .portrait ? 3 : 4.5) : (times ? 0.5 : (self == .medium ? 1 : 1.5))
+    }
 }
 
 // MARK: widget
@@ -181,7 +194,7 @@ struct UsersBoard: View {
     private var theme: UsersTheme { UsersTheme(dark: scheme == .dark) }
     private var reading: WorkerReading? { worker.reading }
     private var status: UsersStatus { UsersStatus.of(worker, now: now) }
-    private var model: UserTable.Model { UserTable.make(reading ?? .empty, colors: worker.userColors) }
+    private var model: UserTable.Model { UserTable.make(reading ?? .empty, colors: worker.userColors, order: .alphabetical, now: now) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: layout.gap) {
@@ -261,7 +274,7 @@ struct UsersBoard: View {
         }
     }
 
-    private var header: some View {
+    var header: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
                 Circle().fill(stateColor).frame(width: layout.title * 0.6, height: layout.title * 0.6)
@@ -278,7 +291,7 @@ struct UsersBoard: View {
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private var footer: some View {
+    @ViewBuilder var footer: some View {
         HStack {
             Text(WorkerFormat.time(worker.sampledAt)).monospacedDigit()
             Spacer(minLength: 4)
@@ -291,7 +304,7 @@ struct UsersBoard: View {
 
     // MARK: quadros
 
-    private var stats: some View {
+    var stats: some View {
         let s = UsageStats.make(reading ?? .empty)
         let compact = layout != .portrait
         return HStack(spacing: layout == .portrait ? 8 : 6) {
@@ -317,7 +330,7 @@ struct UsersBoard: View {
 
     // MARK: gráfico
 
-    @ViewBuilder private var chart: some View {
+    @ViewBuilder var chart: some View {
         let h = history
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline) {
@@ -377,7 +390,7 @@ struct UsersBoard: View {
     // MARK: tabela
 
     private func table(columns: [UserRanking.Metric]) -> some View {
-        UsersTable(model: model, columns: columns, layout: layout, theme: theme, machineID: worker.id, page: page)
+        UsersTable(model: model, columns: columns, layout: layout, theme: theme, machineID: worker.id, page: page, now: now)
     }
 }
 
@@ -444,13 +457,18 @@ struct UsersTable: View {
     var theme: UsersTheme
     var machineID: String
     var page: UserPaging.Page?
+    /// Data da entrada da linha do tempo: "hoje" e "ontem" dos horários saem dela.
+    var now: Date = Date()
+    var calendar: Calendar = .current
 
     private var people: [UserTable.Row] { page.map { UserPaging.rows(model.allPeople, page: $0) } ?? model.allPeople }
     private var paged: Bool { page?.isPaged == true }
+    private var timed: Int { model.hasActivity ? layout.timedVariants : 0 }
 
     private var variants: [UserTable.Variant] {
         // Página com altura exata: só o espaço e a barra cedem; "mais N" desmentiria o "1–10 de 14".
-        paged ? Array(UserTable.variants(peopleCount: people.count).prefix(3)) : UserTable.variants(peopleCount: people.count)
+        let all = UserTable.variants(peopleCount: people.count, times: timed)
+        return paged ? Array(all.prefix(timed + 3)) : all
     }
 
     var body: some View {
@@ -461,11 +479,17 @@ struct UsersTable: View {
         .clipped()
     }
 
-    private func content(_ variant: UserTable.Variant) -> some View {
+    func content(_ variant: UserTable.Variant) -> some View {
         let split = UserTable.collapse(people, shown: variant.shown)
+        // Com horários, as paradas (menos a `fixo`) têm subtítulo e colunas próprias; sem eles, "parado" como antes.
+        let (active, parked) = variant.times != .none ? (split.rows.filter { !$0.isParked || $0.isPinned }, split.rows.filter { $0.isParked && !$0.isPinned }) : (split.rows, [])
         return VStack(alignment: .leading, spacing: 0) {
             headerRow(variant)
-            ForEach(Array(split.rows.enumerated()), id: \.offset) { _, row in line(row, variant) }
+            ForEach(Array(active.enumerated()), id: \.offset) { _, row in line(row, variant) }
+            if !parked.isEmpty {
+                parkedHeader(variant)
+                ForEach(Array(parked.enumerated()), id: \.offset) { _, row in line(row, variant) }
+            }
             if let more = split.more { moreLine(more, variant) }
             Spacer(minLength: 0)
             if let page, page.isPaged { pager(page) }
@@ -521,29 +545,67 @@ struct UsersTable: View {
     }
 
     private var columnsWidth: CGFloat { columns.reduce(0) { $0 + layout.column($1) } }
+    /// As duas colunas das paradas ("Último prompt" e "Agente até"), com largura para "ontem 20:17".
+    private var parkedWidth: CGFloat { max(columnsWidth, layout.row * 13) }
+
+    private func parkedHeader(_ variant: UserTable.Variant) -> some View {
+        HStack(spacing: 0) {
+            Text("Paradas").frame(maxWidth: .infinity, alignment: .leading)
+            Text("Último prompt").frame(width: parkedWidth / 2, alignment: .trailing)
+            Text("Agente até").frame(width: parkedWidth / 2, alignment: .trailing)
+        }
+        .font(.system(size: layout.small + 1)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+        .padding(.top, variant.spacing == .normal ? 5 : 1.5).padding(.bottom, variant.spacing == .normal ? 3 : 0.5)
+        .accessibilityHidden(true)
+    }
 
     private func line(_ row: UserTable.Row, _ variant: UserTable.Variant) -> some View {
         let color = row.isMachine ? theme.machine(row.name) : theme.person(row.colorIndex)
+        // Horários: segunda linha sob o nome da pessoa ativa ou `fixo`; a parada comum os leva nas colunas "Paradas".
+        let subline = variant.times == .full && !row.isMachine && (!row.isParked || row.isPinned)
+        let parkedTimes = variant.times != .none && row.isParked && !row.isPinned
         return HStack(alignment: .top, spacing: 0) {
-            HStack(spacing: layout.row * 0.5) {
-                mark(row.isParked ? color.opacity(0.4) : color).alignmentGuide(.firstTextBaseline) { $0[.bottom] }
-                Text(row.name).lineLimit(1).truncationMode(.middle)
-                    .foregroundStyle(row.isMachine || row.isParked ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+            VStack(alignment: .leading, spacing: subline ? 0.5 : 1.5) {
+                HStack(spacing: layout.row * 0.5) {
+                    mark(row.isParked ? color.opacity(0.4) : color).alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                    Text(row.name).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(row.isMachine || row.isParked ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                }
+                if subline {
+                    // A coluna do nome tem cerca de 124 pt (mais 8 do vão da coluna da CPU) no extragrande vertical: "prompt 20:17 · agente rodando" cabe; com "ontem" ou
+                    // data nas duas, cai para os rótulos abreviados e, no limite, reduz até 85%.
+                    ViewThatFits(in: .horizontal) {
+                        timeLine(row.activityLine(reference: now, calendar: calendar)).fixedSize()
+                        timeLine(row.activityLine(reference: now, calendar: calendar, compact: true)).minimumScaleFactor(0.85)
+                    }
+                    .frame(height: layout.sublineHeight, alignment: .leading)
+                    // Entra no vão que cada coluna de valor tem à esquerda da barra (`layout.row * 0.9`).
+                    .padding(.trailing, -layout.row * 0.75)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if row.isParked {
+            if parkedTimes {
+                Text(UserActivity.clock(row.prompt, reference: now, calendar: calendar)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                    .frame(width: parkedWidth / 2, alignment: .trailing)
+                Text(row.agentText(reference: now, calendar: calendar)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                    .frame(width: parkedWidth / 2, alignment: .trailing)
+            } else if row.isParked {
                 // O ambiente parado não tem números nem barras: "parado" ocupa o lugar deles, com a altura de uma linha com barra.
                 Text("parado").foregroundStyle(.secondary).lineLimit(1).frame(width: columnsWidth, alignment: .trailing)
-                    .padding(.bottom, variant.bars ? 5 : 0)
+                    .padding(.bottom, subline ? 0 : (variant.bars ? 5 : 0))
             } else {
-                ForEach(columns, id: \.rawValue) { metric in cell(row.text(metric), fraction: model.fraction(row.value(metric), metric), metric: metric, color: color, variant) }
+                ForEach(columns, id: \.rawValue) { metric in cell(row.text(metric), fraction: model.fraction(row.value(metric), metric), metric: metric, color: color, variant, subline: subline) }
             }
         }
         .font(.system(size: layout.row))
-        .padding(.vertical, layout.padding(variant.spacing))
+        .padding(.vertical, layout.padding(variant.spacing, times: variant.times == .full))
         .overlay(alignment: .top) { Rectangle().fill(theme.hairline).frame(height: 0.5) }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: row.accessibilityLabel))
+        .accessibilityLabel(Text(verbatim: row.isMachine ? row.accessibilityLabel : row.accessibilityLabel(activity: model.hasActivity, reference: now, calendar: calendar)))
+    }
+
+    private func timeLine(_ text: String) -> some View {
+        Text(text).font(.system(size: layout.timeFont)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
     }
 
     private func moreLine(_ more: UserTable.More, _ variant: UserTable.Variant) -> some View {
@@ -558,8 +620,9 @@ struct UsersTable: View {
         .accessibilityLabel(Text(verbatim: more.accessibilityLabel))
     }
 
-    private func cell(_ text: String, fraction: Double?, metric: UserRanking.Metric, color: Color, _ variant: UserTable.Variant) -> some View {
-        VStack(alignment: .trailing, spacing: 1.5) {
+    /// Com a segunda linha de horários (`subline`), a barra fina fica no meio da altura dela, sob o valor.
+    private func cell(_ text: String, fraction: Double?, metric: UserRanking.Metric, color: Color, _ variant: UserTable.Variant, subline: Bool = false) -> some View {
+        VStack(alignment: .trailing, spacing: subline ? 0.5 : 1.5) {
             Text(text).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
             if variant.bars {
                 ZStack(alignment: .trailing) {
@@ -567,6 +630,9 @@ struct UsersTable: View {
                     if let fraction { Capsule().fill(color).frame(width: max(2, layout.width(metric) * fraction)) }
                 }
                 .frame(width: layout.width(metric), height: 3)
+                .frame(height: subline ? layout.sublineHeight : 3)
+            } else if subline {
+                Color.clear.frame(width: 1, height: layout.sublineHeight)
             }
         }
         .frame(width: layout.column(metric), alignment: .trailing)
