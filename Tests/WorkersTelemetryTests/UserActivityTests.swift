@@ -186,6 +186,13 @@ final class UserActivityTests: XCTestCase {
         XCTAssertEqual(rows["ana"]?.accessibilityLabel(activity: false, reference: now, calendar: calendar), rows["ana"]?.accessibilityLabel, "sem os campos novos, a fala de antes")
     }
 
+    func testSpokenTimeOnTheHourHasNoZeroMinutes() {
+        XCTAssertEqual(UserActivity.spoken(date(2026, 12, 23, 20, 0), reference: now, calendar: calendar), "às 20 horas de hoje")
+        XCTAssertEqual(UserActivity.spoken(date(2026, 12, 22, 1, 0), reference: now, calendar: calendar), "à 1 hora de ontem")
+        XCTAssertEqual(UserActivity.spoken(date(2026, 12, 17, 17, 5), reference: now, calendar: calendar), "em 17 de dezembro às 17 e 5")
+        XCTAssertEqual(UserActivity.spoken(nil, reference: now, calendar: calendar), "não informado")
+    }
+
     func testVariantsPutTheTimesBeforeBarsAndPeopleAndKeepTheOldOnesAfter() {
         XCTAssertTrue(UserTable.variants(peopleCount: 4).allSatisfy { $0.times == .none }, "sem horários: como antes (3 de altura e os 'mais N')")
         let v = UserTable.variants(peopleCount: 4, times: 4)

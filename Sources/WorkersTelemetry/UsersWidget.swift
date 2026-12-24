@@ -79,7 +79,7 @@ public enum UserActivity {
         guard let date else { return "não informado" }
         let c = calendar.dateComponents([.day, .month, .hour, .minute], from: date)
         let hour = c.hour ?? 0, minute = c.minute ?? 0
-        let time = "às \(hour) e \(minute)"
+        let time = minute == 0 ? (hour == 1 ? "à 1 hora" : "às \(hour) horas") : "às \(hour) e \(minute)"
         switch day(date, reference: reference, calendar: calendar) {
         case .today: return time + " de hoje"
         case .yesterday: return time + " de ontem"

@@ -555,6 +555,7 @@ struct UsersTable: View {
             Text("Agente até").frame(width: parkedWidth / 2, alignment: .trailing)
         }
         .font(.system(size: layout.small + 1)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.top, variant.spacing == .normal ? 5 : 1.5).padding(.bottom, variant.spacing == .normal ? 3 : 0.5)
         .accessibilityHidden(true)
     }
@@ -598,6 +599,8 @@ struct UsersTable: View {
             }
         }
         .font(.system(size: layout.row))
+        // Altura ideal: sem isto, o VStack oferece menos que a linha com horários e o `minimumScaleFactor` do valor o encolhe.
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, layout.padding(variant.spacing, times: variant.times == .full))
         .overlay(alignment: .top) { Rectangle().fill(theme.hairline).frame(height: 0.5) }
         .accessibilityElement(children: .ignore)
