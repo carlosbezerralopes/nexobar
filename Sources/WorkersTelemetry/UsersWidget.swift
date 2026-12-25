@@ -40,6 +40,62 @@ public enum UsersSelection {
     }
 }
 
+// MARK: horários de atividade
+
+/// Horários de última atividade da pessoa: validação e texto. Fuso e calendário são os do Mac (`Calendar.current`); "hoje" e "ontem"
+/// saem da data de referência (a da entrada da linha do tempo), não do instante da leitura.
+public enum UserActivity {
+    /// Horário mais de 5 min à frente do instante da entrada é erro de relógio: vira ausente.
+    public static let futureTolerance: TimeInterval = 300
+
+    public static func valid(_ epoch: Double?, now: Date) -> Date? {
+        guard let epoch, epoch.isFinite, epoch > 0 else { return nil }
+        let date = Date(timeIntervalSince1970: epoch)
+        return date.timeIntervalSince(now) > futureTolerance ? nil : date
+    }
+
+    private enum Day { case today, yesterday, other }
+    private static func day(_ date: Date, reference: Date, calendar: Calendar) -> Day {
+        if calendar.isDate(date, inSameDayAs: reference) { return .today }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: reference), calendar.isDate(date, inSameDayAs: yesterday) { return .yesterday }
+        return .other
+    }
+    private static func two(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
+
+    /// "20:17", "ontem 20:17", "17/12 17:45"; ausente "—".
+    public static func clock(_ date: Date?, reference: Date, calendar: Calendar = .current) -> String {
+        guard let date else { return WorkerFormat.missing }
+        let c = calendar.dateComponents([.day, .month, .hour, .minute], from: date)
+        let time = "\(two(c.hour ?? 0)):\(two(c.minute ?? 0))"
+        switch day(date, reference: reference, calendar: calendar) {
+        case .today: return time
+        case .yesterday: return "ontem " + time
+        case .other: return "\(two(c.day ?? 0))/\(two(c.month ?? 0)) " + time
+        }
+    }
+
+    /// Para o VoiceOver: "às 20 e 17 de hoje", "às 20 e 17 de ontem", "em 17 de dezembro às 17 e 45"; ausente "não informado".
+    public static func spoken(_ date: Date?, reference: Date, calendar: Calendar = .current) -> String {
+        guard let date else { return "não informado" }
+        let c = calendar.dateComponents([.day, .month, .hour, .minute], from: date)
+        let hour = c.hour ?? 0, minute = c.minute ?? 0
+        let time = minute == 0 ? (hour == 1 ? "à 1 hora" : "às \(hour) horas") : "às \(hour) e \(minute)"
+        switch day(date, reference: reference, calendar: calendar) {
+        case .today: return time + " de hoje"
+        case .yesterday: return time + " de ontem"
+        case .other:
+            let months = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"]
+            let month = months.indices.contains((c.month ?? 1) - 1) ? months[(c.month ?? 1) - 1] : ""
+            return "em \(c.day ?? 1) de \(month) " + time
+        }
+    }
+
+    /// Próxima virada do dia depois de `date`: a entrada da linha do tempo em que "hoje" e "ontem" mudam.
+    public static func nextDayStart(after date: Date, calendar: Calendar = .current) -> Date? {
+        calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date))
+    }
+}
+
 // MARK: tabela por pessoa
 
 /// Cores fixas por pessoa. O índice vem do nome, em ordem alfabética entre as pessoas da leitura (não da posição na tabela).
@@ -69,6 +125,12 @@ public enum UserTable {
         public var cpu: Double?, memoryMB: Double?, disk: Double?
         /// Ambiente parado: sem números, "parado" no lugar deles.
         public var isParked = false
+        /// Última mensagem da pessoa e último trabalho de agente dela (já validados contra o instante da leitura); nil é "—".
+        public var prompt: Date?, agent: Date?
+        /// Há um turno de agente aberto agora.
+        public var agentRunning = false
+        /// A pessoa `fixo`: sempre a primeira linha do widget "Uso por usuário".
+        public var isPinned = false
         public func value(_ metric: UserRanking.Metric) -> Double? {
             switch metric { case .cpu: return cpu; case .memory: return memoryMB; case .disk: return disk }
         }
@@ -78,6 +140,24 @@ public enum UserTable {
         public var accessibilityLabel: String {
             if isParked { return "\(name), ambiente parado" }
             return "\(name), CPU \(text(.cpu)), memória \(text(.memory)), disco \(text(.disk))"
+        }
+        /// Segunda linha da pessoa ativa: "prompt 20:17 · agente 20:21" ou "prompt 20:17 · agente rodando".
+        /// `compact` abrevia os rótulos ("p 20:17 · a 20:21") para quando a coluna do nome não comporta a forma inteira.
+        public func activityLine(reference: Date, calendar: Calendar = .current, compact: Bool = false) -> String {
+            (compact ? "p " : "prompt ") + "\(UserActivity.clock(prompt, reference: reference, calendar: calendar)) · " + (compact ? "a " : "agente ")
+                + (agentRunning ? "rodando" : UserActivity.clock(agent, reference: reference, calendar: calendar))
+        }
+        /// Coluna "Agente até" da pessoa parada: "rodando" ou o horário.
+        public func agentText(reference: Date, calendar: Calendar = .current) -> String {
+            agentRunning ? "rodando" : UserActivity.clock(agent, reference: reference, calendar: calendar)
+        }
+        /// Fala do VoiceOver com os horários: "último prompt às 20 e 17 de hoje, agente até às 20 e 21 de hoje" ou "agente rodando".
+        public func accessibilityLabel(activity: Bool, reference: Date, calendar: Calendar = .current) -> String {
+            guard activity else { return accessibilityLabel }
+            let times = "último prompt " + UserActivity.spoken(prompt, reference: reference, calendar: calendar) + ", "
+                + (agentRunning ? "agente rodando" : "agente até " + UserActivity.spoken(agent, reference: reference, calendar: calendar))
+            if isParked { return "\(name), ambiente parado, \(times)" }
+            return accessibilityLabel + ", " + times
         }
     }
 
@@ -98,8 +178,12 @@ public enum UserTable {
         public var people: [Row]
         /// Pessoas com o ambiente parado, em ordem alfabética: depois das ativas, sem números.
         public var paused: [Row] = []
-        /// Ativas e depois paradas: o que o widget "Uso por usuário" pagina.
-        public var allPeople: [Row] { people + paused }
+        /// A pessoa `fixo` (só na ordem `.alphabetical`), mesmo parada; fica fora de `people` e `paused`.
+        public var pinned: Row?
+        /// A leitura traz horários de atividade de alguma pessoa: o widget mostra as duas datas. Sem eles, desenha como antes.
+        public var hasActivity = false
+        /// Fixa, ativas e depois paradas: o que o widget "Uso por usuário" pagina.
+        public var allPeople: [Row] { (pinned.map { [$0] } ?? []) + people + paused }
         /// Contêineres e sistema, depois das pessoas.
         public var machine: [Row]
         /// Maior valor de cada coluna, entre pessoas e linhas da máquina (base das barras finas).
@@ -114,41 +198,66 @@ public enum UserTable {
         }
     }
 
+    /// Ordem das pessoas. `usage` é a do cartão do Workers (a de maior uso primeiro, que precisa do corte "mais N");
+    /// `alphabetical` é a do widget "Uso por usuário": a pessoa `fixo`, as ativas e as paradas, cada grupo em ordem alfabética.
+    public enum Order: Sendable { case usage, alphabetical }
+
     /// Monta a tabela da leitura.
-    /// - Entra a pessoa com ao menos um valor acima dos mínimos; quem só tem "—" não ganha linha.
+    /// - Entra a pessoa com ao menos um valor acima dos mínimos; quem só tem "—" não ganha linha (exceto a `fixo`).
     /// - A cor vem de `colors` (`UserColorBook`, nome → índice, gravado pelo app); sem cor guardada, a pessoa é neutra.
-    /// - Ordem: soma das frações da máquina, CPU/100 + memória/RAM total, da maior para a menor; empate pelo nome. Sem o total
-    ///   de RAM na leitura, a fração da memória usa a soma da memória de todos os itens.
-    public static func make(_ reading: WorkerReading, colors: [String: Int] = [:]) -> Model {
+    /// - `usage`: soma das frações da máquina, CPU/100 + memória/RAM total, da maior para a menor; empate pelo nome. Sem o total
+    ///   de RAM na leitura, a fração da memória usa a soma da memória de todos os itens. As paradas vêm depois, em ordem alfabética.
+    /// - `alphabetical`: ver `Order`. A `fixo` é a primeira pessoa com `fixo: true` e só vale nesta ordem.
+    /// - `now` é o instante da entrada: horário de atividade mais de 5 min à frente dele é descartado.
+    public static func make(_ reading: WorkerReading, colors: [String: Int] = [:], order: Order = .usage, now: Date = Date()) -> Model {
         let items = reading.usuarios?.itens ?? []
-        let personItems = items.filter { !$0.isSecondary }
-        func row(_ u: WorkerReading.UserUsage, machine: Bool) -> Row? {
+        let indexed = Array(items.enumerated()).filter { !$0.element.isSecondary }
+        func activity(_ r: Row, _ u: WorkerReading.UserUsage) -> Row {
+            var r = r
+            r.prompt = UserActivity.valid(u.prompt_ts, now: now); r.agent = UserActivity.valid(u.agente_ts, now: now)
+            r.agentRunning = u.agente_rodando == true
+            return r
+        }
+        func row(_ u: WorkerReading.UserUsage, machine: Bool, force: Bool = false) -> Row? {
             let r = Row(name: u.nome, isMachine: machine, colorIndex: machine ? nil : colors[u.nome],
                         cpu: UserRanking.value(u, .cpu), memoryMB: UserRanking.value(u, .memory), disk: UserRanking.value(u, .disk))
-            return r.cpu != nil || r.memoryMB != nil || r.disk != nil ? r : nil
+            return force || r.cpu != nil || r.memoryMB != nil || r.disk != nil ? activity(r, u) : nil
+        }
+        func parkedRow(_ u: WorkerReading.UserUsage) -> Row {
+            activity(Row(name: u.nome, isMachine: false, colorIndex: colors[u.nome], cpu: nil, memoryMB: nil, disk: nil, isParked: true), u)
         }
         let totalMB = WorkerFormat.valid(reading.ram?.displayTotal).flatMap { $0 > 0 ? $0 * 1024 : nil }
             ?? items.compactMap { WorkerFormat.valid($0.ram_mb) }.reduce(0, +)
         func weight(_ r: Row) -> Double { (r.cpu ?? 0) / 100 + (totalMB > 0 ? (r.memoryMB ?? 0) / totalMB : 0) }
-        let people = personItems.filter { !$0.isParked }.compactMap { row($0, machine: false) }.sorted { a, b in
-            let (x, y) = (weight(a), weight(b))
-            return x != y ? x > y : nameLess(a.name, b.name)
+        let pinnedIndex = order == .alphabetical ? indexed.first { $0.element.fixo == true }?.offset : nil
+        let rest = indexed.filter { $0.offset != pinnedIndex }.map(\.element)
+        let pinned = pinnedIndex.map { i -> Row in
+            var r = items[i].isParked ? parkedRow(items[i]) : (row(items[i], machine: false, force: true) ?? parkedRow(items[i]))
+            r.isPinned = true
+            return r
+        }
+        var people = rest.filter { !$0.isParked }.compactMap { row($0, machine: false) }
+        switch order {
+        case .usage: people.sort { a, b in let (x, y) = (weight(a), weight(b)); return x != y ? x > y : nameLess(a.name, b.name) }
+        case .alphabetical: people.sort { nameLess($0.name, $1.name) }
         }
         let machine = items.filter(\.isSecondary).compactMap { row($0, machine: true) }.sorted { a, b in
             let (x, y) = (machineRank(a.name, items), machineRank(b.name, items))
             return x != y ? x < y : nameLess(a.name, b.name)
         }
-        let paused = personItems.filter(\.isParked).map { Row(name: $0.nome, isMachine: false, colorIndex: colors[$0.nome], cpu: nil, memoryMB: nil, disk: nil, isParked: true) }
-            .sorted { nameLess($0.name, $1.name) }
-        let all = people + machine
+        let paused = rest.filter(\.isParked).map(parkedRow).sorted { nameLess($0.name, $1.name) }
+        let all = (pinned.flatMap { $0.isParked ? nil : $0 }.map { [$0] } ?? []) + people + machine
         func maximum(_ m: UserRanking.Metric) -> Double { all.compactMap { $0.value(m) }.max() ?? 0 }
-        return Model(people: people, paused: paused, machine: machine, maxCPU: maximum(.cpu), maxMemory: maximum(.memory), maxDisk: maximum(.disk))
+        return Model(people: people, paused: paused, pinned: pinned, hasActivity: indexed.contains { $0.element.hasActivityFields },
+                     machine: machine, maxCPU: maximum(.cpu), maxMemory: maximum(.memory), maxDisk: maximum(.disk))
     }
 
+    /// Alfabética sem diferenciar maiúsculas nem acentos ("Álvaro" fica com o "a"); empate no nome exato.
     private static func nameLess(_ a: String, _ b: String) -> Bool {
-        let (x, y) = (a.lowercased(), b.lowercased())
+        let (x, y) = (folded(a), folded(b))
         return x != y ? x < y : a < b
     }
+    private static func folded(_ s: String) -> String { s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "pt_BR")) }
     private static func machineRank(_ name: String, _ items: [WorkerReading.UserUsage]) -> Int {
         switch items.first(where: { $0.nome == name && $0.isSecondary })?.tipo { case "conteineres": return 0; case "sistema": return 1; default: return 2 }
     }
@@ -178,11 +287,21 @@ public enum UserTable {
         public var bars: Bool
         /// Pessoas com linha própria; as demais, se houver duas ou mais, ficam em "mais N".
         public var shown: Int
+        /// Horários de atividade (só valem com `Model.hasActivity`): `full` põe a segunda linha sob as ativas e as colunas
+        /// "Último prompt" e "Agente até" nas paradas; `parked` só as colunas das paradas; `none`, como antes ("parado").
+        public var times = Times.none
     }
 
-    public static func variants(peopleCount n: Int) -> [Variant] {
+    public enum Times: Equatable, Sendable { case none, parked, full }
+
+    /// `times` é quantas variantes com horários vêm antes das demais: a ordem é `full` com espaço normal, `full` apertado, `parked`
+    /// com espaço normal e `parked` apertado (sempre com barra). A prioridade é horários, barra fina e, por último, o número de
+    /// pessoas. 0 não traz nenhuma.
+    public static func variants(peopleCount n: Int, times: Int = 0) -> [Variant] {
         let n = max(0, n)
-        var list = [Variant(spacing: .normal, bars: true, shown: n), Variant(spacing: .tight, bars: true, shown: n), Variant(spacing: .tight, bars: false, shown: n)]
+        let timed = [Variant(spacing: .normal, bars: true, shown: n, times: .full), Variant(spacing: .tight, bars: true, shown: n, times: .full),
+                     Variant(spacing: .normal, bars: true, shown: n, times: .parked), Variant(spacing: .tight, bars: true, shown: n, times: .parked)].prefix(max(0, min(4, times)))
+        var list = Array(timed) + [Variant(spacing: .normal, bars: true, shown: n), Variant(spacing: .tight, bars: true, shown: n), Variant(spacing: .tight, bars: false, shown: n)]
         // `shown = n - 1` deixaria "mais 1", que ocupa o mesmo lugar que a pessoa: pula.
         if n >= 2 { list += stride(from: n - 2, through: 0, by: -1).map { Variant(spacing: .tight, bars: false, shown: $0) } }
         return list
@@ -198,9 +317,12 @@ public enum UserTable {
 
     /// Texto de tudo o que a tabela exibe, para a assinatura de recarga do app (independe da altura).
     public static func signature(_ model: Model) -> String {
-        (model.people + model.paused + model.machine).map { r in
-            "\(r.name)/\(r.colorIndex.map(String.init) ?? "m")\(r.isParked ? "/parado" : "")=" + UserRanking.Metric.allCases.map { r.text($0) }.joined(separator: "|")
+        ((model.pinned.map { [$0] } ?? []) + model.people + model.paused + model.machine).map { r in
+            "\(r.name)/\(r.colorIndex.map(String.init) ?? "m")\(r.isParked ? "/parado" : "")\(r.isPinned ? "/fixo" : "")=" + UserRanking.Metric.allCases.map { r.text($0) }.joined(separator: "|")
+                + (model.hasActivity ? "|\(minute(r.prompt))|\(minute(r.agent))|\(r.agentRunning ? "r" : "-")" : "")
         }.joined(separator: ",")
+    }
+    private static func minute(_ d: Date?) -> String { d.map { String(Int($0.timeIntervalSince1970 / 60)) } ?? "-"
     }
 }
 
@@ -256,7 +378,7 @@ extension UsersWidget {
         let s = UsageStats.make(r), status = UsersStatus.of(w, now: now)
         return ["usr", w.id, w.displayName, "\(status.tone)", status.text ?? "-", s.cpu, s.load, s.memory, s.memoryTotal, s.disk, s.diskFree,
                 UserRanking.windowText(r.usuarios?.janela_s) ?? "-", WorkerFormat.time(w.sampledAt), uptimeText(r) ?? "-",
-                UserTable.signature(UserTable.make(r, colors: w.userColors))].joined(separator: "\u{1}")
+                UserTable.signature(UserTable.make(r, colors: w.userColors, order: .alphabetical, now: now))].joined(separator: "\u{1}")
     }
 }
 
