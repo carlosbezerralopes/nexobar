@@ -26,10 +26,15 @@ extension WorkerReading {
         public var agente_rodando: Bool?
         /// `true` na pessoa que o widget mostra sempre em primeiro. Só o booleano `true` conta; com mais de uma, vale a primeira.
         public var fixo: Bool?
+        /// Espaço ocupado pela pessoa e limite aplicado pelo sistema de arquivos, em bytes. `disco_ts` é o instante da medição
+        /// (epoch em segundos). A cota e o instante só existem com `disco_usado`; contêineres e sistema não têm espaço.
+        public var disco_usado: Int?; public var disco_cota: Int?; public var disco_ts: Int?
         public init(nome: String, tipo: String? = "pessoa", cpu: Double? = nil, ram_mb: Double? = nil, leitura_bs: Double? = nil, escrita_bs: Double? = nil, parado: Bool? = nil,
-                    prompt_ts: Double? = nil, agente_ts: Double? = nil, agente_rodando: Bool? = nil, fixo: Bool? = nil) {
+                    prompt_ts: Double? = nil, agente_ts: Double? = nil, agente_rodando: Bool? = nil, fixo: Bool? = nil,
+                    disco_usado: Int? = nil, disco_cota: Int? = nil, disco_ts: Int? = nil) {
             self.nome = nome; self.tipo = tipo; self.cpu = cpu; self.ram_mb = ram_mb; self.leitura_bs = leitura_bs; self.escrita_bs = escrita_bs; self.parado = parado
             self.prompt_ts = prompt_ts; self.agente_ts = agente_ts; self.agente_rodando = agente_rodando; self.fixo = fixo
+            self.disco_usado = disco_usado; self.disco_cota = disco_cota; self.disco_ts = disco_ts
         }
         /// A leitura traz algum dos três campos de atividade da pessoa.
         public var hasActivityFields: Bool { prompt_ts != nil || agente_ts != nil || agente_rodando == true }
@@ -117,7 +122,7 @@ extension WorkerReading.Usuarios {
 }
 
 extension WorkerReading.UserUsage {
-    private enum CodingKeys: String, CodingKey { case nome, tipo, cpu, ram_mb, leitura_bs, escrita_bs, parado, prompt_ts, agente_ts, agente_rodando, fixo }
+    private enum CodingKeys: String, CodingKey { case nome, tipo, cpu, ram_mb, leitura_bs, escrita_bs, parado, prompt_ts, agente_ts, agente_rodando, fixo, disco_usado, disco_cota, disco_ts }
     /// Lança sem `nome`: o item some. Número negativo, infinito ou de outro tipo vira ausente (nunca zero).
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -126,11 +131,16 @@ extension WorkerReading.UserUsage {
         func number(_ key: CodingKeys) -> Double? { WorkerFormat.valid((try? c.decodeIfPresent(Double.self, forKey: key)) ?? nil) }
         func stamp(_ key: CodingKeys) -> Double? { number(key).flatMap { $0 > 0 ? $0 : nil } }
         func trueOnly(_ key: CodingKeys) -> Bool? { ((try? c.decodeIfPresent(Bool.self, forKey: key)) ?? nil) == true ? true : nil }
+        func integer(_ key: CodingKeys, min: Int) -> Int? { ((try? c.decodeIfPresent(Int.self, forKey: key)) ?? nil).flatMap { $0 >= min ? $0 : nil } }
         self.init(nome: name, tipo: ((try? c.decodeIfPresent(String.self, forKey: .tipo)) ?? nil)?.lowercased().nonEmpty,
                   cpu: number(.cpu), ram_mb: number(.ram_mb), leitura_bs: number(.leitura_bs), escrita_bs: number(.escrita_bs),
                   parado: (try? c.decodeIfPresent(Bool.self, forKey: .parado)) ?? nil,
                   prompt_ts: stamp(.prompt_ts), agente_ts: stamp(.agente_ts),
                   agente_rodando: trueOnly(.agente_rodando), fixo: trueOnly(.fixo))
+        // Único ponto que lê os três nomes do bloco.
+        if !isSecondary, let used = integer(.disco_usado, min: 0) {
+            disco_usado = used; disco_cota = integer(.disco_cota, min: 1); disco_ts = integer(.disco_ts, min: 1)
+        }
     }
 }
 
@@ -252,6 +262,19 @@ extension WorkerFormat {
     public static func userMemory(_ mb: Double?) -> String {
         guard let mb = valid(mb) else { return missing }
         return mb.rounded() < 1024 ? "\(Int(mb.rounded())) MB" : fixedOneDecimal(mb / 1024) + " GB"
+    }
+    /// Espaço em disco de um usuário (bytes), base 1024: "347 MB", "27,5 GB" e, a partir de 1024 GB, "1,5 TB". A unidade sai do
+    /// valor já arredondado: nunca "1024 MB" nem "1024,0 GB". `short` tira o ",0" ("50 GB"), para a fala da cota.
+    public static func userSpace(_ bytes: Double?, short: Bool = false) -> String {
+        guard let bytes = valid(bytes) else { return missing }
+        let mb = bytes / 1_048_576
+        if mb.rounded() < 1024 { return "\(Int(mb.rounded())) MB" }
+        let gb = mb / 1024
+        let tera = (gb * 10).rounded() / 10 >= 1024
+        // Sem separador de milhar: "1023,5 GB" cabe na coluna das paradas.
+        var text = fixedOneDecimal(tera ? gb / 1024 : gb).replacingOccurrences(of: ".", with: "")
+        if short, text.hasSuffix(",0") { text.removeLast(2) }
+        return text + (tera ? " TB" : " GB")
     }
     /// Disco de um usuário (bytes/s): "12 KB/s", "3,4 MB/s".
     public static func userDisk(_ bs: Double?) -> String {
