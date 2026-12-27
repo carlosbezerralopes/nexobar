@@ -568,8 +568,9 @@ struct UsersTable: View {
     private func parkedHeader(_ variant: UserTable.Variant) -> some View {
         HStack(spacing: 0) {
             Text("Paradas").frame(maxWidth: .infinity, alignment: .leading)
-            Text("Último prompt").frame(width: promptWidth, alignment: .trailing)
-            Text("Agente até").frame(width: agentWidth, alignment: .trailing)
+            // Com três colunas, os dois rótulos de horário usam a fonte reduzida dos valores.
+            Text("Último prompt").font(.system(size: (layout.small + 1) * timesScale)).frame(width: promptWidth, alignment: .trailing)
+            Text("Agente até").font(.system(size: (layout.small + 1) * timesScale)).frame(width: agentWidth, alignment: .trailing)
             if space != .none { Text(space.parkedTitle).frame(width: parkedSpaceWidth, alignment: .trailing) }
         }
         .font(.system(size: layout.small + 1)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
@@ -655,7 +656,7 @@ struct UsersTable: View {
             if subline, let speed {
                 // A barra some antes de o texto encolher. A largura reservada é a da maior velocidade, para as barras se alinharem.
                 let value = ZStack(alignment: .trailing) {
-                    timeLine("1023 KB/s").hidden()
+                    timeLine("1.023 KB/s").hidden()
                     timeLine(speed)
                 }
                 .fixedSize()
