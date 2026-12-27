@@ -115,6 +115,15 @@ public enum UserPalette {
 }
 
 public enum UserTable {
+    /// Coluna do disco: sem espaço medido (como sem os campos), espaço em uso ou espaço livre.
+    public enum Space: Equatable, Sendable {
+        case none, used, free
+        /// Cabeçalho da coluna das pessoas paradas.
+        public var parkedTitle: String { self == .free ? "Livre" : "Em uso" }
+    }
+    /// Medição de espaço com mais que isto, em relação ao instante da entrada, é descartada.
+    public static let spaceMaxAge: TimeInterval = 72 * 3600
+
     public struct Row: Equatable, Sendable {
         public var name: String
         /// Contêineres e sistema ("Da máquina").
@@ -131,15 +140,36 @@ public enum UserTable {
         public var agentRunning = false
         /// A pessoa `fixo`: sempre a primeira linha do widget "Uso por usuário".
         public var isPinned = false
+        /// Espaço ocupado e cota, em bytes, já filtrados pela idade da medição. Só o widget "Uso por usuário" os preenche.
+        public var spaceUsed: Double?, spaceQuota: Double?
+        /// O número que a coluna mostra: o espaço em uso ou o livre.
+        public func space(_ space: Space) -> Double? {
+            switch space {
+            case .none: return nil
+            case .used: return spaceUsed
+            case .free: return spaceUsed.flatMap { used in spaceQuota.map { max(0, $0 - used) } }
+            }
+        }
+        public func spaceText(_ space: Space) -> String { WorkerFormat.userSpace(self.space(space)) }
+        /// Fração usada da cota (0...1); nil sem cota.
+        public var quotaFraction: Double? { spaceUsed.flatMap { used in spaceQuota.map { min(1, used / $0) } } }
+        private func spokenSpace(_ space: Space) -> String {
+            guard let value = self.space(space) else { return "espaço não informado" }
+            let text = WorkerFormat.userSpace(value)
+            guard space == .free else { return text + " em uso" }
+            return text + " livres de " + WorkerFormat.userSpace(spaceQuota, short: true)
+        }
         public func value(_ metric: UserRanking.Metric) -> Double? {
             switch metric { case .cpu: return cpu; case .memory: return memoryMB; case .disk: return disk }
         }
         public func text(_ metric: UserRanking.Metric) -> String {
             value(metric).map { UserRanking.text($0, metric) } ?? WorkerFormat.missing
         }
-        public var accessibilityLabel: String {
+        public var accessibilityLabel: String { accessibilityLabel(space: .none) }
+        private func accessibilityLabel(space: Space) -> String {
             if isParked { return "\(name), ambiente parado" }
-            return "\(name), CPU \(text(.cpu)), memória \(text(.memory)), disco \(text(.disk))"
+            let disk = space == .none ? "disco \(text(.disk))" : "disco: \(spokenSpace(space)), \(text(.disk))"
+            return "\(name), CPU \(text(.cpu)), memória \(text(.memory)), \(disk)"
         }
         /// Segunda linha da pessoa ativa: "prompt 20:17 · agente 20:21" ou "prompt 20:17 · agente rodando".
         /// `compact` abrevia os rótulos ("p 20:17 · a 20:21") para quando a coluna do nome não comporta a forma inteira.
@@ -152,12 +182,14 @@ public enum UserTable {
             agentRunning ? "rodando" : UserActivity.clock(agent, reference: reference, calendar: calendar)
         }
         /// Fala do VoiceOver com os horários: "último prompt às 20 e 17 de hoje, agente até às 20 e 21 de hoje" ou "agente rodando".
-        public func accessibilityLabel(activity: Bool, reference: Date, calendar: Calendar = .current) -> String {
-            guard activity else { return accessibilityLabel }
+        public func accessibilityLabel(activity: Bool, reference: Date, calendar: Calendar = .current, space: Space = .none) -> String {
+            // Na parada, o espaço vai depois dos horários.
+            let parkedSpace = isParked && space != .none ? ", disco: \(spokenSpace(space))" : ""
+            guard activity else { return accessibilityLabel(space: space) + parkedSpace }
             let times = "último prompt " + UserActivity.spoken(prompt, reference: reference, calendar: calendar) + ", "
                 + (agentRunning ? "agente rodando" : "agente até " + UserActivity.spoken(agent, reference: reference, calendar: calendar))
-            if isParked { return "\(name), ambiente parado, \(times)" }
-            return accessibilityLabel + ", " + times
+            if isParked { return "\(name), ambiente parado, \(times)" + parkedSpace }
+            return accessibilityLabel(space: space) + ", " + times
         }
     }
 
@@ -165,12 +197,19 @@ public enum UserTable {
     public struct More: Equatable, Sendable {
         public var count: Int
         public var cpu: Double?, memoryMB: Double?, disk: Double?
+        /// Soma do espaço em uso (ou do livre, conforme a coluna) de quem saiu.
+        public var space: Double?
         public func value(_ metric: UserRanking.Metric) -> Double? {
             switch metric { case .cpu: return cpu; case .memory: return memoryMB; case .disk: return disk }
         }
         public func text(_ metric: UserRanking.Metric) -> String { value(metric).map { UserRanking.text($0, metric) } ?? WorkerFormat.missing }
         public var title: String { "mais \(count)" }
-        public var accessibilityLabel: String { "mais \(count) pessoas, CPU \(text(.cpu)), memória \(text(.memory)), disco \(text(.disk))" }
+        public var spaceText: String { WorkerFormat.userSpace(space) }
+        public var accessibilityLabel: String { accessibilityLabel(space: .none) }
+        public func accessibilityLabel(space column: Space) -> String {
+            let disk = column == .none ? "disco \(text(.disk))" : "disco: " + (space == nil ? "espaço não informado" : spaceText + (column == .free ? " livres" : " em uso"))
+            return "mais \(count) pessoas, CPU \(text(.cpu)), memória \(text(.memory)), \(disk)"
+        }
     }
 
     public struct Model: Equatable, Sendable {
@@ -182,6 +221,11 @@ public enum UserTable {
         public var pinned: Row?
         /// A leitura traz horários de atividade de alguma pessoa: o widget mostra as duas datas. Sem eles, desenha como antes.
         public var hasActivity = false
+        /// Situação da coluna do disco, pela leitura inteira (não pela página): "livre" só quando toda pessoa com espaço tem cota.
+        public var space: Space {
+            let measured = allPeople.filter { $0.spaceUsed != nil }
+            return measured.isEmpty ? .none : (measured.allSatisfy { $0.spaceQuota != nil } ? .free : .used)
+        }
         /// Fixa, ativas e depois paradas: o que o widget "Uso por usuário" pagina.
         public var allPeople: [Row] { (pinned.map { [$0] } ?? []) + people + paused }
         /// Contêineres e sistema, depois das pessoas.
@@ -218,13 +262,24 @@ public enum UserTable {
             r.agentRunning = u.agente_rodando == true
             return r
         }
+        // O espaço é só do widget "Uso por usuário" (`.alphabetical`) e não decide quem entra na lista.
+        func space(_ r: Row, _ u: WorkerReading.UserUsage) -> Row {
+            guard order == .alphabetical, let used = u.disco_usado else { return r }
+            if let ts = u.disco_ts {
+                let age = now.timeIntervalSince1970 - Double(ts)
+                if age > spaceMaxAge || age < -UserActivity.futureTolerance { return r }
+            }
+            var r = r
+            r.spaceUsed = Double(used); r.spaceQuota = u.disco_cota.map(Double.init)
+            return r
+        }
         func row(_ u: WorkerReading.UserUsage, machine: Bool, force: Bool = false) -> Row? {
             let r = Row(name: u.nome, isMachine: machine, colorIndex: machine ? nil : colors[u.nome],
                         cpu: UserRanking.value(u, .cpu), memoryMB: UserRanking.value(u, .memory), disk: UserRanking.value(u, .disk))
-            return force || r.cpu != nil || r.memoryMB != nil || r.disk != nil ? activity(r, u) : nil
+            return force || r.cpu != nil || r.memoryMB != nil || r.disk != nil ? activity(machine ? r : space(r, u), u) : nil
         }
         func parkedRow(_ u: WorkerReading.UserUsage) -> Row {
-            activity(Row(name: u.nome, isMachine: false, colorIndex: colors[u.nome], cpu: nil, memoryMB: nil, disk: nil, isParked: true), u)
+            activity(space(Row(name: u.nome, isMachine: false, colorIndex: colors[u.nome], cpu: nil, memoryMB: nil, disk: nil, isParked: true), u), u)
         }
         let totalMB = WorkerFormat.valid(reading.ram?.displayTotal).flatMap { $0 > 0 ? $0 * 1024 : nil }
             ?? items.compactMap { WorkerFormat.valid($0.ram_mb) }.reduce(0, +)
@@ -264,7 +319,7 @@ public enum UserTable {
 
     /// Mostra as `shown` primeiras pessoas e junta as demais em "mais N". Sobrar uma só pessoa não vira "mais 1": a linha ocupa o
     /// mesmo lugar, então a pessoa aparece (`shown` é então aumentado em um).
-    public static func collapse(_ people: [Row], shown: Int) -> (rows: [Row], more: More?) {
+    public static func collapse(_ people: [Row], shown: Int, space: Space = .none) -> (rows: [Row], more: More?) {
         let k = min(max(0, shown), people.count)
         guard people.count - k >= 2 else { return (people, nil) }
         let rest = people[k...]
@@ -272,7 +327,7 @@ public enum UserTable {
             let values = rest.compactMap(pick)
             return values.isEmpty ? nil : values.reduce(0, +)
         }
-        return (Array(people[..<k]), More(count: rest.count, cpu: sum(\.cpu), memoryMB: sum(\.memoryMB), disk: sum(\.disk)))
+        return (Array(people[..<k]), More(count: rest.count, cpu: sum(\.cpu), memoryMB: sum(\.memoryMB), disk: sum(\.disk), space: sum { $0.space(space) }))
     }
 
     /// "3 parados" (ou "1 parado"): a linha do cartão do Workers para as pessoas com o ambiente parado.
@@ -317,9 +372,16 @@ public enum UserTable {
 
     /// Texto de tudo o que a tabela exibe, para a assinatura de recarga do app (independe da altura).
     public static func signature(_ model: Model) -> String {
-        ((model.pinned.map { [$0] } ?? []) + model.people + model.paused + model.machine).map { r in
+        let space = model.space
+        // Espaço: o número exibido e a barra da cota. Sem espaço, o texto é o de antes.
+        func disk(_ r: Row) -> String {
+            guard space != .none, !r.isMachine else { return "" }
+            return "|\(space == .free ? "livre" : "uso")|\(r.spaceText(space))|\(r.quotaFraction.map { String(Int(($0 * 100).rounded())) } ?? "-")"
+        }
+        return ((model.pinned.map { [$0] } ?? []) + model.people + model.paused + model.machine).map { r in
             "\(r.name)/\(r.colorIndex.map(String.init) ?? "m")\(r.isParked ? "/parado" : "")\(r.isPinned ? "/fixo" : "")=" + UserRanking.Metric.allCases.map { r.text($0) }.joined(separator: "|")
                 + (model.hasActivity ? "|\(minute(r.prompt))|\(minute(r.agent))|\(r.agentRunning ? "r" : "-")" : "")
+                + disk(r)
         }.joined(separator: ",")
     }
     private static func minute(_ d: Date?) -> String { d.map { String(Int($0.timeIntervalSince1970 / 60)) } ?? "-"
